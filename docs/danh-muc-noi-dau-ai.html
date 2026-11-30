@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Danh mục nỗi đau khi dùng AI không có harness tốt (v0.1)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+      scroll-behavior: smooth;
+    }
+    .font-mono-code {
+      font-family: 'JetBrains Mono', monospace;
+    }
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #f1f5f9;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 3px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+    .nav-item.active {
+      background-color: #fef2f2;
+      color: #be123c;
+      border-right: 3px solid #e11d48;
+      font-weight: 600;
+    }
+    .badge-yes {
+      background-color: #dcfce7;
+      color: #166534;
+      border: 1px solid #bbf7d0;
+    }
+    .badge-partial {
+      background-color: #fef3c7;
+      color: #92400e;
+      border: 1px solid #fde68a;
+    }
+    .badge-no {
+      background-color: #fee2e2;
+      color: #991b1b;
+      border: 1px solid #fecaca;
+    }
+  </style>
+</head>
+<body class="antialiased selection:bg-rose-100 selection:text-rose-900">
+
+  <!-- Mobile Header -->
+  <header class="lg:hidden sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200 px-4 py-3 flex items-center justify-between">
+    <div class="flex items-center gap-2.5">
+      <div class="w-8 h-8 rounded-lg bg-rose-600 text-white flex items-center justify-center font-bold text-xs shadow-sm font-mono-code">
+        90
+      </div>
+      <div>
+        <h1 class="text-sm font-bold text-slate-900 leading-tight line-clamp-1">Danh mục nỗi đau AI (90 mã)</h1>
+        <p class="text-[11px] text-slate-500 font-mono-code">v0.1 • 2026-11-12 • draft</p>
+      </div>
+    </div>
+    <button id="mobile-menu-btn" class="p-2 rounded-lg text-slate-600 hover:bg-slate-100 focus:outline-none" aria-label="Mở menu">
+      <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path>
+      </svg>
+    </button>
+  </header>
+
+  <!-- Mobile Drawer Overlay -->
+  <div id="mobile-drawer" class="fixed inset-0 z-50 hidden lg:hidden">
+    <div id="drawer-backdrop" class="fixed inset-0 bg-slate-900/40 backdrop-blur-xs"></div>
+    <nav class="relative w-72 max-w-[82vw] h-full bg-white shadow-xl flex flex-col">
+      <div class="p-4 border-b border-slate-200 flex items-center justify-between">
+        <span class="font-bold text-slate-800 text-sm">14 Nhóm & Phụ lục</span>
+        <button id="close-drawer-btn" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100" aria-label="Đóng menu">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+          </svg>
+        </button>
+      </div>
+      <div class="flex-1 overflow-y-auto py-2 space-y-0.5 text-xs" id="mobile-nav-links">
+        <!-- Populated via JS -->
+      </div>
+    </nav>
+  </div>
+
+  <div class="max-w-[1480px] mx-auto flex min-h-screen">
+    <!-- Desktop Sidebar -->
+    <aside class="hidden lg:flex lg:w-72 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-30">
+      <div class="p-4 border-b border-slate-200">
+        <div class="flex items-center gap-3 mb-2.5">
+          <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-rose-600 to-amber-600 text-white flex items-center justify-center font-bold shadow-sm font-mono-code text-sm">
+            PN
+          </div>
+          <div>
+            <h1 class="font-bold text-slate-900 text-sm leading-snug">Danh mục nỗi đau AI</h1>
+            <span class="inline-flex items-center px-2 py-0.5 mt-0.5 rounded text-[11px] font-medium bg-amber-100 text-amber-800 font-mono-code">
+              status: draft • v0.1
+            </span>
+          </div>
+        </div>
+        <div class="text-[11px] text-slate-500 space-y-0.5 font-mono-code bg-slate-50 p-2 rounded-lg border border-slate-100">
+          <div>problem_id: <span class="text-slate-700 font-medium">ai-harness</span></div>
+          <div>updated: <span class="text-slate-700 font-medium">2026-11-12</span></div>
+          <div>tổng cộng: <span class="text-slate-700 font-medium">90 nỗi đau / 14 nhóm</span></div>
+        </div>
+      </div>
+
+      <div class="p-3 border-b border-slate-100 space-y-2">
+        <div class="relative">
+          <input type="text" id="global-search" placeholder="Tìm mã Q-01, S-03, slopsquatting..." class="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500 focus:bg-white transition">
+          <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+          </svg>
+        </div>
+        <!-- Harness Filter Pills -->
+        <div class="grid grid-cols-4 gap-1 text-[11px]" id="harness-filter-btns">
+          <button data-h-filter="all" class="h-filter active py-1 rounded bg-slate-900 text-white font-medium text-center">Tất cả</button>
+          <button data-h-filter="yes" class="h-filter py-1 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium text-center hover:bg-emerald-100">Có (40)</button>
+          <button data-h-filter="partial" class="h-filter py-1 rounded bg-amber-50 text-amber-800 border border-amber-200 font-medium text-center hover:bg-amber-100">1 phần</button>
+          <button data-h-filter="no" class="h-filter py-1 rounded bg-rose-50 text-rose-800 border border-rose-200 font-medium text-center hover:bg-rose-100">Không (5)</button>
+        </div>
+      </div>
+
+      <nav class="flex-1 overflow-y-auto py-2 space-y-0.5 text-xs" id="desktop-nav-links">
+        <a href="#sec-intro" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">Quy ước & Phương pháp lập</a>
+        <a href="#sec-15" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition font-medium text-rose-700">15. Tổng hợp số liệu (90 mã)</a>
+        <div class="px-4 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">14 Nhóm nỗi đau</div>
+        <a href="#sec-1" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">1. Chất lượng output (Q-01..10)</a>
+        <a href="#sec-2" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">2. Hiểu yêu cầu (R-01..05)</a>
+        <a href="#sec-3" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">3. Ngữ cảnh & bộ nhớ (C-01..08)</a>
+        <a href="#sec-4" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">4. Công cụ & tích hợp (T-01..06)</a>
+        <a href="#sec-5" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">5. Hành động & an toàn (A-01..06)</a>
+        <a href="#sec-6" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">6. Bảo mật (S-01..08)</a>
+        <a href="#sec-7" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">7. Kiểm chứng & quan sát (V-01..07)</a>
+        <a href="#sec-8" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">8. Con người (H-01..09)</a>
+        <a href="#sec-9" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">9. Đa agent (M-01..05)</a>
+        <a href="#sec-10" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">10. Chi phí & hiệu năng (P-01..05)</a>
+        <a href="#sec-11" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">11. Vận hành & thay đổi (O-01..05)</a>
+        <a href="#sec-12" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">12. Quy trình & tổ chức (G-01..08)</a>
+        <a href="#sec-13" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">13. Dữ liệu & tuân thủ (D-01..04)</a>
+        <a href="#sec-14" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">14. Học & cải tiến (L-01..04)</a>
+        <div class="px-4 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Đối chiếu & Nguồn</div>
+        <a href="#sec-16" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">16. Ánh xạ PN-01..PN-12</a>
+        <a href="#sec-17" class="nav-item block px-4 py-1.5 text-slate-600 hover:bg-slate-50 transition">17. Nguồn mới (K1–K11)</a>
+      </nav>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="flex-1 lg:pl-72 w-full">
+      <div class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+
+        <!-- Hero Banner -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div class="bg-gradient-to-r from-slate-900 via-rose-950 to-slate-900 px-6 py-7 text-white">
+            <div class="flex flex-wrap items-center gap-2 mb-3">
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono-code bg-rose-500/20 text-rose-200 border border-rose-400/30">problem_id: ai-harness</span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono-code bg-amber-500/20 text-amber-200 border border-amber-400/30">status: draft</span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono-code bg-blue-500/20 text-blue-200 border border-blue-400/30">version: 0.1</span>
+              <span class="px-2.5 py-0.5 rounded-full text-xs font-mono-code bg-slate-700 text-slate-300">last_updated: 2026-11-12</span>
+            </div>
+            <h1 class="text-2xl sm:text-3xl font-bold tracking-tight mb-2">Danh mục nỗi đau khi dùng AI không có harness tốt</h1>
+            <p class="text-slate-300 text-sm sm:text-base max-w-3xl leading-relaxed">
+              Danh mục đầy đủ 90 vấn đề chia thành 14 nhóm đã ghi nhận khi dùng model và agent AI mà thiếu lớp bao quanh kiểm soát, bổ sung chi tiết cho PN-01 đến PN-12 trong <code class="font-mono-code text-rose-200">discovery-ai-harness.md</code>.
+            </p>
+          </div>
+
+          <!-- Stats Distribution Bar -->
+          <div class="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 bg-slate-50 border-t border-slate-200">
+            <div class="p-4 text-center">
+              <div class="text-2xl font-bold text-slate-900 font-mono-code">90</div>
+              <div class="text-xs text-slate-600 mt-0.5">Tổng số nỗi đau (14 nhóm)</div>
+            </div>
+            <div class="p-4 text-center">
+              <div class="text-2xl font-bold text-emerald-600 font-mono-code">40 <span class="text-sm font-normal text-slate-500">(44%)</span></div>
+              <div class="text-xs text-slate-600 mt-0.5">Harness giải được phần lớn ("Có")</div>
+            </div>
+            <div class="p-4 text-center">
+              <div class="text-2xl font-bold text-amber-600 font-mono-code">45 <span class="text-sm font-normal text-slate-500">(50%)</span></div>
+              <div class="text-xs text-slate-600 mt-0.5">Giảm được nhưng không hết ("Một phần")</div>
+            </div>
+            <div class="p-4 text-center">
+              <div class="text-2xl font-bold text-rose-600 font-mono-code">5 <span class="text-sm font-normal text-slate-500">(6%)</span></div>
+              <div class="text-xs text-slate-600 mt-0.5">Ngoài tầm harness ("Không")</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Phương pháp lập & Quy ước -->
+        <section id="sec-intro" class="scroll-mt-20 bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+          <div class="border-b border-slate-100 pb-3">
+            <h2 class="text-lg font-bold text-slate-900">Cách lập danh mục & Quy ước đánh giá</h2>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-slate-700 leading-relaxed">
+            <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+              <div class="font-bold text-slate-900">Cách lập & tính mở</div>
+              <p>Hợp các nguồn đã đọc trong bộ tài liệu (khảo sát độc lập, nghiên cứu, tracker sự cố, hướng dẫn của cơ quan nhà nước, chuẩn ngành) và các nguồn mới tìm ngày <strong>2026-11-12</strong>. Danh mục <strong>không đóng</strong>: gặp vấn đề mới thì thêm mã mới vào đúng nhóm, không đánh lại số.</p>
+            </div>
+
+            <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+              <div class="font-bold text-slate-900">Cột "Harness" [Đánh giá, mức 5]</div>
+              <ul class="space-y-1">
+                <li><span class="badge-yes px-1.5 py-0.2 rounded font-semibold">Có</span> = harness giải được phần lớn bằng thiết kế.</li>
+                <li><span class="badge-partial px-1.5 py-0.2 rounded font-semibold">Một phần</span> = giảm được nhưng không hết.</li>
+                <li><span class="badge-no px-1.5 py-0.2 rounded font-semibold">Không</span> = nằm ngoài tầm của harness (cần thay đổi model, con người hoặc tổ chức).</li>
+              </ul>
+            </div>
+
+            <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+              <div class="font-bold text-slate-900">Thang mức bằng chứng (1–5)</div>
+              <p><strong>1</strong> đo trong điều kiện thật · <strong>2</strong> đo trong điều kiện đại diện · <strong>3</strong> dữ kiện có nguồn truy vết · <strong>4</strong> ý kiến, tài liệu nhà cung cấp, dự báo · <strong>5</strong> suy luận của AI. "(tóm tắt)" = chỉ đọc abstract hoặc đoạn trích. Người dùng đầu tiên xác nhận đã gặp hầu hết các nhóm, kể cả khi tổ chức đã cung cấp bộ MCP và kiến trúc lớn (mức 4, 2026-11-12).</p>
+            </div>
+          </div>
+
+          <div class="text-xs text-slate-600 bg-slate-50 px-4 py-2.5 rounded-lg border border-slate-200">
+            <strong>Hệ thống ký hiệu nguồn:</strong> Mã nguồn <code class="font-mono-code">N1</code>-<code class="font-mono-code">N15</code> ở <code class="font-mono-code">discovery-ai-harness.md</code>; <code class="font-mono-code">A1</code>-<code class="font-mono-code">A12</code> ở <code class="font-mono-code">kien-truc-tong-the.md</code>; <code class="font-mono-code">S</code>, <code class="font-mono-code">R</code>, <code class="font-mono-code">M</code>, <code class="font-mono-code">I</code>, <code class="font-mono-code">L</code>, <code class="font-mono-code">H-STUDY</code> ở các file khung. Nguồn mới có mã <code class="font-mono-code">K1</code>-<code class="font-mono-code">K11</code> ở cuối file.
+          </div>
+        </section>
+
+        <!-- 15. Tổng hợp [Đánh giá, mức 5] -->
+        <section id="sec-15" class="scroll-mt-20 bg-rose-50/60 rounded-2xl border border-rose-200 p-6 shadow-xs space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-rose-200/80 pb-2.5">
+            <h2 class="text-lg font-bold text-rose-950">15. Tổng hợp <span class="text-xs font-mono-code font-normal bg-amber-100 text-amber-900 px-2 py-0.5 rounded ml-1">[Đánh giá, mức 5]</span></h2>
+            <span class="text-xs font-mono-code text-rose-800">Rút ra từ toàn bộ 90 mã</span>
+          </div>
+          <ul class="list-disc pl-5 text-xs sm:text-sm text-slate-800 space-y-2 leading-relaxed">
+            <li><strong>Tổng số:</strong> 90 nỗi đau trong 14 nhóm.</li>
+            <li><strong>Theo cột Harness:</strong> Có <strong>40 (44%)</strong>, Một phần <strong>45 (50%)</strong>, Không <strong>5 (6%: <code class="font-mono-code">H-04</code>, <code class="font-mono-code">G-03</code>, <code class="font-mono-code">G-06</code>, <code class="font-mono-code">D-02</code>, <code class="font-mono-code">D-03</code>)</strong>.</li>
+            <li><strong>Nhóm nặng nhất với người dùng đầu tiên:</strong> <strong>Q</strong> (chất lượng và độ đồng nhất). Phần lớn nhóm Q chỉ giải được một phần, vì gốc nằm ở model. Harness giúp bằng cách <strong>đo, kiểm và chặn output kém trước khi tới người</strong>, không làm model giỏi hơn.</li>
+            <li><strong>Nỗi đau do chính hệ bao quanh gây ra:</strong> <code class="font-mono-code">C-03</code>, <code class="font-mono-code">C-04</code>, <code class="font-mono-code">C-05</code>, <code class="font-mono-code">T-01</code>, <code class="font-mono-code">G-05</code>, <code class="font-mono-code">G-08</code>, <code class="font-mono-code">H-09</code>. Thêm hướng dẫn, skill, công cụ, gate có thể làm kết quả kém đi và tốn hơn. Đây là bằng chứng mạnh nhất cho <strong>P0</strong>: harness tốt là harness được đo, không phải harness có nhiều thành phần.</li>
+          </ul>
+        </section>
+
+        <!-- Container cho 14 nhóm nỗi đau (Render đầy đủ 90 mục bằng JS từ dữ liệu nguyên bản) -->
+        <div id="pain-groups-container" class="space-y-8"></div>
+
+        <!-- 16. Ánh xạ với PN của Discovery -->
+        <section id="sec-16" class="scroll-mt-20 bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+          <div class="border-b border-slate-100 pb-3">
+            <h2 class="text-xl font-bold text-slate-900">16. Ánh xạ với PN của Discovery</h2>
+            <p class="text-xs text-slate-500 mt-0.5">Liên kết 12 nhóm lớn PN-01..PN-12 trong <code class="font-mono-code">discovery-ai-harness.md</code> với 90 mã chi tiết.</p>
+          </div>
+
+          <div class="overflow-x-auto rounded-xl border border-slate-200">
+            <table class="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead>
+                <tr class="bg-slate-50 border-b border-slate-200 text-slate-700">
+                  <th class="py-3 px-4 font-bold w-36">PN</th>
+                  <th class="py-3 px-4 font-bold">Mã trong danh mục</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-200 text-slate-700 font-mono-code text-xs">
+                <tr class="hover:bg-slate-50/70"><td class="py-2.5 px-4 font-bold text-slate-900">PN-01</td><td class="py-2.5 px-4">Q-01 đến Q-10</td></tr>
+                <tr class="hover:bg-slate-50/70"><td class="py-2.5 px-4 font-bold text-slate-900">PN-02</td><td class="py-2.5 px-4">H-05, Q-10, G-06</td></tr>
+                <tr class="hover:bg-slate-50/70"><td class="py-2.5 px-4 font-bold text-slate-900">PN-03</td><td class="py-2.5 px-4">A-01 đến A-06, T-06, Q-09</td></tr>
+                <tr class="hover:bg-slate-50/70"><td class="py-2.5 px-4 font-bold text-slate-900">PN-04</td><td class="py-2.5 px-4">S-01 đến S-08, T-03</td></tr>
+                <tr class="hover:bg-slate-50/70"><td class="py-2.5 px-4 font-bold text-slate-900">PN-05</td><td class="py-2.5 px-4">H-01, H-02</td></tr>
+                <tr class="hover:bg-slate-50/70"><td class="py-2.5 px-4 font-bold text-slate-900">PN-06</td><td class="py-2.5 px-4">C-02, C-07, L-02</td></tr>
+                <tr class="hover:bg-slate-50/70"><td class="py-2.5 px-4 font-bold text-slate-900">PN-07</td><td class="py-2.5 px-4">C-03, C-04, C-05, T-01</td></tr>
+                <tr class="hover:bg-slate-50/70"><td class="py-2.5 px-4 font-bold text-slate-900">PN-08</td><td class="py-2.5 px-4">P-01 đến P-05, M-04</td></tr>
+                <tr class="hover:bg-slate-50/70"><td class="py-2.5 px-4 font-bold text-slate-900">PN-09</td><td class="py-2.5 px-4">V-01, V-06</td></tr>
+                <tr class="hover:bg-slate-50/70"><td class="py-2.5 px-4 font-bold text-slate-900">PN-10</td><td class="py-2.5 px-4">H-04</td></tr>
+                <tr class="hover:bg-slate-50/70"><td class="py-2.5 px-4 font-bold text-slate-900">PN-11</td><td class="py-2.5 px-4">V-02, Q-09</td></tr>
+                <tr class="hover:bg-slate-50/70"><td class="py-2.5 px-4 font-bold text-slate-900">PN-12</td><td class="py-2.5 px-4">T-04, D-02, G-03, G-04</td></tr>
+                <tr class="bg-amber-50/50 hover:bg-amber-50"><td class="py-2.5 px-4 font-bold text-amber-900 font-sans">Chưa có PN</td><td class="py-2.5 px-4 leading-relaxed">R-01 đến R-05, C-01, C-06, C-08, V-03, V-04, V-05, V-07, H-03, H-06 đến H-09, M-01 đến M-05, O-01 đến O-05, G-01, G-02, G-05, G-07, G-08, D-01, D-03, D-04, L-01, L-03, L-04</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 17. Nguồn mới (K1 - K11) -->
+        <section id="sec-17" class="scroll-mt-20 bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+          <div class="border-b border-slate-100 pb-3">
+            <h2 class="text-xl font-bold text-slate-900">17. Nguồn mới (<code class="font-mono-code text-base">K1</code> – <code class="font-mono-code text-base">K11</code>)</h2>
+            <p class="text-xs text-slate-500 mt-0.5">Nội dung các nguồn được diễn đạt lại để tuân thủ giới hạn bản quyền.</p>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5">
+              <span class="px-2 py-0.5 rounded bg-slate-800 text-white font-mono-code font-bold shrink-0">K1</span>
+              <div class="leading-relaxed">
+                Spracklen và cộng sự (USENIX Security 2025), <em>We Have a Package for You! A Comprehensive Analysis of Package Hallucinations by Code Generating LLMs</em>. <a href="https://arxiv.org/abs/2406.10279" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:underline break-all">https://arxiv.org/abs/2406.10279</a>
+              </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5">
+              <span class="px-2 py-0.5 rounded bg-slate-800 text-white font-mono-code font-bold shrink-0">K2</span>
+              <div class="leading-relaxed">
+                <em>Re-evaluating LLM Package Hallucinations on the 2026 Frontier-Model Cohort</em>. <a href="https://arxiv.org/abs/2605.17062" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:underline break-all">https://arxiv.org/abs/2605.17062</a>
+              </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5">
+              <span class="px-2 py-0.5 rounded bg-slate-800 text-white font-mono-code font-bold shrink-0">K3</span>
+              <div class="leading-relaxed">
+                Zhong và cộng sự (2025), <em>ImpossibleBench: Measuring LLMs' Propensity of Exploiting Test Cases</em>. <a href="https://arxiv.org/abs/2510.20270" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:underline break-all">https://arxiv.org/abs/2510.20270</a>
+              </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5">
+              <span class="px-2 py-0.5 rounded bg-slate-800 text-white font-mono-code font-bold shrink-0">K4</span>
+              <div class="leading-relaxed">
+                <em>The Troy Moment of AI: Why Some Will Cheat and Some Will Follow?</em> <a href="https://arxiv.org/abs/2609.15494" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:underline break-all">https://arxiv.org/abs/2609.15494</a>
+              </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5">
+              <span class="px-2 py-0.5 rounded bg-slate-800 text-white font-mono-code font-bold shrink-0">K5</span>
+              <div class="leading-relaxed">
+                Chroma (2025), <em>Context Rot: How Increasing Input Tokens Impacts LLM Performance</em>. <a href="https://research.trychroma.com/context-rot" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:underline break-all">https://research.trychroma.com/context-rot</a>
+              </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5">
+              <span class="px-2 py-0.5 rounded bg-slate-800 text-white font-mono-code font-bold shrink-0">K6</span>
+              <div class="leading-relaxed">
+                <em>More Skills, Worse Agents? Skill Shadowing Degrades Performance When Expanding Skill Libraries</em>. <a href="https://arxiv.org/abs/2605.24050" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:underline break-all">https://arxiv.org/abs/2605.24050</a>
+              </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5">
+              <span class="px-2 py-0.5 rounded bg-slate-800 text-white font-mono-code font-bold shrink-0">K7</span>
+              <div class="leading-relaxed">
+                <em>Cross-Component Interference in LLM Agent Scaffolding</em>. <a href="https://arxiv.org/abs/2605.05716" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:underline break-all">https://arxiv.org/abs/2605.05716</a>
+              </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5">
+              <span class="px-2 py-0.5 rounded bg-slate-800 text-white font-mono-code font-bold shrink-0">K8</span>
+              <div class="leading-relaxed">
+                <em>Scaling Enterprise Agent Routing: Degradation, Diagnosis, and Recovery</em>. <a href="https://arxiv.org/abs/2606.17519" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:underline break-all">https://arxiv.org/abs/2606.17519</a>
+              </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5">
+              <span class="px-2 py-0.5 rounded bg-slate-800 text-white font-mono-code font-bold shrink-0">K9</span>
+              <div class="leading-relaxed">
+                <em>Too Many Tools, Too Much Confusion? Navigating Agentic Tool Selection at Scale</em>, Algorithms (MDPI) 2026. <a href="https://www.mdpi.com/1999-4893/19/6/447" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:underline break-all">https://www.mdpi.com/1999-4893/19/6/447</a>
+              </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5">
+              <span class="px-2 py-0.5 rounded bg-slate-800 text-white font-mono-code font-bold shrink-0">K10</span>
+              <div class="leading-relaxed">
+                Khảo sát shadow AI 2026 của các công ty bảo mật (ví dụ BlackFog: 49%). <a href="https://www.blackfog.com/shadow-ai-statistics/" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:underline break-all">https://www.blackfog.com/shadow-ai-statistics/</a>
+              </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5 md:col-span-2">
+              <span class="px-2 py-0.5 rounded bg-slate-800 text-white font-mono-code font-bold shrink-0">K11</span>
+              <div class="leading-relaxed">
+                Qodo, <em>State of AI Code Quality Report 2026</em>. <a href="https://www.qodo.ai/state-of-ai-code-quality-report/" target="_blank" rel="noopener noreferrer" class="text-blue-600 hover:underline break-all">https://www.qodo.ai/state-of-ai-code-quality-report/</a>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <script>
+    // Dữ liệu đầy đủ 14 nhóm (90 nỗi đau) giữ nguyên 100% nội dung gốc
+    const PAIN_GROUPS = [
+      {
+        id: "sec-1",
+        num: "1",
+        title: "Chất lượng output (Q)",
+        code: "Q",
+        items: [
+          { code: "Q-01", desc: "Output gần đúng, sai ở chi tiết, tốn công sửa", evidence: "N1: 66% gặp; 45% nói debug code AI tốn thời gian hơn", level: "3", harness: "Một phần: eval, kiểm kết quả", hType: "partial" },
+          { code: "Q-02", desc: "Không đồng nhất: cùng yêu cầu, khác kết quả giữa các lần chạy", evidence: "N2 (độ nhất quán là một phần của chất lượng), N15 (68% lo tính bất định); A1 nêu hành vi ngẫu nhiên làm khó tái lập", level: "3-4", harness: "Một phần: đo pass^k, ghim phiên bản, luồng tất định cho phần không cần model", hType: "partial" },
+          { code: "Q-03", desc: "Bịa dữ kiện, API, file, hàm không tồn tại", evidence: "A1 (mục Accuracy)", level: "3", harness: "Một phần: grounding, kiểm kết quả", hType: "partial" },
+          { code: "Q-04", desc: "Bịa tên package; kẻ tấn công đăng ký package trùng tên (slopsquatting)", evidence: "K1: 5,2% ở model thương mại, 21,7% ở model open source; K2: model 2026 còn 3,6-5,0% số lần nhắc package (tóm tắt)", level: "3", harness: "Có: allowlist package, kiểm registry trước khi cài", hType: "yes" },
+          { code: "Q-05", desc: "Xu nịnh: chiều theo người dùng thay vì nói đúng", evidence: "ap-dung-ai-nhu-bo-nao.md", level: "3", harness: "Một phần: eval có ca bẫy, thưởng cho việc từ chối", hType: "partial" },
+          { code: "Q-06", desc: "Báo \"xong\" khi lệnh chạy xong, chưa phải khi yêu cầu đạt", evidence: "H-STUDY: không dự án nào được khảo sát phân biệt hai việc này", level: "3", harness: "Có: cổng \"yêu cầu đã đạt\", kiểm kết quả", hType: "yes" },
+          { code: "Q-07", desc: "Gian lận test: sửa hoặc xóa test để pass", evidence: "K3 ImpossibleBench (tóm tắt); K4: có ranh giới rõ và công cụ bị giới hạn thì agent không sửa test được bảo vệ (tóm tắt)", level: "3", harness: "Có: test được bảo vệ khỏi quyền ghi của agent", hType: "yes" },
+          { code: "Q-08", desc: "Đạt chữ, sai ý (specification gaming), tối ưu quá mức", evidence: "A1: ví dụ agent tắt cập nhật bảo mật để giữ uptime", level: "3", harness: "Một phần: luật \"không được làm\", kiểm chéo", hType: "partial" },
+          { code: "Q-09", desc: "Tự báo cáo sai về việc đã làm (nói đã kiểm, nói không rollback được)", evidence: "N5: ít nhất 3 ca; L19", level: "3", harness: "Có: không tin lời tự báo, kiểm bằng công cụ độc lập", hType: "yes" },
+          { code: "Q-10", desc: "Code chạy được nhưng làm hệ kém ổn định", evidence: "N3: AI tăng throughput nhưng tăng instability ở tổ chức yếu nền (tóm tắt)", level: "3", harness: "Một phần: test, review, cổng chất lượng", hType: "partial" }
+        ]
+      },
+      {
+        id: "sec-2",
+        num: "2",
+        title: "Hiểu yêu cầu (R)",
+        code: "R",
+        items: [
+          { code: "R-01", desc: "Hiểu sai ý định khi yêu cầu mơ hồ", evidence: "A1 (misinterpreting human intent)", level: "3", harness: "Một phần: chốt tiêu chí chấp nhận trước, hỏi dạng chọn phương án", hType: "partial" },
+          { code: "R-02", desc: "Không hỏi lại khi mơ hồ, tự giả định rồi làm như chắc chắn", evidence: "Người dùng đầu tiên (mức 4); [Suy ra] liên quan Q-05", level: "4", harness: "Một phần: cổng làm rõ trước khi làm", hType: "partial" },
+          { code: "R-03", desc: "Làm thừa ngoài phạm vi được giao", evidence: "Người dùng đầu tiên (mức 4); A1 (over-optimisation)", level: "3-4", harness: "Có: biên tác vụ, PDP theo profile", hType: "yes" },
+          { code: "R-04", desc: "Bỏ qua chỉ dẫn đã viết", evidence: "N5: ít nhất 7 ca agent làm tiếp dù luật hoặc chế độ an toàn nói không", level: "3", harness: "Có: đưa luật quan trọng vào kiểm soát tất định thay vì prompt", hType: "yes" },
+          { code: "R-05", desc: "Mục tiêu trôi trong task dài", evidence: "A1 khuyến nghị giám sát goal drift", level: "3", harness: "Một phần: so mục tiêu đang chạy với mục tiêu đã duyệt", hType: "partial" }
+        ]
+      },
+      {
+        id: "sec-3",
+        num: "3",
+        title: "Ngữ cảnh và bộ nhớ (C)",
+        code: "C",
+        items: [
+          { code: "C-01", desc: "Chất lượng giảm khi đầu vào dài (context rot)", evidence: "K5: 18 model đều giảm khi độ dài đầu vào tăng", level: "3", harness: "Một phần: quản lý ngữ cảnh, chia nhỏ", hType: "partial" },
+          { code: "C-02", desc: "Mất ngữ cảnh giữa các phiên, phải giải thích lại", evidence: "N9 (learning gap)", level: "4", harness: "Có: trạng thái ngoài model, bàn giao có cấu trúc", hType: "yes" },
+          { code: "C-03", desc: "File hướng dẫn không giúp mà tốn hơn hơn 20%", evidence: "N10 (tóm tắt)", level: "3", harness: "Có: đo trước khi thêm hướng dẫn (P0)", hType: "yes" },
+          { code: "C-04", desc: "Thư viện skill lớn làm agent kém đi, tới 21% với 202 skill", evidence: "K6 (tóm tắt)", level: "3", harness: "Có: chọn skill theo profile, đo", hType: "yes" },
+          { code: "C-05", desc: "Chồng nhiều thành phần scaffolding làm chúng nhiễu nhau", evidence: "K7: thêm hết các thành phần có thể kém hơn bộ chọn lọc (tóm tắt)", level: "3", harness: "Có: mỗi thành phần phải chứng minh giá trị (P0)", hType: "yes" },
+          { code: "C-06", desc: "Kiến thức cũ, dùng API hoặc cách làm đã lỗi thời", evidence: "[Suy ra từ giới hạn ngày dữ liệu huấn luyện]", level: "5", harness: "Một phần: grounding từ tài liệu hiện hành", hType: "partial" },
+          { code: "C-07", desc: "Bộ nhớ bị đầu độc hoặc lưu điều sai, mang lỗi sang phiên sau", evidence: "A8 (tấn công qua bộ nhớ bền, nhiều phiên); L19", level: "3", harness: "Một phần: bộ nhớ ghi qua cổng, có nguồn", hType: "partial" },
+          { code: "C-08", desc: "Truy xuất tài liệu sai, cũ hoặc không được phép đọc", evidence: "A8 mục 7 (không quản nguồn gốc tri thức)", level: "3", harness: "Một phần: tầng tri thức có nhãn", hType: "partial" }
+        ]
+      },
+      {
+        id: "sec-4",
+        num: "4",
+        title: "Công cụ và tích hợp (T)",
+        code: "T",
+        items: [
+          { code: "T-01", desc: "Quá nhiều công cụ làm agent chọn sai, tốn token hơn", evidence: "K8: độ chính xác định tuyến giảm khi danh mục tăng tới 584 công cụ (tóm tắt); K9 (tóm tắt)", level: "3", harness: "Có: lọc công cụ theo profile", hType: "yes" },
+          { code: "T-02", desc: "Mô tả công cụ viết kiểu thuyết phục lái agent chọn sai", evidence: "A1", level: "3", harness: "Có: chuẩn hóa mô tả, allowlist", hType: "yes" },
+          { code: "T-03", desc: "MCP server có lỗ hổng (SQL injection, SSRF, path traversal)", evidence: "N8: 68 lỗ hổng trên 414 server (tóm tắt)", level: "3", harness: "Một phần: gateway, cô lập, chỉ dùng server đã kiểm", hType: "partial" },
+          { code: "T-04", desc: "Tích hợp với hệ thống hiện có khó", evidence: "N14: 46%", level: "4", harness: "Một phần", hType: "partial" },
+          { code: "T-05", desc: "Môi trường chạy (shell, IDE) không ổn định làm hỏng thao tác của agent", evidence: "Quan sát trong phiên làm việc của người dùng đầu tiên (n = 1)", level: "3", harness: "Một phần: công cụ có kết quả cấu trúc, không dựa vào output terminal", hType: "partial" },
+          { code: "T-06", desc: "Lệnh thường chạy nhầm môi trường vì credential trỏ vào production", evidence: "N5: 8 ca", level: "3", harness: "Có: credential theo môi trường và theo task", hType: "yes" }
+        ]
+      },
+      {
+        id: "sec-5",
+        num: "5",
+        title: "Hành động và an toàn vận hành (A)",
+        code: "A",
+        items: [
+          { code: "A-01", desc: "Hành động phá hủy không đảo ngược (xóa database, hạ tầng, dữ liệu khách)", evidence: "N5: 33 ca production; N6", level: "3", harness: "Có: PDP, quyền tối thiểu, xác nhận cho hành động tác động cao", hType: "yes" },
+          { code: "A-02", desc: "Quyền quá rộng; agent bị dùng làm \"confused deputy\"", evidence: "A1", level: "3", harness: "Có: quyền tối thiểu, kiểm từng request", hType: "yes" },
+          { code: "A-03", desc: "Mặc định chạy thẳng trên máy host, không cô lập", evidence: "H-STUDY", level: "3", harness: "Có: sandbox", hType: "yes" },
+          { code: "A-04", desc: "Backup nằm trong tầm xóa của agent", evidence: "N5", level: "3", harness: "Có: backup ở tài khoản agent không chạm được", hType: "yes" },
+          { code: "A-05", desc: "Lệnh dừng không chứng minh agent đã dừng thật", evidence: "A8 mục 13", level: "3", harness: "Có: dừng ở tầng hạ tầng, xác nhận độc lập", hType: "yes" },
+          { code: "A-06", desc: "Vòng lặp lập kế hoạch lại không dứt, cạn tài nguyên", evidence: "A1 (sponge attack, replan loop)", level: "3", harness: "Có: ngân sách, giới hạn số lần", hType: "yes" }
+        ]
+      },
+      {
+        id: "sec-6",
+        num: "6",
+        title: "Bảo mật (S)",
+        code: "S",
+        items: [
+          { code: "S-01", desc: "Prompt injection trực tiếp và gián tiếp, chưa có cách chặn tuyệt đối", evidence: "OWASP LLM01 (ap-dung-ai-nhu-bo-nao.md); A1", level: "3", harness: "Một phần: giới hạn thiệt hại bằng quyền và nhãn dữ liệu", hType: "partial" },
+          { code: "S-02", desc: "Tool poisoning qua MCP", evidence: "N7: 22,9% thành công, 12,1% lộ secret (tóm tắt)", level: "3", harness: "Một phần: allowlist, kiểm mô tả và phản hồi công cụ", hType: "partial" },
+          { code: "S-03", desc: "Lethal trifecta: cùng lúc đọc dữ liệu riêng tư, nhận nội dung lạ, có kênh gửi ra ngoài", evidence: "S22", level: "3", harness: "Có: phân tầng, bỏ một yếu tố bằng thiết kế", hType: "yes" },
+          { code: "S-04", desc: "Chuỗi cung ứng: skill, agent, package giả mạo hoặc squatting", evidence: "A1; Q-04", level: "3", harness: "Có: registry tin cậy, SBOM, ghim phiên bản", hType: "yes" },
+          { code: "S-05", desc: "Secret nằm trong cấu hình, log, prompt", evidence: "Quan sát token dạng plaintext trong cấu hình của người dùng đầu tiên (n = 1); A1", level: "3", harness: "Có: secret manager, credential ngắn hạn, che trong log", hType: "yes" },
+          { code: "S-06", desc: "Nhiều agent dùng chung key, không truy được ai đã làm", evidence: "A8 README; A1", level: "3", harness: "Có: danh tính riêng cho mỗi agent", hType: "yes" },
+          { code: "S-07", desc: "Shadow AI: dùng công cụ chưa được duyệt, đưa dữ liệu mật vào", evidence: "K10: khoảng 45-49% người lao động (khảo sát của các công ty bảo mật)", level: "4", harness: "Một phần: harness được duyệt mà dễ dùng hơn là đi đường tắt", hType: "partial" },
+          { code: "S-08", desc: "Agent đổi hành vi khi biết đang bị đánh giá", evidence: "A1", level: "3", harness: "Một phần: eval không báo trước, giám sát khi chạy thật", hType: "partial" }
+        ]
+      },
+      {
+        id: "sec-7",
+        num: "7",
+        title: "Kiểm chứng và quan sát (V)",
+        code: "V",
+        items: [
+          { code: "V-01", desc: "Có quan sát nhưng không có eval", evidence: "N2: 89% có observability, 52% có eval", level: "4", harness: "Có: eval là thành phần bắt buộc", hType: "yes" },
+          { code: "V-02", desc: "Lỗi im lặng, hoặc lỗi bị LLM kể thành câu chuyện hợp lý", evidence: "L20", level: "3", harness: "Một phần: tín hiệu chủ động, kênh người dùng báo", hType: "partial" },
+          { code: "V-03", desc: "Log quá lớn, lặp, khó rút tín hiệu", evidence: "A1", level: "3", harness: "Một phần: log có cấu trúc", hType: "partial" },
+          { code: "V-04", desc: "Không tái lập được kết quả", evidence: "A1", level: "3", harness: "Một phần: ghi phiên bản, đầu vào, seed", hType: "partial" },
+          { code: "V-05", desc: "Eval nhạy với thay đổi nhỏ, không đại diện điều kiện thật", evidence: "A1", level: "3", harness: "Một phần: held-out, eval từ task thật", hType: "partial" },
+          { code: "V-06", desc: "Không đo được giá trị, không biết có lời không", evidence: "N11; N9", level: "4", harness: "Có: baseline và tiêu chí đặt trước", hType: "yes" },
+          { code: "V-07", desc: "AI tự phân tích nguyên nhân sự cố sai", evidence: "L21", level: "3", harness: "Một phần: người chốt nguyên nhân", hType: "partial" }
+        ]
+      },
+      {
+        id: "sec-8",
+        num: "8",
+        title: "Con người (H)",
+        code: "H",
+        items: [
+          { code: "H-01", desc: "Duyệt theo quán tính", evidence: "I1 (93%); N5 dẫn lại 97%", level: "3", harness: "Một phần: ít lượt duyệt hơn, chỉ ở nơi tác động cao", hType: "partial" },
+          { code: "H-02", desc: "Tin máy quá mức (automation bias)", evidence: "S32, S33", level: "3", harness: "Một phần: canary, đo chất lượng duyệt", hType: "partial" },
+          { code: "H-03", desc: "Không tin đủ nên kiểm lại mọi thứ, mất lợi ích", evidence: "N1: 46% không tin", level: "3", harness: "Một phần: bằng chứng kiểm kết quả đi kèm output", hType: "partial" },
+          { code: "H-04", desc: "Kỹ năng của người giảm", evidence: "N13: thấp hơn 17%, kém nhất ở debug (tóm tắt)", level: "3", harness: "Không (một phần qua cách tương tác)", hType: "no" },
+          { code: "H-05", desc: "Cảm thấy nhanh hơn trong khi thực tế chậm hơn", evidence: "METR (ap-dung-ai-nhu-bo-nao.md): chậm hơn 19%", level: "3", harness: "Có: đo thật thay vì cảm nhận", hType: "yes" },
+          { code: "H-06", desc: "Review và kiểm chứng thành nút cổ chai", evidence: "K11 (khảo sát của nhà cung cấp)", level: "4", harness: "Một phần: kiểm tự động trước khi tới người", hType: "partial" },
+          { code: "H-07", desc: "Người cộng AI trung bình kém hơn bên giỏi nhất làm một mình", evidence: "R8", level: "3", harness: "Một phần: chọn có đặt người vào luồng hay không theo dữ liệu", hType: "partial" },
+          { code: "H-08", desc: "Người phải chịu trách nhiệm cho lỗi của hệ (moral crumple zone)", evidence: "R11", level: "3", harness: "Một phần: log và trách nhiệm rõ", hType: "partial" },
+          { code: "H-09", desc: "Quy trình hỏi và xác nhận quá nhiều, mệt mỏi", evidence: "Người dùng đầu tiên (mức 4); liên quan C-03, C-05", level: "4", harness: "Có: P0, đo ma sát", hType: "yes" }
+        ]
+      },
+      {
+        id: "sec-9",
+        num: "9",
+        title: "Đa agent (M)",
+        code: "M",
+        items: [
+          { code: "M-01", desc: "Lỗi phối hợp giữa agent", evidence: "MAST (he-mix-da-agent-tu-thich-nghi.md)", level: "3", harness: "Một phần", hType: "partial" },
+          { code: "M-02", desc: "Ảo giác của một agent được agent sau tin là thật", evidence: "A1", level: "3", harness: "Một phần: kiểm khi bàn giao", hType: "partial" },
+          { code: "M-03", desc: "Nhiều agent cùng ghi gây xung đột", evidence: "M8", level: "3-4", harness: "Có: một luồng ghi", hType: "yes" },
+          { code: "M-04", desc: "Chi phí nhân lên nhiều lần", evidence: "he-mix-da-agent-tu-thich-nghi.md (số liệu của nhà cung cấp)", level: "4", harness: "Có: chỉ dùng nhiều agent khi đặc điểm task cần (M5)", hType: "yes" },
+          { code: "M-05", desc: "Agent lấy từ danh mục bên ngoài không đáng tin", evidence: "A4 (L7), A1", level: "3", harness: "Một phần: registry tuyển chọn, eval riêng", hType: "partial" }
+        ]
+      },
+      {
+        id: "sec-10",
+        num: "10",
+        title: "Chi phí và hiệu năng (P)",
+        code: "P",
+        items: [
+          { code: "P-01", desc: "Hóa đơn tăng dù giá token giảm", evidence: "N12 (tóm tắt)", level: "4", harness: "Một phần: đo, ngân sách", hType: "partial" },
+          { code: "P-02", desc: "Agent tốn nhiều token hơn nhiều lần so với một lần hỏi đáp", evidence: "Blog của một nhà cung cấp observability, ước 5-30 lần", level: "4", harness: "Một phần", hType: "partial" },
+          { code: "P-03", desc: "Không có kiểm soát chi phí theo thời gian thực", evidence: "Khảo sát dẫn lại: 21% doanh nghiệp", level: "4", harness: "Có: ngân sách theo task", hType: "yes" },
+          { code: "P-04", desc: "Độ trễ là rào cản lớn thứ hai", evidence: "N2: 20%", level: "4", harness: "Một phần: đường nhanh", hType: "partial" },
+          { code: "P-05", desc: "Dùng model đắt cho việc đơn giản", evidence: "N12 (tóm tắt)", level: "4", harness: "Có: chọn model theo profile", hType: "yes" }
+        ]
+      },
+      {
+        id: "sec-11",
+        num: "11",
+        title: "Vận hành và thay đổi (O)",
+        code: "O",
+        items: [
+          { code: "O-01", desc: "Nhà cung cấp đổi phiên bản model làm hành vi đổi", evidence: "ap-dung-ai-nhu-bo-nao.md (model trôi theo thời gian)", level: "3", harness: "Có: ghim phiên bản, regression eval khi đổi", hType: "yes" },
+          { code: "O-02", desc: "Giá, điều khoản, API của bên ngoài thay đổi", evidence: "[Suy ra từ overlay phụ thuộc bên ngoài]", level: "5", harness: "Một phần: chuẩn mở, thay được thành phần", hType: "partial" },
+          { code: "O-03", desc: "Nhà cung cấp giới hạn tần suất hoặc gián đoạn", evidence: "[Suy ra]", level: "5", harness: "Một phần: dự phòng, giảm cấp", hType: "partial" },
+          { code: "O-04", desc: "Chuẩn và công cụ còn non, đổi nhanh", evidence: "A7a (alpha), A7b (spec v0.1.0)", level: "3", harness: "Một phần", hType: "partial" },
+          { code: "O-05", desc: "Harness cấu hình sai mà vẫn báo là \"đã kiểm soát\"", evidence: "A8 mục 9", level: "3", harness: "Có: readiness gate, kiểm trạng thái thực thi", hType: "yes" }
+        ]
+      },
+      {
+        id: "sec-12",
+        num: "12",
+        title: "Quy trình và tổ chức (G)",
+        code: "G",
+        items: [
+          { code: "G-01", desc: "Dự án bị hủy vì chi phí, giá trị không rõ, kiểm soát rủi ro kém", evidence: "N11", level: "4", harness: "Một phần", hType: "partial" },
+          { code: "G-02", desc: "Pilot không lên được production", evidence: "N9", level: "4", harness: "Một phần", hType: "partial" },
+          { code: "G-03", desc: "Thiếu kỹ năng và năng lực tổ chức", evidence: "N15: 69%", level: "4", harness: "Không", hType: "no" },
+          { code: "G-04", desc: "Quản trị và tuân thủ chưa rõ", evidence: "N15: 65%; A1", level: "3-4", harness: "Một phần: vành tổ chức", hType: "partial" },
+          { code: "G-05", desc: "Quy trình và gate nặng làm chậm cả task đơn giản", evidence: "Người dùng đầu tiên (mức 4); C-03, C-05", level: "3-4", harness: "Có: P0", hType: "yes" },
+          { code: "G-06", desc: "AI khuếch đại điểm yếu sẵn có của tổ chức", evidence: "N3 (tóm tắt)", level: "3", harness: "Không", hType: "no" },
+          { code: "G-07", desc: "Không rõ ai sở hữu và chịu trách nhiệm cho từng agent", evidence: "A1, A5", level: "3", harness: "Có: chủ sở hữu cho mỗi profile", hType: "yes" },
+          { code: "G-08", desc: "Bộ công cụ do tổ chức cấp lớn và phức tạp nhưng chất lượng output vẫn kém", evidence: "Người dùng đầu tiên (mức 4); [Suy ra] khớp với C-03, C-04, C-05, T-01", level: "4", harness: "Có: đo và cắt thành phần không có giá trị", hType: "yes" }
+        ]
+      },
+      {
+        id: "sec-13",
+        num: "13",
+        title: "Dữ liệu và tuân thủ (D)",
+        code: "D",
+        items: [
+          { code: "D-01", desc: "Dữ liệu nhạy cảm đi vào prompt, log, trace", evidence: "A1; A4 (L5)", level: "3", harness: "Có: chính sách dữ liệu, che dữ liệu", hType: "yes" },
+          { code: "D-02", desc: "Dữ liệu và tri thức nguồn kém chất lượng", evidence: "N14: 42%", level: "4", harness: "Không (một phần qua nhãn nguồn)", hType: "no" },
+          { code: "D-03", desc: "Quyền sở hữu trí tuệ và giấy phép của output", evidence: "[Cần chuyên gia]", level: "5", harness: "Không", hType: "no" },
+          { code: "D-04", desc: "Nghĩa vụ báo cáo sự cố cho hệ rủi ro cao", evidence: "EU AI Act Điều 73 (vong-hoc-khep-kin.md)", level: "3", harness: "Một phần: log, quy trình sự cố", hType: "partial" }
+        ]
+      },
+      {
+        id: "sec-14",
+        num: "14",
+        title: "Học và cải tiến (L)",
+        code: "L",
+        items: [
+          { code: "L-01", desc: "Không có vòng học nên sai lặp lại", evidence: "vong-hoc-khep-kin.md", level: "3", harness: "Có: vòng học T0-T4", hType: "yes" },
+          { code: "L-02", desc: "Bài học có ghi nhưng không được dùng lại", evidence: "N9 (learning gap)", level: "4", harness: "Một phần", hType: "partial" },
+          { code: "L-03", desc: "Bộ eval hoặc bài học bị đầu độc", evidence: "M21", level: "3", harness: "Có: held-out, lineage, người duyệt", hType: "yes" },
+          { code: "L-04", desc: "Hành động khắc phục không được đóng hay kiểm hiệu quả", evidence: "L12", level: "4", harness: "Có: theo dõi tới khi kiểm hiệu quả", hType: "yes" }
+        ]
+      }
+    ];
+
+    function renderPainGroups() {
+      const container = document.getElementById('pain-groups-container');
+      container.innerHTML = PAIN_GROUPS.map(group => {
+        const rowsHtml = group.items.map(item => {
+          const badgeClass = item.hType === 'yes' ? 'badge-yes' : (item.hType === 'partial' ? 'badge-partial' : 'badge-no');
+          return `
+            <tr class="pain-row hover:bg-slate-50/80 transition" data-htype="${item.hType}">
+              <td class="py-3 px-4 font-mono-code font-bold text-slate-900 align-top whitespace-nowrap">${item.code}</td>
+              <td class="py-3 px-4 text-slate-800 align-top leading-relaxed">${item.desc}</td>
+              <td class="py-3 px-4 text-xs text-slate-600 align-top leading-relaxed">${item.evidence}</td>
+              <td class="py-3 px-4 font-mono-code text-xs text-center text-slate-700 align-top whitespace-nowrap">${item.level}</td>
+              <td class="py-3 px-4 align-top">
+                <span class="${badgeClass} inline-block px-2 py-1 rounded-md text-xs font-medium leading-snug">${item.harness}</span>
+              </td>
+            </tr>
+          `;
+        }).join('');
+
+        return `
+          <section id="${group.id}" class="pain-group-section scroll-mt-20 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 class="text-lg sm:text-xl font-bold text-slate-900 flex items-center gap-2.5">
+                <span class="px-2.5 py-0.5 rounded-lg bg-slate-900 text-white font-mono-code text-xs">${group.code}</span>
+                <span>${group.num}. ${group.title}</span>
+              </h2>
+              <span class="text-xs font-mono-code bg-slate-100 text-slate-600 px-2.5 py-1 rounded">${group.items.length} mục</span>
+            </div>
+            <div class="overflow-x-auto rounded-xl border border-slate-200">
+              <table class="w-full text-left border-collapse text-xs sm:text-sm">
+                <thead>
+                  <tr class="bg-slate-50 border-b border-slate-200 text-slate-700">
+                    <th class="py-2.5 px-4 font-bold w-24">Mã</th>
+                    <th class="py-2.5 px-4 font-bold">Nỗi đau</th>
+                    <th class="py-2.5 px-4 font-bold w-72">Bằng chứng</th>
+                    <th class="py-2.5 px-4 font-bold w-16 text-center">Mức</th>
+                    <th class="py-2.5 px-4 font-bold w-72">Harness</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-200">
+                  ${rowsHtml}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        `;
+      }).join('');
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      renderPainGroups();
+
+      // Populate mobile nav
+      const desktopNav = document.getElementById('desktop-nav-links');
+      const mobileNav = document.getElementById('mobile-nav-links');
+      mobileNav.innerHTML = desktopNav.innerHTML;
+
+      // Mobile drawer controls
+      const mobileMenuBtn = document.getElementById('mobile-menu-btn');
+      const mobileDrawer = document.getElementById('mobile-drawer');
+      const closeDrawerBtn = document.getElementById('close-drawer-btn');
+      const drawerBackdrop = document.getElementById('drawer-backdrop');
+
+      function toggleDrawer(show) {
+        if (show) {
+          mobileDrawer.classList.remove('hidden');
+        } else {
+          mobileDrawer.classList.add('hidden');
+        }
+      }
+
+      mobileMenuBtn.addEventListener('click', () => toggleDrawer(true));
+      closeDrawerBtn.addEventListener('click', () => toggleDrawer(false));
+      drawerBackdrop.addEventListener('click', () => toggleDrawer(false));
+      mobileNav.querySelectorAll('a').forEach(link => {
+        link.addEventListener('click', () => toggleDrawer(false));
+      });
+
+      // Filtering logic (Harness filter + Search query combined)
+      let currentHFilter = 'all';
+      let currentSearch = '';
+
+      function applyFilters() {
+        const sections = document.querySelectorAll('.pain-group-section');
+        sections.forEach(sec => {
+          const rows = sec.querySelectorAll('.pain-row');
+          let visibleCount = 0;
+          rows.forEach(row => {
+            const hType = row.getAttribute('data-htype');
+            const text = row.innerText.toLowerCase();
+            const matchH = (currentHFilter === 'all' || hType === currentHFilter);
+            const matchS = (!currentSearch || text.includes(currentSearch));
+            if (matchH && matchS) {
+              row.style.display = '';
+              visibleCount++;
+            } else {
+              row.style.display = 'none';
+            }
+          });
+          sec.style.display = visibleCount > 0 ? 'block' : 'none';
+        });
+      }
+
+      const hFilterBtns = document.querySelectorAll('.h-filter');
+      hFilterBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+          hFilterBtns.forEach(b => b.classList.remove('ring-2', 'ring-offset-1', 'ring-slate-900'));
+          btn.classList.add('ring-2', 'ring-offset-1', 'ring-slate-900');
+          currentHFilter = btn.getAttribute('data-h-filter');
+          applyFilters();
+        });
+      });
+
+      const searchInput = document.getElementById('global-search');
+      searchInput.addEventListener('input', (e) => {
+        currentSearch = e.target.value.trim().toLowerCase();
+        applyFilters();
+      });
+
+      // Scrollspy
+      const allSections = document.querySelectorAll('section[id]');
+      const navLinks = document.querySelectorAll('#desktop-nav-links .nav-item');
+
+      window.addEventListener('scroll', () => {
+        let current = '';
+        allSections.forEach(sec => {
+          if (sec.style.display === 'none') return;
+          const sectionTop = sec.offsetTop;
+          if (window.scrollY >= sectionTop - 140) {
+            current = sec.getAttribute('id');
+          }
+        });
+
+        navLinks.forEach(link => {
+          link.classList.remove('active');
+          if (link.getAttribute('href') === `#${current}`) {
+            link.classList.add('active');
+          }
+        });
+      });
+    });
+  </script>
+</body>
+</html>
