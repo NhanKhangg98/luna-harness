@@ -1,12 +1,16 @@
 """Typed Event Bus & Event definitions for Luna Harness."""
 
 import asyncio
-from datetime import datetime, timezone
+import logging
+from collections.abc import Callable
+from datetime import UTC, datetime
 from enum import Enum
-from typing import Any, Callable, Coroutine, Dict, List, Optional
+from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
 
 
 class EventType(str, Enum):
@@ -24,10 +28,10 @@ class EventType(str, Enum):
 class BaseEvent(BaseModel):
     """Base class for all typed events in the harness."""
     event_id: str = Field(default_factory=lambda: str(uuid4()))
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
     session_id: str
     event_type: EventType
-    payload: Dict[str, Any] = Field(default_factory=dict)
+    payload: dict[str, Any] = Field(default_factory=dict)
 
 
 class GateEvaluatedEvent(BaseEvent):
@@ -38,7 +42,7 @@ class GateEvaluatedEvent(BaseEvent):
     score: float
     threshold: float
     summary: str
-    evidence: Dict[str, Any] = Field(default_factory=dict)
+    evidence: dict[str, Any] = Field(default_factory=dict)
 
 
 class HITLRequestedEvent(BaseEvent):
@@ -47,28 +51,46 @@ class HITLRequestedEvent(BaseEvent):
     checkpoint_id: str
     title: str
     description: str
-    options: List[str] = Field(default_factory=lambda: ["Approve", "Revise", "Reject"])
+    options: list[str] = Field(default_factory=lambda: ["Approve", "Revise", "Reject"])
     required_role: str = "Lead"
 
 
 class EventBus:
-    """Async Pub-Sub Event Bus enabling headless ports & adapters."""
+    """Pub-Sub Event Bus supporting both sync and async handlers for headless ports & adapters."""
 
     def __init__(self) -> None:
-        self._subscribers: List[Callable[[BaseEvent], Coroutine[Any, Any, None]]] = []
-        self._history: List[BaseEvent] = []
+        self._subscribers: list[Callable[[BaseEvent], Any]] = []
+        self._history: list[BaseEvent] = []
 
-    def subscribe(self, callback: Callable[[BaseEvent], Coroutine[Any, Any, None]]) -> None:
-        """Register an async event listener."""
+    def subscribe(self, callback: Callable[[BaseEvent], Any]) -> None:
+        """Register a sync or async event listener."""
         self._subscribers.append(callback)
+
+    def publish_sync(self, event: BaseEvent) -> None:
+        """Publish an event synchronously to listeners."""
+        self._history.append(event)
+        for subscriber in self._subscribers:
+            try:
+                res = subscriber(event)
+                if asyncio.iscoroutine(res):
+                    res.close()
+            except (RuntimeError, TypeError, ValueError) as err:
+                logger.debug("Sync subscriber error: %s", err)
 
     async def publish(self, event: BaseEvent) -> None:
         """Publish an event to all registered listeners."""
         self._history.append(event)
-        tasks = [subscriber(event) for subscriber in self._subscribers]
+        tasks = []
+        for subscriber in self._subscribers:
+            try:
+                res = subscriber(event)
+                if asyncio.iscoroutine(res):
+                    tasks.append(res)
+            except (RuntimeError, TypeError, ValueError) as err:
+                logger.debug("Async subscriber error: %s", err)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     @property
-    def history(self) -> List[BaseEvent]:
+    def history(self) -> list[BaseEvent]:
         return list(self._history)

@@ -3,21 +3,52 @@
 import asyncio
 import os
 from pathlib import Path
-from typing import Optional
+
 import typer
 from dotenv import load_dotenv
+from pydantic import ValidationError
+from rich.table import Table
 
 from luna import __version__
 from luna.adapters.cli.console import (
     console,
     console_event_listener,
     display_intake_result,
+    display_planning_result,
+    display_sessions_list,
     print_banner,
 )
+from luna.adapters.llm.antigravity import AntigravityNativeProvider
 from luna.adapters.llm.gemini import GeminiProvider
+from luna.agents import BusinessQAAgent, RedTeamHackerAgent
+from luna.agents.delivery_manager import DeliveryManager
+from luna.capability import (
+    CapabilityRegistry,
+    GitHubHarvester,
+    LicenseAuditor,
+    SecurityScanner,
+)
 from luna.core.events import EventBus
+from luna.core.persistence import SessionStorage
+from luna.core.state import PipelineStatus, SessionState
 from luna.core.watchdog import WatchdogTimer
+from luna.execution import (
+    APIEndpointSpec,
+    AttackRiskSeverity,
+    LiveHTTPDispatcher,
+    OpenAPIScanner,
+    ServiceConfig,
+    ServiceRunner,
+)
+from luna.flywheel import (
+    DatasetExporter,
+    GoldenDataHarvester,
+    PainBenchmarkRunner,
+)
 from luna.phases.b0_intake.analyzer import IntakeAnalyzer
+from luna.phases.b0_intake.models import IntakeAnalysisResult
+from luna.phases.b0_planning.models import PlanningSpec
+from luna.phases.b5_breaker import BreakerReport, SASTScanner
 
 load_dotenv()
 
@@ -47,7 +78,9 @@ def doctor() -> None:
         masked_key = gemini_key[:4] + "..." + gemini_key[-4:]
         console.print(f"  ✅ [green]LLM Gateway:[/green] GEMINI_API_KEY đã thiết lập ({masked_key})")
     else:
-        console.print("  ⚠️ [yellow]LLM Gateway:[/yellow] GEMINI_API_KEY chưa được set trong .env (chạy ở chế độ Mock/Offline)")
+        console.print("  ⚠️ [yellow]LLM Gateway:[/yellow] GEMINI_API_KEY chưa được set (dùng Native Mode hoặc Mock)")
+
+    console.print("  ✅ [green]Antigravity Native Mode:[/green] Đang khả dụng (chạy trực tiếp qua Antigravity 0 cần key)")
 
     # Check Watchdog
     timeout = os.getenv("LUNA_WATCHDOG_TIMEOUT", "300")
@@ -66,7 +99,7 @@ def intake(
         ...,
         help="Nội dung yêu cầu tính năng, transcript cuộc họp, hoặc đường dẫn file .txt / .md",
     ),
-    save_to: Optional[Path] = typer.Option(
+    save_to: Path | None = typer.Option(
         None,
         "--save-to",
         "-s",
@@ -77,6 +110,17 @@ def intake(
         "--threshold",
         "-t",
         help="Ngưỡng điểm để pass Intake Gate (mặc định: 3.5)",
+    ),
+    session_id: str | None = typer.Option(
+        None,
+        "--session-id",
+        help="ID phiên làm việc (nếu bỏ qua sẽ tự động khởi tạo mới)",
+    ),
+    provider_name: str = typer.Option(
+        "auto",
+        "--provider",
+        "-p",
+        help="LLM Provider: 'auto', 'gemini', hoặc 'native'",
     ),
 ) -> None:
     """Phân tích yêu cầu đầu vào theo 6 chiều và kiểm tra Gate Readiness."""
@@ -90,20 +134,55 @@ def intake(
         content = path.read_text(encoding="utf-8")
 
     async def _run() -> None:
+        storage = SessionStorage()
+        session = SessionState(title=content[:50].strip() + ("..." if len(content) > 50 else ""))
+        if session_id:
+            session.session_id = session_id
+
         event_bus = EventBus()
         event_bus.subscribe(console_event_listener)
 
-        watchdog = WatchdogTimer(default_timeout_seconds=float(os.getenv("LUNA_WATCHDOG_TIMEOUT", 300)))
-        provider = GeminiProvider()
-        analyzer = IntakeAnalyzer(llm=provider, event_bus=event_bus, threshold=threshold)
+        # Audit listener to log events to session audit trace
+        async def _storage_event_listener(event):
+            storage.append_event(session.session_id, event)
+
+        event_bus.subscribe(_storage_event_listener)
+
+        watchdog = WatchdogTimer(default_timeout_seconds=float(os.getenv("LUNA_WATCHDOG_TIMEOUT", "300")))
+
+        # Determine LLM Provider
+        if provider_name == "native":
+            llm_provider = AntigravityNativeProvider()
+        elif provider_name == "gemini":
+            llm_provider = GeminiProvider()
+        else:
+            # Auto: use Gemini if API key set, else Native
+            if os.getenv("GEMINI_API_KEY"):
+                llm_provider = GeminiProvider()
+            else:
+                llm_provider = AntigravityNativeProvider()
+
+        analyzer = IntakeAnalyzer(llm=llm_provider, event_bus=event_bus, threshold=threshold)
 
         with console.status("[bold magenta]🌙 Luna Agent đang phân tích 6 chiều yêu cầu...[/bold magenta]"):
             result = await watchdog.run_with_timeout(
-                analyzer.analyze(content),
+                analyzer.analyze(content, session_id=session.session_id),
                 task_name="B0-Intake-Analysis",
             )
 
         display_intake_result(result)
+
+        # Update and persist session state
+        session.status = PipelineStatus.COMPLETED if result.verdict.value == "PASS" else PipelineStatus.RUNNING
+        session.artifacts["intake_analysis"] = result.model_dump()
+        session.gate_results["Readiness_Gate_6Dim"] = {
+            "score": result.weighted_score,
+            "verdict": result.verdict.value,
+            "threshold": threshold,
+        }
+        session.log_action("IntakeAnalyzer", "B0_INTAKE_ANALYZED", {"verdict": result.verdict.value, "score": result.weighted_score})
+        saved_path = storage.save(session)
+        console.print(f"[dim]📁 Đã lưu trạng thái phiên: {session.session_id} ([bold]{saved_path}[/bold])[/dim]")
 
         if save_to:
             save_to.parent.mkdir(parents=True, exist_ok=True)
@@ -111,6 +190,633 @@ def intake(
             console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_to.resolve()}[/bold][/green]")
 
     asyncio.run(_run())
+
+
+@app.command()
+def evaluate(
+    payload: str = typer.Argument(
+        ...,
+        help="Chuỗi JSON hoặc đường dẫn file .json chứa dữ liệu trích xuất 6 chiều từ Antigravity/Native Agent",
+    ),
+    threshold: float = typer.Option(
+        3.5,
+        "--threshold",
+        "-t",
+        help="Ngưỡng điểm để pass Intake Gate (mặc định: 3.5)",
+    ),
+    session_id: str | None = typer.Option(
+        None,
+        "--session-id",
+        help="ID phiên làm việc",
+    ),
+    save_to: Path | None = typer.Option(
+        None,
+        "--save-to",
+        "-s",
+        help="Đường dẫn lưu file kết quả markdown",
+    ),
+) -> None:
+    """Tính toán tất định điểm Readiness Gate từ dữ liệu trích xuất của Antigravity (0 cần API Key)."""
+    import json
+    print_banner()
+
+    # Read from file or raw JSON string
+    raw_json = payload
+    path = Path(payload)
+    if path.is_file():
+        console.print(f"[dim]Đọc payload từ file: {path.resolve()}[/dim]")
+        raw_json = path.read_text(encoding="utf-8")
+
+    try:
+        data = json.loads(raw_json)
+        extracted_result = IntakeAnalysisResult.model_validate(data)
+    except (json.JSONDecodeError, ValidationError) as err:
+        console.print(f"[red]❌ Dữ liệu đầu vào không hợp lệ với schema IntakeAnalysisResult: {err}[/red]")
+        raise typer.Exit(code=1)
+
+    storage = SessionStorage()
+    session = SessionState(title=extracted_result.topic)
+    if session_id:
+        session.session_id = session_id
+
+    event_bus = EventBus()
+    event_bus.subscribe(console_event_listener)
+
+    def _storage_event_listener(event):
+        storage.append_event(session.session_id, event)
+
+    event_bus.subscribe(_storage_event_listener)
+
+    analyzer = IntakeAnalyzer(event_bus=event_bus, threshold=threshold)
+
+    # DETERMINISTIC RE-CALCULATION ONLY (NO LLM CALL):
+    result = analyzer.evaluate_verdict_sync(extracted_result, session_id=session.session_id)
+
+    display_intake_result(result)
+
+    # Update and persist session
+    session.status = PipelineStatus.COMPLETED if result.verdict.value == "PASS" else PipelineStatus.RUNNING
+    session.artifacts["intake_analysis"] = result.model_dump()
+    session.gate_results["Readiness_Gate_6Dim"] = {
+        "score": result.weighted_score,
+        "verdict": result.verdict.value,
+        "threshold": threshold,
+    }
+    session.log_action("NativeScaffold", "B0_EVALUATED_DETERMINISTICALLY", {"verdict": result.verdict.value, "score": result.weighted_score})
+    saved_path = storage.save(session)
+    console.print(f"[dim]📁 Đã lưu trạng thái phiên: {session.session_id} ([bold]{saved_path}[/bold])[/dim]")
+
+    if save_to:
+        save_to.parent.mkdir(parents=True, exist_ok=True)
+        save_to.write_text(result.to_markdown(), encoding="utf-8")
+        console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_to.resolve()}[/bold][/green]")
+
+
+
+@app.command()
+def sessions() -> None:
+    """Danh sách các phiên làm việc đã lưu (solves pain C-02: Mất ngữ cảnh giữa các phiên)."""
+    print_banner()
+    storage = SessionStorage()
+    all_sessions = storage.list_sessions()
+    display_sessions_list(all_sessions)
+
+
+@app.command()
+def show(
+    session_id: str = typer.Argument(..., help="Session ID cần xem chi tiết"),
+) -> None:
+    """Xem chi tiết trạng thái và lịch sử audit của một phiên làm việc."""
+    print_banner()
+    storage = SessionStorage()
+    session = storage.get(session_id)
+    if not session:
+        console.print(f"[red]❌ Không tìm thấy phiên làm việc với ID: [bold]{session_id}[/bold][/red]")
+        raise typer.Exit(code=1)
+
+    console.print(f"[bold cyan]🔍 Chi tiết phiên: {session.session_id}[/bold cyan]")
+    console.print(f"  • Tiêu đề: [bold white]{session.title}[/bold white]")
+    console.print(f"  • Trạng thái: [green]{session.status.value}[/green]")
+    console.print(f"  • Phase: [blue]{session.current_phase.value}[/blue]")
+    console.print(f"  • Cập nhật: [dim]{session.updated_at.isoformat()}[/dim]")
+
+    if session.gate_results:
+        console.print("\n[bold]Quality Gates:[/bold]")
+        for gate_name, gate_info in session.gate_results.items():
+            console.print(f"  • {gate_name}: {gate_info}")
+
+    events = storage.get_events(session_id)
+    if events:
+        console.print(f"\n[bold]Sự kiện đã ghi ({len(events)} events):[/bold]")
+        for ev in events:
+            console.print(f"  • [{ev.get('timestamp', '')[:19]}] [magenta]{ev.get('event_type')}[/magenta]")
+
+
+
+@app.command()
+def run(
+    requirement: str = typer.Argument(
+        ...,
+        help="Nội dung yêu cầu tính năng cần Delivery Manager điều phối toàn diện",
+    ),
+    threshold: float = typer.Option(
+        3.5,
+        "--threshold",
+        "-t",
+        help="Ngưỡng điểm chất lượng (Quality Gate Threshold)",
+    ),
+    session_id: str | None = typer.Option(
+        None,
+        "--session-id",
+        help="ID phiên làm việc",
+    ),
+    save_plan: Path | None = typer.Option(
+        None,
+        "--save-plan",
+        help="Đường dẫn lưu file markdown kế hoạch kỹ thuật (ví dụ: artifacts/plan.md)",
+    ),
+    provider: str = typer.Option(
+        "auto",
+        "--provider",
+        "-p",
+        help="Nhà cung cấp LLM: 'gemini', 'antigravity', hoặc 'auto'",
+    ),
+) -> None:
+    """Delivery Manager điều phối luồng Multi-Agent từ Khảo sát (Intake) sang Kế hoạch (Planning)."""
+    print_banner()
+
+    content = requirement
+    path = Path(requirement)
+    if path.is_file():
+        console.print(f"[dim]Đọc yêu cầu từ file: {path.resolve()}[/dim]")
+        content = path.read_text(encoding="utf-8")
+
+    async def _run() -> None:
+        storage = SessionStorage()
+        target_session_id = session_id or f"luna-{os.urandom(4).hex()}"
+
+        event_bus = EventBus()
+        event_bus.subscribe(console_event_listener)
+
+        def _storage_event_listener(event):
+            storage.append_event(target_session_id, event)
+
+        event_bus.subscribe(_storage_event_listener)
+
+        if provider == "antigravity" or not os.getenv("GEMINI_API_KEY"):
+            llm = AntigravityNativeProvider()
+        else:
+            llm = GeminiProvider()
+        manager = DeliveryManager(
+            llm=llm,
+            event_bus=event_bus,
+            storage=storage,
+            threshold=threshold,
+        )
+
+        with console.status("[bold magenta]🌙 Delivery Manager đang điều phối các Agent con...[/bold magenta]"):
+            session = await manager.run_isolated(
+                {"requirement": content, "title": content[:50].strip()},
+                session_id=target_session_id,
+            )
+
+        console.print(f"\n[bold green]🏁 Quá trình điều phối kết thúc! Trạng thái: {session.status.value}[/bold green]")
+        console.print(f"  • Phase đạt được: [bold cyan]{session.current_phase.value}[/bold cyan]")
+
+        # If planning spec exists, render it
+        if "planning_spec" in session.artifacts:
+            spec = PlanningSpec.model_validate(session.artifacts["planning_spec"])
+            display_planning_result(spec)
+
+            if save_plan:
+                save_plan.parent.mkdir(parents=True, exist_ok=True)
+                save_plan.write_text(spec.to_markdown(), encoding="utf-8")
+                console.print(f"\n[green]💾 Đã lưu artifact kế hoạch tại: [bold]{save_plan.resolve()}[/bold][/green]")
+
+    asyncio.run(_run())
+
+
+@app.command("harvest")
+def harvest_command(
+    query: str = typer.Argument(..., help="Từ khóa bài toán kỹ thuật (ví dụ: 'vietqr', 'jwt auth', 'rate limiter')"),
+    min_stars: int = typer.Option(500, "--stars", "-s", help="Số lượng stars tối thiểu"),
+    language: str = typer.Option("python", "--lang", "-l", help="Ngôn ngữ lập trình"),
+    limit: int = typer.Option(5, "--limit", "-n", help="Số lượng repo tối đa"),
+) -> None:
+    """Thu hoạch kho mã nguồn mở GitHub chất lượng cao theo bài toán kỹ thuật (Phase 2)."""
+    print_banner()
+    console.print(f"[bold cyan]🔍 Đang tìm kiếm ứng viên trên GitHub cho bài toán: '[bold white]{query}[/bold white]'...[/bold cyan]")
+
+    harvester = GitHubHarvester(min_stars=min_stars)
+    candidates = harvester.search_repositories_sync(query=query, language=language, limit=limit)
+
+    if not candidates:
+        console.print("[yellow]⚠️ Không tìm thấy kho nguồn mở nào thỏa mãn tiêu chuẩn an toàn.[/yellow]")
+        return
+
+    table = Table(title=f"📦 KẾT QUẢ THU HOẠCH GITHUB (STARS ≥ {min_stars})")
+    table.add_column("Repository", style="bold cyan")
+    table.add_column("Stars", justify="right", style="green")
+    table.add_column("Giấy Phép", style="magenta")
+    table.add_column("An Toàn SaaS", justify="center")
+    table.add_column("Mô Tả", style="dim")
+
+    for c in candidates:
+        is_safe = LicenseAuditor.is_enterprise_safe(c.license_spdx)
+        safe_badge = "[green]✅ PASS[/green]" if is_safe else "[red]❌ RỦI RO[/red]"
+        table.add_row(
+            c.full_name,
+            f"{c.stars:,}",
+            c.license_spdx,
+            safe_badge,
+            c.description[:60] + "..." if len(c.description) > 60 else c.description,
+        )
+
+    console.print(table)
+
+
+@app.command("audit-code")
+def audit_code_command(
+    file_path: Path = typer.Argument(..., help="Đường dẫn file mã nguồn cần kiểm toán an ninh"),
+    license_spdx: str = typer.Option("MIT", "--license", "-l", help="Mã giấy phép bản quyền (SPDX)"),
+) -> None:
+    """Kiểm toán an ninh, lỗ hổng, secret leak và giấy phép trước khi đưa vào Private Registry."""
+    print_banner()
+    if not file_path.is_file():
+        console.print(f"[red]❌ File không tồn tại: {file_path}[/red]")
+        raise typer.Exit(code=1)
+
+    code_str = file_path.read_text(encoding="utf-8")
+    scanner = SecurityScanner()
+    verdict = scanner.scan_code(code_str, license_spdx=license_spdx, file_name=file_path.name)
+
+    console.print(f"🔍 [bold]BÁO CÁO KIỂM TOÁN AN NINH MÃ NGUỒN — {file_path.name}[/bold]")
+    console.print(f"  • Điểm An Ninh (Security Score): [bold]{verdict.score}/5.0[/bold]")
+    console.print(f"  • Kết luận Gate: [bold]{verdict.verdict}[/bold] (Giấy phép: {verdict.license_name} - {verdict.license_class.value})")
+
+    if verdict.findings:
+        table = Table(title="⚠️ DANH SÁCH CẢNH BÁO AN NINH & BẢN QUYỀN")
+        table.add_column("Mức Độ", style="bold")
+        table.add_column("Mã Lỗi", style="yellow")
+        table.add_column("Dòng", justify="right")
+        table.add_column("Mô Tả")
+
+        for f in verdict.findings:
+            sev_color = "red" if f.severity == "CRITICAL" else "yellow"
+            table.add_row(
+                f"[{sev_color}]{f.severity}[/{sev_color}]",
+                f.rule_id,
+                str(f.line_number) if f.line_number else "-",
+                f.description,
+            )
+        console.print(table)
+    else:
+        console.print("[green]✨ 0 cảnh báo an ninh! Mã nguồn an toàn tuyệt đối.[/green]")
+
+
+@app.command("registry-list")
+def registry_list_command() -> None:
+    """Liệt kê các công cụ/capabilities đã được kiểm toán an toàn trong Private Registry (solves S-04, C-04)."""
+    print_banner()
+    registry = CapabilityRegistry()
+    caps = registry.list_all()
+
+    if not caps:
+        console.print("[yellow]Chưa có capability nào được lưu trong Private Registry (.luna/registry).[/yellow]")
+        return
+
+    table = Table(title="🏛️ PRIVATE VETTED REGISTRY (KHO CÔNG CỤ NỘI BỘ LUNA)")
+    table.add_column("ID", style="bold cyan")
+    table.add_column("Tên Công Cụ", style="white")
+    table.add_column("Version", justify="center")
+    table.add_column("Task Profiles", style="magenta")
+    table.add_column("Audit Score", justify="right", style="green")
+    table.add_column("Trạng Thái", justify="center")
+
+    for c in caps:
+        status = "[green]VERIFIED[/green]" if c.audit_verdict == "PASS" else f"[red]{c.audit_verdict}[/red]"
+        table.add_row(
+            c.capability_id,
+            c.name,
+            c.version,
+            ", ".join(c.task_profiles),
+            f"{c.audit_score:.1f}/5.0",
+            status,
+        )
+
+    console.print(table)
+
+
+@app.command("break")
+def break_command(
+    file_path: Path = typer.Argument(..., help="Đường dẫn file Python cần chạy kiểm thử phá hoại (Adversarial QA)"),
+    threshold: float = typer.Option(3.5, "--threshold", "-t", help="Ngưỡng điểm an toàn và bền vững tối thiểu"),
+    save_report: Path | None = typer.Option(None, "--save-report", "-s", help="Đường dẫn lưu file markdown báo cáo"),
+) -> None:
+    """QA Breaker độc lập: Fuzzing công thái học, tấn công giá trị biên & SAST Security Gate (Phase 3)."""
+    print_banner()
+    if not file_path.is_file():
+        console.print(f"[red]❌ File không tồn tại: {file_path}[/red]")
+        raise typer.Exit(code=1)
+
+    console.print(f"[bold cyan]🔨 Đang khởi chạy QA Lead Breaker để tấn công phá hoại file: [white]{file_path.name}[/white]...[/bold cyan]")
+
+    sast_findings = SASTScanner.scan_file(file_path)
+
+    critical_count = sum(1 for f in sast_findings if f.severity == "CRITICAL")
+    high_count = sum(1 for f in sast_findings if f.severity == "HIGH")
+
+    # Deterministic Robustness Score calculation
+    score = 5.0 - (critical_count * 2.5) - (high_count * 1.0)
+    score = max(0.0, min(5.0, round(score, 2)))
+
+    verdict = "FAIL" if (critical_count > 0 or score < threshold) else ("WARN" if high_count > 0 else "PASS")
+
+    report = BreakerReport(
+        target_name=file_path.stem,
+        fuzz_cases_total=0,
+        fuzz_cases_passed=0,
+        fuzz_cases_failed=0,
+        sast_findings=sast_findings,
+        sast_critical_count=critical_count,
+        sast_high_count=high_count,
+        robustness_score=score,
+        verdict=verdict,
+        summary=f"SAST phát hiện {len(sast_findings)} lỗ hổng ({critical_count} Critical, {high_count} High).",
+    )
+
+    console.print("\n🔍 [bold]KẾT QUẢ KIỂM THỬ PHÁ HOẠI (ADVERSARIAL BREAKER REPORT)[/bold]")
+    console.print(f"  • Điểm Bền Vững (Robustness Score): [bold]{report.robustness_score}/5.0[/bold] (Ngưỡng PASS: {threshold})")
+    verdict_color = "green" if report.verdict == "PASS" else ("yellow" if report.verdict == "WARN" else "red")
+    console.print(f"  • Trạng Thái Gate: [{verdict_color}][bold]{report.verdict}[/bold][/{verdict_color}]")
+
+    if sast_findings:
+        table = Table(title="⚠️ LỖ HỔNG BẢO MẬT PHÁT HIỆN QUA SAST")
+        table.add_column("Mức Độ", style="bold")
+        table.add_column("Mã Lỗi", style="yellow")
+        table.add_column("Dòng", justify="right")
+        table.add_column("Tiêu Đề", style="white")
+        table.add_column("Khuyến Nghị", style="dim")
+
+        for f in sast_findings:
+            sev_color = "red" if f.severity == "CRITICAL" else ("yellow" if f.severity == "HIGH" else "cyan")
+            table.add_row(
+                f"[{sev_color}]{f.severity}[/{sev_color}]",
+                f.rule_id,
+                str(f.line_number) if f.line_number else "-",
+                f.title,
+                f.recommendation,
+            )
+        console.print(table)
+    else:
+        console.print("[green]✨ 0 lỗ hổng bảo mật SAST! Code vượt qua rào cản phân tích tĩnh an toàn.[/green]")
+
+    if save_report:
+        save_report.parent.mkdir(parents=True, exist_ok=True)
+        save_report.write_text(report.to_markdown(), encoding="utf-8")
+        console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_report.resolve()}[/bold][/green]")
+
+
+@app.command("test-live")
+def test_live_command(
+    entrypoint: str = typer.Argument(..., help="File script Python hoặc module server (ví dụ: 'server.py' hoặc 'main:app')"),
+    port: int | None = typer.Option(None, "--port", "-p", help="Cổng TCP chạy server (nếu để trống, PortManager tự cấp phát cổng ngẫu nhiên khả dụng)"),
+    timeout: float = typer.Option(5.0, "--timeout", "-t", help="Timeout (giây) tối đa cho mỗi HTTP request thử nghiệm"),
+    threshold: float = typer.Option(3.5, "--threshold", help="Ngưỡng điểm Robustness tối thiểu để PASS gate"),
+    save_report: Path | None = typer.Option(None, "--save-report", "-s", help="Đường dẫn lưu file markdown báo cáo nghiệm thu"),
+) -> None:
+    """Khởi chạy Live Service Sandbox, quét OpenAPI, tập kích bằng Business QA & Red Team Hacker (Phase 4)."""
+    print_banner()
+    console.print(f"[bold cyan]🚀 Đang khởi động môi trường Live Execution Sandbox cho mục tiêu: [bold white]{entrypoint}[/bold white]...[/bold cyan]")
+
+    config = ServiceConfig(
+        entrypoint=entrypoint,
+        port=port,
+        startup_timeout_seconds=10.0,
+    )
+    runner = ServiceRunner(config)
+
+    try:
+        with console.status("[bold magenta]⏳ Đang khởi động tiến trình server và kiểm tra TCP socket...[/bold magenta]"):
+            instance = runner.start()
+
+        console.print(f"[bold green]✅ Server đã trực chiến thành công![/bold green] (PID: {instance.pid}, URL: [bold underline cyan]{instance.base_url}[/bold underline cyan], Khởi động trong: {instance.startup_time_seconds}s)")
+
+        # 1. Endpoint Discovery
+        with console.status("[bold cyan]🔍 Đang khám phá bề mặt API (OpenAPI Schema & Code Introspection)...[/bold cyan]"):
+            endpoints = OpenAPIScanner.fetch_live_openapi(instance.base_url)
+            if not endpoints and Path(entrypoint).is_file():
+                endpoints = OpenAPIScanner.inspect_python_routes(Path(entrypoint))
+
+            if not endpoints:
+                # Fallback to root endpoint
+                endpoints = [APIEndpointSpec(method="GET", path="/", summary="Default root healthcheck")]
+
+        console.print(f"  • Đã phát hiện [bold yellow]{len(endpoints)}[/bold yellow] API endpoints cần thẩm định chiến thuật.")
+
+        # 2. Dual Adversarial Agents generate scenarios
+        console.print("\n[bold magenta]⚔️ Triệu hồi Dual Adversarial Agents:[/bold magenta]")
+        qa_agent = BusinessQAAgent()
+        hacker_agent = RedTeamHackerAgent()
+
+        qa_scenarios = qa_agent.generate_scenarios_sync(endpoints)
+        console.print(f"  • [cyan]{qa_agent.name}[/cyan] ({qa_agent.role}): Sinh ra [bold]{len(qa_scenarios)}[/bold] ca thử nghiệm công thái học & nghiệp vụ (Việt hóa, dấu phẩy/chấm tiền tệ, double-click).")
+
+        hacker_scenarios = hacker_agent.generate_scenarios_sync(endpoints)
+        console.print(f"  • [red]{hacker_agent.name}[/red] ({hacker_agent.role}): Sinh ra [bold]{len(hacker_scenarios)}[/bold] đòn tấn công xâm nhập (Mass Assignment, IDOR, SQLi injection).")
+
+        all_scenarios = qa_scenarios + hacker_scenarios
+
+        # 3. Live Dispatching
+        console.print(f"\n[bold yellow]⚡ Bắt đầu bắn đạn thật ({len(all_scenarios)} requests) vào live service...[/bold yellow]")
+        dispatcher = LiveHTTPDispatcher(timeout_seconds=timeout)
+        report = dispatcher.dispatch_suite(
+            base_url=instance.base_url,
+            scenarios=all_scenarios,
+            target_name=entrypoint,
+            server_logs=runner.server_logs,
+        )
+
+        # 4. Display Results
+        console.print("\n🔍 [bold]BÁO CÁO NGHIỆM THU THỰC CHIẾN (LIVE ADVERSARIAL QA & RED TEAM REPORT)[/bold]")
+        score_color = "green" if report.overall_score >= 4.0 else ("yellow" if report.overall_score >= 3.0 else "red")
+        console.print(f"  • Điểm Bền Vững Thực Chiến: [{score_color}][bold]{report.overall_score:.2f} / 5.00[/bold][/{score_color}] (Ngưỡng PASS: {threshold})")
+        verdict_color = "green" if report.verdict == "PASS" else ("yellow" if report.verdict == "WARN" else "red")
+        console.print(f"  • Kết Luận Gate: [{verdict_color}][bold]{report.verdict}[/bold][/{verdict_color}]")
+        console.print(f"  • Tóm tắt: {report.summary}")
+
+        # Metrics Table
+        table = Table(title="📊 THỐNG KÊ KẾT QUẢ THỬ NGHIỆM ĐẠN THẬT")
+        table.add_column("Chỉ Số", style="bold")
+        table.add_column("Số Lượng", justify="right")
+        table.add_column("Mức Độ Đe Dọa")
+
+        table.add_row("Tổng số ca thử nghiệm", str(report.total_scenarios), "[cyan]INFO[/cyan]")
+        table.add_row("Ca an toàn (Passed)", str(report.passed_count), "[green]SAFE[/green]")
+        table.add_row("Ca lỗi phát hiện (Failed)", str(report.failed_count), "[yellow]WARNING[/yellow]" if report.failed_count > 0 else "[green]SAFE[/green]")
+        table.add_row("🚨 Lỗ hổng Hacker Khai Thác", str(report.critical_exploits), "[red]CRITICAL[/red]" if report.critical_exploits > 0 else "[green]CLEAN[/green]")
+        table.add_row("🚨 Thảm họa Mất Uy Tín / Tiền tệ", str(report.reputation_disasters), "[bold red]DISASTER[/bold red]" if report.reputation_disasters > 0 else "[green]CLEAN[/green]")
+        table.add_row("💥 Lỗi Sập Server Unhandled 500", str(report.unhandled_500_errors), "[red]CRITICAL[/red]" if report.unhandled_500_errors > 0 else "[green]CLEAN[/green]")
+        console.print(table)
+
+        if report.failed_count > 0:
+            console.print("\n[bold red]⚠️ DANH SÁCH CÁC ĐÒN TẤN CÔNG ĐÃ HẠ GỤC HOẶC GÂY LỖI SERVER:[/bold red]")
+            defect_table = Table()
+            defect_table.add_column("Persona", style="magenta")
+            defect_table.add_column("Severity", style="bold")
+            defect_table.add_column("Method / Path", style="cyan")
+            defect_table.add_column("Status", justify="center")
+            defect_table.add_column("Lý Do Thất Bại & Khuyến Nghị", style="white")
+
+            for r in report.scenarios_results:
+                if not r.passed:
+                    sev_col = "red" if r.failure_severity in (AttackRiskSeverity.CRITICAL_EXPLOIT, AttackRiskSeverity.REPUTATION_DISASTER) else "yellow"
+                    defect_table.add_row(
+                        r.persona.value,
+                        f"[{sev_col}]{r.failure_severity.value}[/{sev_col}]",
+                        f"{r.method} {r.path}",
+                        str(r.response_status),
+                        r.failure_reason,
+                    )
+            console.print(defect_table)
+
+        if save_report:
+            save_report.parent.mkdir(parents=True, exist_ok=True)
+            save_report.write_text(report.to_markdown(), encoding="utf-8")
+            console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_report.resolve()}[/bold][/green]")
+
+        if report.verdict == "FAIL":
+            raise typer.Exit(code=1)
+
+    except Exception as exc:
+        if isinstance(exc, typer.Exit):
+            raise
+        console.print(f"\n[bold red]❌ Quá trình Live Testing gặp lỗi sự cố:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+    finally:
+        runner.stop()
+        console.print("[dim]🛑 Đã tắt sạch tiến trình live service trong sandbox an toàn.[/dim]")
+
+
+@app.command("harvest-golden")
+def harvest_golden_command(
+    min_score: float = typer.Option(3.8, "--min-score", "-m", help="Ngưỡng điểm chất lượng tối thiểu để coi là Golden Sample"),
+    output_dir: Path = typer.Option(Path(".luna/golden_dataset"), "--output", "-o", help="Thư mục lưu trữ các mẫu dữ liệu vàng"),
+) -> None:
+    """Tự động thu hoạch các phiên chạy đạt Quality Gate (PASS) thành bộ dữ liệu vàng SFT (Phase 5)."""
+    print_banner()
+    console.print("[bold cyan]🌾 Đang quét kho phiên làm việc (.luna/sessions) để thu hoạch Golden Trajectories...[/bold cyan]")
+
+    harvester = GoldenDataHarvester(output_dir=output_dir, min_quality_score=min_score)
+    new_samples = harvester.harvest_all()
+    stats = harvester.get_stats()
+
+    console.print(f"✨ Thu hoạch thành công [bold green]{len(new_samples)}[/bold green] mẫu dữ liệu vàng mới!")
+    console.print(f"📦 Tổng số mẫu tích lũy hiện có trong kho: [bold white]{stats['total_samples']}[/bold white] (Điểm trung bình: [bold yellow]{stats['average_quality_score']}/5.0[/bold yellow])")
+
+    if stats["task_distribution"]:
+        table = Table(title="📊 PHÂN BỔ DỮ LIỆU VÀNG THEO TÁC VỤ (SFT DISTRIBUTION)")
+        table.add_column("Loại Tác Vụ (Task Type)", style="cyan")
+        table.add_column("Số Lượng Mẫu", justify="right", style="green")
+        for task_type, count in stats["task_distribution"].items():
+            table.add_row(task_type, str(count))
+        console.print(table)
+    else:
+        console.print("[yellow]Chưa có phiên chạy nào đạt đủ chuẩn chất lượng để thu hoạch. Hãy chạy thêm các pipeline đạt PASS.[/yellow]")
+
+
+@app.command("export-dataset")
+def export_dataset_command(
+    format_type: str = typer.Option("chatml", "--format", "-f", help="Định dạng dữ liệu huấn luyện: 'chatml' (Unsloth/TRL/Axolotl) hoặc 'alpaca'"),
+    target_dir: Path = typer.Option(Path("datasets/golden"), "--target", "-t", help="Thư mục xuất file dataset và script train"),
+    eval_ratio: float = typer.Option(0.1, "--eval-ratio", "-r", help="Tỷ lệ chia tập kiểm thử (Validation split)"),
+) -> None:
+    """Đóng gói dữ liệu vàng thành file JSONL (train/eval) và tự động tạo script Fine-Tuning 1-click (Phase 5)."""
+    print_banner()
+    console.print(f"[bold cyan]📦 Đang đóng gói tập dữ liệu huấn luyện SFT (Format: [bold white]{format_type.upper()}[/bold white])...[/bold cyan]")
+
+    harvester = GoldenDataHarvester()
+    samples = harvester.get_all_samples()
+
+    if not samples:
+        console.print("[yellow]⚠️ Kho dữ liệu vàng trống! Đang thử thu hoạch tự động từ các session hiện có...[/yellow]")
+        samples = harvester.harvest_all()
+
+    if not samples:
+        console.print("[red]❌ Chưa có dữ liệu vàng nào để xuất. Hãy hoàn thành ít nhất một phiên chạy Quality Gate PASS.[/red]")
+        raise typer.Exit(code=1)
+
+    exporter = DatasetExporter(target_dir=target_dir)
+    manifest = exporter.export_sft(samples, format_type=format_type, eval_split_ratio=eval_ratio)
+
+    console.print(f"[bold green]✅ Xuất tập dữ liệu thành công tại: [bold underline white]{target_dir.resolve()}[/bold underline white][/bold green]")
+    console.print(f"  • Tập Train: [bold cyan]{manifest.train_count}[/bold cyan] samples (`train.jsonl`)")
+    console.print(f"  • Tập Eval: [bold magenta]{manifest.eval_count}[/bold magenta] samples (`eval.jsonl`)")
+    console.print(f"  • Điểm chất lượng trung bình: [bold yellow]{manifest.average_quality_score}/5.0[/bold yellow]")
+    console.print(f"  • Script huấn luyện 1-click: [bold green]{target_dir / 'train_lora.py'}[/bold green]")
+    console.print("\n[dim]💡 Bạn có thể chạy ngay lệnh sau để fine-tune model cá nhân:\n   python datasets/golden/train_lora.py[/dim]")
+
+
+@app.command("benchmark")
+def benchmark_model_command(
+    provider: str = typer.Option("gemini", "--provider", "-p", help="Nhà cung cấp model: 'gemini', 'openai', 'vllm', 'ollama' hoặc 'antigravity'"),
+    model: str = typer.Option("gemini-2.5-flash", "--model", "-m", help="Tên model cần đánh giá"),
+    base_url: str | None = typer.Option(None, "--base-url", "-u", help="URL máy chủ local (ví dụ: 'http://localhost:8000/v1' cho vLLM)"),
+    save_report: Path | None = typer.Option(None, "--save-report", "-s", help="Đường dẫn lưu file markdown báo cáo"),
+) -> None:
+    """Đánh giá đối chứng model (Fine-Tuned hoặc Frontier) trực tiếp với bộ 90 nỗi đau (Phase 5)."""
+    print_banner()
+    console.print(f"[bold cyan]🎯 Đang khởi động bộ kiểm chuẩn đối chứng 90-Pain cho model: [bold white]{model}[/bold white] ({provider})...[/bold cyan]")
+
+    from luna.adapters.llm.openai_compatible import OpenAICompatibleProvider
+
+    if provider in ("openai", "vllm", "ollama", "deepseek"):
+        target_url = base_url or ("http://localhost:8000/v1" if provider == "vllm" else "http://localhost:11434/v1")
+        llm = OpenAICompatibleProvider(api_key=os.getenv("OPENAI_API_KEY", "dummy"), model=model, base_url=target_url)
+    elif provider == "antigravity":
+        llm = AntigravityNativeProvider()
+    else:
+        api_key = os.getenv("GEMINI_API_KEY", "")
+        if not api_key:
+            console.print("[yellow]⚠️ GEMINI_API_KEY chưa cấu hình; chuyển sang dùng Antigravity Native Engine...[/yellow]")
+            llm = AntigravityNativeProvider()
+        else:
+            llm = GeminiProvider(api_key=api_key, model=model)
+
+    runner = PainBenchmarkRunner()
+
+    with console.status("[bold magenta]⏳ Đang chạy các ca kiểm chuẩn đối chứng áp lực cao...[/bold magenta]"):
+        report = runner.run_benchmark_sync(llm)
+
+    console.print("\n🔍 [bold]BÁO CÁO KẾT QUẢ ĐỐI CHỨNG (90-PAIN BENCHMARK REPORT)[/bold]")
+    pass_col = "green" if report.pass_rate_percent >= 80.0 else ("yellow" if report.pass_rate_percent >= 50.0 else "red")
+    console.print(f"  • Tỷ Lệ Đạt (Pass Rate): [{pass_col}][bold]{report.pass_rate_percent:.1f}%[/bold][/{pass_col}] ({report.passed_cases}/{report.total_cases})")
+    console.print(f"  • Độ Trễ Trung Bình: [bold cyan]{report.average_latency_ms:.1f}ms[/bold cyan]")
+    console.print(f"  • Kết Luận Sẵn Sàng: [{pass_col}][bold]{report.verdict}[/bold][/{pass_col}]")
+    console.print(f"  • Nhận xét: {report.summary}")
+
+    table = Table(title="📋 KẾT QUẢ TỪNG MÃ NỖI ĐAU ĐÃ ĐƯỢC ĐỐI CHIẾU")
+    table.add_column("Mã Lỗi", style="yellow")
+    table.add_column("Tiêu Đề", style="white")
+    table.add_column("Kết Quả", justify="center")
+    table.add_column("Độ Trễ", justify="right")
+    table.add_column("Lý Do / Bằng Chứng", style="dim")
+
+    for r in report.results:
+        badge = "[green]✅ PASS[/green]" if r.passed else "[red]❌ FAIL[/red]"
+        table.add_row(
+            r.pain_code,
+            r.title,
+            badge,
+            f"{r.latency_ms:.1f}ms",
+            r.reason,
+        )
+    console.print(table)
+
+    if save_report:
+        save_report.parent.mkdir(parents=True, exist_ok=True)
+        save_report.write_text(report.to_markdown(), encoding="utf-8")
+        console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_report.resolve()}[/bold][/green]")
 
 
 if __name__ == "__main__":

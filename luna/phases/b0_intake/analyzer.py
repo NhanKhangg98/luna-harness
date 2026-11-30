@@ -1,14 +1,11 @@
 """Intake Analyzer Agent Implementation."""
 
-import os
-from typing import Optional
 from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.gemini import GeminiProvider
 from luna.core.events import EventBus, GateEvaluatedEvent
+
 from .models import (
     DIMENSION_WEIGHTS,
-    DimensionScore,
-    FollowUpQuestion,
     IntakeAnalysisResult,
     IntakeVerdict,
 )
@@ -43,38 +40,24 @@ class IntakeAnalyzer:
 
     def __init__(
         self,
-        llm: Optional[BaseLLMProvider] = None,
-        event_bus: Optional[EventBus] = None,
+        llm: BaseLLMProvider | None = None,
+        event_bus: EventBus | None = None,
         threshold: float = 3.5,
     ) -> None:
         self.llm = llm or GeminiProvider()
         self.event_bus = event_bus or EventBus()
         self.threshold = threshold
 
-    async def analyze(
+    def evaluate_verdict_sync(
         self,
-        raw_requirement: str,
+        result: IntakeAnalysisResult,
         session_id: str = "luna-intake-session",
-        topic_hint: Optional[str] = None,
     ) -> IntakeAnalysisResult:
-        prompt = (
-            f"Please perform a complete 6-dimension Intake Analysis on the following input:\n\n"
-            f"--- INPUT START ---\n"
-            f"{raw_requirement}\n"
-            f"--- INPUT END ---\n"
-        )
-        if topic_hint:
-            prompt += f"\nTopic Hint: {topic_hint}"
+        """DETERMINISTIC COMPUTATIONAL SCAFFOLD (SYNCHRONOUS):
 
-        # Call LLM for structured analysis
-        result = await self.llm.generate_structured(
-            prompt=prompt,
-            schema=IntakeAnalysisResult,
-            system_prompt=SYSTEM_INTAKE_PROMPT,
-        )
-
-        # DETERMINISTIC RE-CALCULATION:
-        # Guarantee that weighted score and verdict are calculated strictly by Python code, not LLM imagination!
+        Guarantees that weighted score and gate verdict are calculated
+        strictly by Python code, not LLM imagination.
+        """
         total_score = 0.0
         total_weight = 0.0
 
@@ -93,7 +76,7 @@ class IntakeAnalyzer:
         else:
             result.verdict = IntakeVerdict.FAIL
 
-        # Publish Gate Evaluated Event
+        # Publish Gate Evaluated Event synchronously
         gate_event = GateEvaluatedEvent(
             session_id=session_id,
             gate_name="Readiness_Gate_6Dim",
@@ -106,6 +89,38 @@ class IntakeAnalyzer:
                 "dimension_scores": {d.dimension_key: d.score for d in result.dimensions},
             },
         )
-        await self.event_bus.publish(gate_event)
+        self.event_bus.publish_sync(gate_event)
 
         return result
+
+    async def evaluate_verdict(
+        self,
+        result: IntakeAnalysisResult,
+        session_id: str = "luna-intake-session",
+    ) -> IntakeAnalysisResult:
+        """DETERMINISTIC COMPUTATIONAL SCAFFOLD (ASYNC):"""
+        return self.evaluate_verdict_sync(result, session_id=session_id)
+
+    async def analyze(
+        self,
+        raw_requirement: str,
+        session_id: str = "luna-intake-session",
+        topic_hint: str | None = None,
+    ) -> IntakeAnalysisResult:
+        prompt = (
+            f"Please perform a complete 6-dimension Intake Analysis on the following input:\n\n"
+            f"--- INPUT START ---\n"
+            f"{raw_requirement}\n"
+            f"--- INPUT END ---\n"
+        )
+        if topic_hint:
+            prompt += f"\nTopic Hint: {topic_hint}"
+
+        # Call LLM for structured analysis
+        result = await self.llm.generate_structured(
+            prompt=prompt,
+            schema=IntakeAnalysisResult,
+            system_prompt=SYSTEM_INTAKE_PROMPT,
+        )
+
+        return await self.evaluate_verdict(result, session_id=session_id)

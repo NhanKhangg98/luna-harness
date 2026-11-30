@@ -1,17 +1,19 @@
 """Unit and functional tests for Luna Harness core and intake phase."""
 
 import asyncio
+
 import pytest
+
 from luna.adapters.llm.base import BaseLLMProvider
 from luna.core.events import EventBus, GateEvaluatedEvent
-from luna.core.watchdog import WatchdogTimer, WatchdogTimeoutError
+from luna.core.watchdog import WatchdogTimeoutError, WatchdogTimer
+from luna.phases.b0_intake.analyzer import IntakeAnalyzer
 from luna.phases.b0_intake.models import (
     DimensionScore,
     FollowUpQuestion,
     IntakeAnalysisResult,
     IntakeVerdict,
 )
-from luna.phases.b0_intake.analyzer import IntakeAnalyzer
 
 
 class MockLLMProvider(BaseLLMProvider):
@@ -103,7 +105,7 @@ async def test_intake_deterministic_score_calculation():
     event_bus = EventBus()
     events_received = []
 
-    async def _listener(event):
+    def _listener(event):
         events_received.append(event)
 
     event_bus.subscribe(_listener)

@@ -1,0 +1,111 @@
+"""Session and Audit Trace Persistence for Luna Harness.
+
+Addresses Pain Point:
+- C-02: Mất ngữ cảnh giữa các phiên, phải giải thích lại.
+Architectural Layer:
+- Layer 1: Control Plane State Persistence.
+"""
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from luna.core.events import BaseEvent
+from luna.core.state import SessionState
+
+
+class SessionStorage:
+    """Persists and recovers full harness session state and typed event streams."""
+
+    def __init__(self, storage_dir: Path | None = None) -> None:
+        if storage_dir:
+            self.storage_dir = Path(storage_dir)
+        else:
+            env_dir = os.getenv("LUNA_STORAGE_DIR", ".luna/sessions")
+            self.storage_dir = Path(env_dir)
+
+        self.storage_dir.mkdir(parents=True, exist_ok=True)
+
+    def _session_file(self, session_id: str) -> Path:
+        return self.storage_dir / f"{session_id}.json"
+
+    def _events_file(self, session_id: str) -> Path:
+        return self.storage_dir / f"{session_id}.events.jsonl"
+
+    def save(self, session: SessionState) -> Path:
+        """Saves session state snapshot as JSON."""
+        target_path = self._session_file(session.session_id)
+        target_path.write_text(session.model_dump_json(indent=2), encoding="utf-8")
+        return target_path
+
+    def get(self, session_id: str) -> SessionState | None:
+        """Loads session state by session_id."""
+        target_path = self._session_file(session_id)
+        if not target_path.is_file():
+            return None
+        try:
+            content = target_path.read_text(encoding="utf-8")
+            return SessionState.model_validate_json(content)
+        except (ValidationError, json.JSONDecodeError):
+            return None
+
+    def list_sessions(self) -> list[dict[str, Any]]:
+        """Lists metadata of all stored sessions, sorted by last update."""
+        results: list[dict[str, Any]] = []
+        for file in self.storage_dir.glob("*.json"):
+            try:
+                content = file.read_text(encoding="utf-8")
+                data = json.loads(content)
+                results.append({
+                    "session_id": data.get("session_id", file.stem),
+                    "title": data.get("title", "Untitled"),
+                    "status": data.get("status", "unknown"),
+                    "current_phase": data.get("current_phase", "b0_intake"),
+                    "updated_at": data.get("updated_at", ""),
+                })
+            except (json.JSONDecodeError, OSError, ValidationError):
+                continue
+
+        results.sort(key=lambda x: x.get("updated_at", ""), reverse=True)
+        return results
+
+    def delete(self, session_id: str) -> bool:
+        """Deletes session snapshot and associated event log."""
+        session_file = self._session_file(session_id)
+        events_file = self._events_file(session_id)
+        deleted = False
+
+        if session_file.is_file():
+            session_file.unlink()
+            deleted = True
+        if events_file.is_file():
+            events_file.unlink()
+            deleted = True
+
+        return deleted
+
+    def append_event(self, session_id: str, event: BaseEvent) -> None:
+        """Appends a typed event to the session audit trail."""
+        events_file = self._events_file(session_id)
+        with open(events_file, "a", encoding="utf-8") as f:
+            f.write(event.model_dump_json() + "\n")
+
+    def get_events(self, session_id: str) -> list[dict[str, Any]]:
+        """Reads all events logged for a given session."""
+        events_file = self._events_file(session_id)
+        if not events_file.is_file():
+            return []
+
+        events: list[dict[str, Any]] = []
+        with open(events_file, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    try:
+                        events.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        continue
+        return events

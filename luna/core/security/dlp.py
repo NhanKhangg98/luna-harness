@@ -1,0 +1,111 @@
+"""Zero-Trust Boundary Data Loss Prevention (DLP) Interceptor.
+
+Addresses Pain Point:
+- S-04: Rò rỉ dữ liệu nhạy cảm / PII / API Keys ra mô hình LLM ngoại vi.
+Architectural Layer:
+- Layer 2: Security, Gateway & DLP Interceptor.
+"""
+
+import re
+from re import Pattern
+from typing import ClassVar
+
+from pydantic import BaseModel, Field
+
+
+class RedactedItem(BaseModel):
+    """Details of an item detected and sanitized by DLP."""
+    entity_type: str
+    masked_value: str
+    preview: str = Field(description="First and last 2 characters for audit trail")
+
+
+class DLPResult(BaseModel):
+    """Sanitization output with audit details."""
+    clean_text: str
+    redacted_count: int = 0
+    items: list[RedactedItem] = Field(default_factory=list)
+
+    @property
+    def has_violations(self) -> bool:
+        return self.redacted_count > 0
+
+
+class ZeroTrustDLP:
+    """Sanitizes outgoing prompts before they leave the enterprise security boundary."""
+
+    PATTERNS: ClassVar[dict[str, Pattern[str]]] = {
+        # API Keys & Secrets
+        "GEMINI_API_KEY": re.compile(r"\b(?:AIza[0-9A-Za-z-_]{35}|AQ\.[0-9A-Za-z-_]{40,})\b"),
+        "OPENAI_API_KEY": re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
+        "GITHUB_TOKEN": re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{36,}\b"),
+        "AWS_KEY_ID": re.compile(r"\b(AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}\b"),
+        "BEARER_TOKEN": re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*"),
+        "PRIVATE_KEY": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |)PRIVATE KEY-----"),
+        
+        # PII (Personally Identifiable Information)
+        "EMAIL": re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+        "VN_PHONE": re.compile(r"(?:\+84|0)(?:3[2-9]|5[689]|7[06-9]|8[1-9]|9[0-9])\d{7}\b"),
+        "VN_CCCD": re.compile(r"(?i)(?:CCCD|CMND|căn cước|cmnd)[\s:]*([0-9]{9,12})\b"),
+        "CREDIT_CARD": re.compile(r"\b(?:\d{4}[ -]?){3}\d{4}\b"),
+    }
+
+    def __init__(self, custom_patterns: dict[str, Pattern[str]] | None = None) -> None:
+        self.patterns = dict(self.PATTERNS)
+        if custom_patterns:
+            self.patterns.update(custom_patterns)
+
+    def _mask_preview(self, val: str) -> str:
+        """Create a safe preview like 'AI...12'."""
+        if len(val) <= 4:
+            return "***"
+        return f"{val[:2]}...{val[-2:]}"
+
+    def sanitize(self, text: str) -> DLPResult:
+        """Scans and replaces sensitive secrets and PII with redaction placeholders."""
+        if not text:
+            return DLPResult(clean_text="")
+
+        sanitized_text = text
+        redacted_items: list[RedactedItem] = []
+
+        for entity_type, pattern in self.patterns.items():
+            # For patterns with capture groups (like CCCD prefix), handle specially
+            matches = list(pattern.finditer(sanitized_text))
+            if not matches:
+                continue
+
+            for match in reversed(matches):
+                matched_val = match.group(0)
+                # If capture group exists, redact only the group
+                if match.lastindex and match.lastindex >= 1:
+                    target_val = match.group(1)
+                    placeholder = f"[REDACTED_{entity_type}]"
+                    start = match.start(1)
+                    end = match.end(1)
+                    sanitized_text = sanitized_text[:start] + placeholder + sanitized_text[end:]
+                    redacted_items.append(
+                        RedactedItem(
+                            entity_type=entity_type,
+                            masked_value=placeholder,
+                            preview=self._mask_preview(target_val),
+                        )
+                    )
+                else:
+                    placeholder = f"[REDACTED_{entity_type}]"
+                    start = match.start(0)
+                    end = match.end(0)
+                    sanitized_text = sanitized_text[:start] + placeholder + sanitized_text[end:]
+                    redacted_items.append(
+                        RedactedItem(
+                            entity_type=entity_type,
+                            masked_value=placeholder,
+                            preview=self._mask_preview(matched_val),
+                        )
+                    )
+
+        return DLPResult(
+            clean_text=sanitized_text,
+            redacted_count=len(redacted_items),
+            items=redacted_items,
+        )

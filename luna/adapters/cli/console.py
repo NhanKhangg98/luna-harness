@@ -1,5 +1,7 @@
 """Rich Console Display Adapter for Luna CLI."""
 
+from typing import Any
+
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -19,7 +21,7 @@ def print_banner() -> None:
     console.print(Panel(banner_text, border_style="magenta", expand=False))
 
 
-async def console_event_listener(event: BaseEvent) -> None:
+def console_event_listener(event: BaseEvent) -> None:
     """Listens to EventBus and pretty-prints events."""
     if isinstance(event, GateEvaluatedEvent):
         color = "green" if event.passed else ("yellow" if event.score >= 2.5 else "red")
@@ -69,3 +71,61 @@ def display_intake_result(result: IntakeAnalysisResult) -> None:
         for i, q in enumerate(result.follow_up_questions, 1):
             console.print(f"  {i}. [bold]{q.topic}:[/bold] {q.question}")
             console.print(f"     [dim]Lý do: {q.reason}[/dim]")
+
+
+def display_sessions_list(sessions: list) -> None:
+    """Renders a summary table of saved sessions."""
+    if not sessions:
+        console.print("[dim]Chưa có phiên làm việc (session) nào được lưu.[/dim]")
+        return
+
+    table = Table(title="📁 DANH SÁCH PHIÊN LÀM VIỆC (LUNA SESSIONS)", border_style="magenta")
+    table.add_column("Session ID", style="bold cyan", width=18)
+    table.add_column("Tiêu Đề / Task", style="white", width=30)
+    table.add_column("Phase Hiện Tại", style="blue", width=16)
+    table.add_column("Trạng Thái", justify="center", width=12)
+    table.add_column("Cập Nhật Lúc", style="dim", width=22)
+
+    for s in sessions:
+        status_color = "green" if s.get("status") == "completed" else "yellow"
+        table.add_row(
+            s.get("session_id", ""),
+            s.get("title", ""),
+            s.get("current_phase", ""),
+            f"[{status_color}]{s.get('status', '')}[/{status_color}]",
+            s.get("updated_at", "")[:19].replace("T", " "),
+        )
+
+    console.print(table)
+
+
+def display_planning_result(spec: Any) -> None:
+    """Renders Planning Spec breakdown table."""
+    table = Table(title=f"📐 BẢN KẾ HOẠCH KỸ THUẬT (PLAN) — {spec.feature_name}", border_style="cyan")
+    table.add_column("Mã Task", style="bold cyan", width=12)
+    table.add_column("Tiêu Đề Task", style="white", width=35)
+    table.add_column("Tầng (Layer)", style="magenta", width=12)
+    table.add_column("Phụ Thuộc", style="yellow", width=15)
+    table.add_column("Tiêu Chí Nghiệm Thu", style="green", width=35)
+
+    for task in spec.tasks_breakdown:
+        deps = ", ".join(task.dependencies) if task.dependencies else "-"
+        acs = "\n".join([f"• {ac}" for ac in task.acceptance_criteria])
+        table.add_row(task.task_id, task.title, task.layer.upper(), deps, acs)
+
+    console.print(table)
+
+    if spec.api_contracts:
+        api_table = Table(title="🔌 API CONTRACTS", border_style="blue")
+        api_table.add_column("Method", style="bold green", width=8)
+        api_table.add_column("Endpoint", style="bold white", width=30)
+        api_table.add_column("Mô Tả", style="dim", width=40)
+        api_table.add_column("Mã Lỗi", style="red", width=15)
+
+        for api in spec.api_contracts:
+            errs = ", ".join(api.error_codes) if api.error_codes else "-"
+            api_table.add_row(api.method.upper(), api.endpoint, api.description, errs)
+
+        console.print(api_table)
+
+

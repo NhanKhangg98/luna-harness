@@ -1,7 +1,8 @@
 """Infrastructure Watchdog Timer to eliminate Orchestration Deadlock."""
 
 import asyncio
-from typing import Any, Coroutine, Optional, TypeVar
+from collections.abc import Coroutine
+from typing import Any, TypeVar
 
 T = TypeVar("T")
 
@@ -23,13 +24,15 @@ class WatchdogTimer:
         self,
         coro: Coroutine[Any, Any, T],
         task_name: str = "Unknown Task",
-        timeout_seconds: Optional[float] = None,
+        timeout_seconds: float | None = None,
     ) -> T:
         """Executes a coroutine wrapped in a hard timeout barrier."""
-        timeout = timeout_seconds or self.default_timeout_seconds
+        timeout = timeout_seconds if timeout_seconds is not None else self.default_timeout_seconds
+        if timeout <= 0:
+            return await coro
         try:
             return await asyncio.wait_for(coro, timeout=timeout)
-        except asyncio.TimeoutError as err:
+        except TimeoutError as err:
             raise WatchdogTimeoutError(
                 f"Task '{task_name}' hung and was terminated by Watchdog infrastructure barrier.",
                 timeout_seconds=timeout,

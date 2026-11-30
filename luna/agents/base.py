@@ -1,0 +1,99 @@
+"""Base Specialized Agent Architecture.
+
+Enforces execution isolation, watchdog wrapping, and typed event emissions.
+"""
+
+from abc import ABC, abstractmethod
+from typing import Any
+from uuid import uuid4
+
+from luna.adapters.llm.base import BaseLLMProvider
+from luna.adapters.llm.gemini import GeminiProvider
+from luna.core.events import BaseEvent, EventBus, EventType
+from luna.core.watchdog import WatchdogTimer
+
+
+class BaseAgent(ABC):
+    """Abstract base agent providing isolated execution and lifecycle controls."""
+
+    def __init__(
+        self,
+        name: str,
+        role: str,
+        llm: BaseLLMProvider | None = None,
+        event_bus: EventBus | None = None,
+        watchdog: WatchdogTimer | None = None,
+    ) -> None:
+        self.agent_id: str = f"{name}-{uuid4().hex[:6]}"
+        self.name: str = name
+        self.role: str = role
+        self.llm: BaseLLMProvider = llm or GeminiProvider()
+        self.event_bus: EventBus = event_bus or EventBus()
+        self.watchdog: WatchdogTimer = watchdog or WatchdogTimer(default_timeout_seconds=300.0)
+
+    @abstractmethod
+    async def execute(self, payload: Any, session_id: str) -> Any:
+        """Core specialized agent logic to be implemented by subclasses."""
+
+    async def run_isolated(
+        self,
+        payload: Any,
+        session_id: str,
+        timeout_seconds: float | None = None,
+    ) -> Any:
+        """Executes the agent in an isolated async task context with hard watchdog supervision.
+
+        Guarantees:
+        - No prompt or memory contamination between agents.
+        - Strict timeout barrier via WatchdogTimer (Infrastructure > Prompt).
+        - Typed event stream lifecycle tracking.
+        """
+        # Publish Task Started
+        start_event = BaseEvent(
+            session_id=session_id,
+            event_type=EventType.TASK_STARTED,
+            payload={
+                "agent_id": self.agent_id,
+                "agent_name": self.name,
+                "agent_role": self.role,
+            },
+        )
+        await self.event_bus.publish(start_event)
+
+        async def _isolated_task() -> Any:
+            return await self.execute(payload, session_id)
+
+        try:
+            # Run in an isolated task under watchdog timeout
+            result = await self.watchdog.run_with_timeout(
+                _isolated_task(),
+                task_name=f"{self.name}:{self.role}",
+                timeout_seconds=timeout_seconds,
+            )
+
+            # Publish Task Completed
+            completed_event = BaseEvent(
+                session_id=session_id,
+                event_type=EventType.TASK_COMPLETED,
+                payload={
+                    "agent_id": self.agent_id,
+                    "agent_name": self.name,
+                    "status": "success",
+                },
+            )
+            await self.event_bus.publish(completed_event)
+            return result
+
+        except Exception as err:
+            # Publish Task Failed
+            failed_event = BaseEvent(
+                session_id=session_id,
+                event_type=EventType.TASK_FAILED,
+                payload={
+                    "agent_id": self.agent_id,
+                    "agent_name": self.name,
+                    "error": str(err),
+                },
+            )
+            await self.event_bus.publish(failed_event)
+            raise

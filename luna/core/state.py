@@ -1,8 +1,8 @@
 """Session state and pipeline lifecycle models."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -32,17 +32,17 @@ class SessionState(BaseModel):
     title: str
     status: PipelineStatus = PipelineStatus.INITIALIZED
     current_phase: PhaseName = PhaseName.INTAKE
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    artifacts: Dict[str, Any] = Field(default_factory=dict)
-    gate_results: Dict[str, Any] = Field(default_factory=dict)
-    audit_log: List[Dict[str, Any]] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    artifacts: dict[str, Any] = Field(default_factory=dict)
+    gate_results: dict[str, Any] = Field(default_factory=dict)
+    audit_log: list[dict[str, Any]] = Field(default_factory=list)
 
-    def log_action(self, actor: str, action: str, details: Optional[Dict[str, Any]] = None) -> None:
+    def log_action(self, actor: str, action: str, details: dict[str, Any] | None = None) -> None:
         self.audit_log.append({
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "actor": actor,
             "action": action,
             "details": details or {},
         })
-        self.updated_at = datetime.now(timezone.utc)
+        self.updated_at = datetime.now(UTC)

@@ -2,9 +2,12 @@
 
 import json
 import os
-from typing import Any, Dict, Optional, Type, TypeVar
+from typing import TypeVar
+
 import httpx
 from pydantic import BaseModel, ValidationError
+
+from luna.core.security.dlp import ZeroTrustDLP
 
 from .base import BaseLLMProvider
 
@@ -12,36 +15,42 @@ T = TypeVar("T", bound=BaseModel)
 
 
 class GeminiProvider(BaseLLMProvider):
-    """Native Gemini Adapter using high-performance Async HTTP."""
+    """Native Gemini Adapter using high-performance Async HTTP with Zero-Trust DLP."""
 
     def __init__(
         self,
-        api_key: Optional[str] = None,
-        model: Optional[str] = None,
+        api_key: str | None = None,
+        model: str | None = None,
         base_url: str = "https://generativelanguage.googleapis.com/v1beta",
+        dlp: ZeroTrustDLP | None = None,
     ) -> None:
         self.api_key = api_key or os.getenv("GEMINI_API_KEY", "")
         self.model = model or os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
         self.base_url = base_url.rstrip("/")
+        self.dlp = dlp or ZeroTrustDLP()
 
     async def generate(
         self,
         prompt: str,
-        system_prompt: Optional[str] = None,
+        system_prompt: str | None = None,
         temperature: float = 0.2,
         max_tokens: int = 4096,
     ) -> str:
         if not self.api_key:
             raise ValueError("GEMINI_API_KEY is not set in environment or config.")
 
+        # Outbound Zero-Trust DLP sanitization
+        clean_prompt = self.dlp.sanitize(prompt).clean_text
+
         url = f"{self.base_url}/models/{self.model}:generateContent?key={self.api_key}"
 
         contents = []
         if system_prompt:
-            contents.append({"role": "user", "parts": [{"text": f"SYSTEM INSTRUCTION: {system_prompt}"}]})
+            clean_sys = self.dlp.sanitize(system_prompt).clean_text
+            contents.append({"role": "user", "parts": [{"text": f"SYSTEM INSTRUCTION: {clean_sys}"}]})
             contents.append({"role": "model", "parts": [{"text": "Understood. I will follow these instructions strictly."}]})
 
-        contents.append({"role": "user", "parts": [{"text": prompt}]})
+        contents.append({"role": "user", "parts": [{"text": clean_prompt}]})
 
         payload = {
             "contents": contents,
@@ -68,8 +77,8 @@ class GeminiProvider(BaseLLMProvider):
     async def generate_structured(
         self,
         prompt: str,
-        schema: Type[T],
-        system_prompt: Optional[str] = None,
+        schema: type[T],
+        system_prompt: str | None = None,
         temperature: float = 0.1,
     ) -> T:
         """Forces structured output matching the provided Pydantic schema."""
@@ -86,8 +95,11 @@ class GeminiProvider(BaseLLMProvider):
             f"Do NOT include markdown formatting or backticks like ```json. Return raw JSON only."
         )
 
+        # Outbound Zero-Trust DLP sanitization
+        clean_prompt = self.dlp.sanitize(prompt).clean_text
+
         contents = [
-            {"role": "user", "parts": [{"text": f"SYSTEM INSTRUCTION:\n{augmented_system}\n\nUSER PROMPT:\n{prompt}"}]}
+            {"role": "user", "parts": [{"text": f"SYSTEM INSTRUCTION:\n{augmented_system}\n\nUSER PROMPT:\n{clean_prompt}"}]}
         ]
 
         payload = {
@@ -112,12 +124,9 @@ class GeminiProvider(BaseLLMProvider):
             ).strip()
 
             # Clean potential markdown wrapping if returned
-            if raw_text.startswith("```json"):
-                raw_text = raw_text[7:]
-            if raw_text.startswith("```"):
-                raw_text = raw_text[3:]
-            if raw_text.endswith("```"):
-                raw_text = raw_text[:-3]
+            raw_text = raw_text.removeprefix("```json")
+            raw_text = raw_text.removeprefix("```")
+            raw_text = raw_text.removesuffix("```")
             raw_text = raw_text.strip()
 
             try:

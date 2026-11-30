@@ -1,10 +1,10 @@
 """Pydantic Models for 6-Dimension Intake Analysis."""
 
 from enum import Enum
-from typing import Dict, List, Optional
+
 from pydantic import BaseModel, Field
 
-DIMENSION_WEIGHTS: Dict[str, float] = {
+DIMENSION_WEIGHTS: dict[str, float] = {
     "scope_context": 0.20,
     "business_flow": 0.20,
     "data_validation": 0.15,
@@ -24,8 +24,8 @@ class DimensionScore(BaseModel):
     dimension_key: str
     dimension_name: str
     score: float = Field(ge=1.0, le=5.0, description="Score from 1.0 (empty) to 5.0 (complete)")
-    captured: List[str] = Field(description="Concrete details identified in input")
-    gaps: List[str] = Field(description="Missing details or ambiguities")
+    captured: list[str] = Field(description="Concrete details identified in input")
+    gaps: list[str] = Field(description="Missing details or ambiguities")
 
 
 class FollowUpQuestion(BaseModel):
@@ -36,11 +36,11 @@ class FollowUpQuestion(BaseModel):
 
 class IntakeAnalysisResult(BaseModel):
     topic: str
-    dimensions: List[DimensionScore]
-    weighted_score: float = Field(ge=1.0, le=5.0)
-    verdict: IntakeVerdict
-    follow_up_questions: List[FollowUpQuestion]
-    next_steps: List[str]
+    dimensions: list[DimensionScore]
+    weighted_score: float = Field(default=1.0, ge=1.0, le=5.0)
+    verdict: IntakeVerdict = IntakeVerdict.FAIL
+    follow_up_questions: list[FollowUpQuestion] = Field(default_factory=list)
+    next_steps: list[str] = Field(default_factory=list)
 
     def to_markdown(self) -> str:
         """Generates standardized Helix-compliant Markdown artifact."""

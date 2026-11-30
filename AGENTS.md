@@ -50,7 +50,7 @@ luna-harness/
 ## 3. Lộ Trình Phát Triển Tiếp Theo (Next Phases)
 
 - [x] **Phase 1: B0 Intake & Core Engine** (Hoàn thành - Intake 6 chiều + Watchdog + Gemini Adapter).
-- [ ] **Phase 2: Capability Harvester & Private Registry** (Tìm kiếm GitHub theo stars/reviews $\to$ Audit an toàn/license $\to$ Refactor chuẩn Harness $\to$ Đưa vào Private Registry).
-- [ ] **Phase 3: B5 Breaker / QA Lead Adversarial Gate** (Agent phá hoại độc lập, test fuzzing hoa/thường/spaces, edge-cases, SAST Semgrep).
-- [ ] **Phase 4: Docker Execution Sandbox & Live Host Smoke Test** (Chạy code cô lập trong container, kiểm tra môi trường thật).
-- [ ] **Phase 5: Golden Data Flywheel** (Tự động thu hoạch các run PASS để làm tập dữ liệu SFT fine-tune model cá nhân).
+- [x] **Phase 2: Capability Harvester & Private Registry** (Hoàn thành - Thu hoạch GitHub stars ≥ 500, AST Security Scanner, License Audit, TaskProfileRouter chống C-04).
+- [x] **Phase 3: B5 Breaker / QA Lead Adversarial Gate** (Hoàn thành - BreakerAgent phá hoại độc lập, Ergonomic Fuzzing, SAST AST Scanner, TestIntegrityGuard chống Q-07).
+- [x] **Phase 4: Execution Sandbox & Dual Adversarial Red Team** (Hoàn thành - ServiceRunner background lifecycle, OpenAPIScanner, BusinessQAAgent & RedTeamHackerAgent, LiveHTTPDispatcher bắn đạn thật).
+- [x] **Phase 5: Golden Data Flywheel** (Hoàn thành - GoldenDataHarvester lọc Quality Gate, SFT Exporter ChatML/Alpaca, 1-Click Train LoRA, 90-Pain BenchmarkRunner).
