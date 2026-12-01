@@ -57,20 +57,30 @@ class PlanningReviewerAgent(BaseAgent):
         self.pass_threshold = pass_threshold
 
     async def execute(self, payload: PlanningSpec | dict | str, session_id: str) -> PlanningReviewVerdict:
-        """Audits the planning specification independently."""
+        """Audits the planning specification independently with original requirement grounding."""
+        raw_requirement = ""
+        prior_debate = ""
+
         if isinstance(payload, PlanningSpec):
             spec_md = payload.to_markdown()
+        elif isinstance(payload, dict) and "planning_spec" in payload:
+            raw_spec = payload["planning_spec"]
+            spec_obj = raw_spec if isinstance(raw_spec, PlanningSpec) else PlanningSpec.model_validate(raw_spec)
+            spec_md = spec_obj.to_markdown()
+            raw_requirement = str(payload.get("raw_requirement", "")).strip()
+            prior_debate = str(payload.get("prior_debate", "")).strip()
         elif isinstance(payload, dict):
             spec_md = PlanningSpec.model_validate(payload).to_markdown()
         else:
             spec_md = str(payload)
 
-        prompt = (
-            f"Please conduct an independent adversarial review of this Technical Planning Specification:\n\n"
-            f"--- SPEC START ---\n"
-            f"{spec_md}\n"
-            f"--- SPEC END ---\n"
-        )
+        parts = ["Please conduct an independent adversarial review of this Technical Planning Specification:\n"]
+        if raw_requirement:
+            parts.append(f"--- ORIGINAL REQUIREMENT (GROUND TRUTH) ---\n{raw_requirement}\n--- END REQUIREMENT ---\n")
+        parts.append(f"--- SPEC START ---\n{spec_md}\n--- SPEC END ---\n")
+        if prior_debate:
+            parts.append(f"--- PRIOR ARCHITECTURE CRITIQUE HISTORY ---\n{prior_debate}\n--- END HISTORY ---\n")
+        prompt = "\n".join(parts)
 
         verdict = await self.llm.generate_structured(
             prompt=prompt,
@@ -78,11 +88,9 @@ class PlanningReviewerAgent(BaseAgent):
             system_prompt=PLANNING_REVIEWER_SYSTEM_PROMPT,
         )
 
-        # Deterministic Pass/Fail check
         is_approved = verdict.score >= self.pass_threshold and len(verdict.architectural_risks) == 0
         verdict.approved = is_approved
 
-        # Publish Gate Evaluated Event
         gate_event = GateEvaluatedEvent(
             session_id=session_id,
             gate_name="Planning_Architecture_Gate",
@@ -94,6 +102,7 @@ class PlanningReviewerAgent(BaseAgent):
                 "architectural_risks": verdict.architectural_risks,
                 "missing_edge_cases": verdict.missing_edge_cases,
                 "recommendations": verdict.recommendations,
+                "grounded_with_raw_requirement": bool(raw_requirement),
             },
         )
         await self.event_bus.publish(gate_event)

@@ -14,6 +14,7 @@ class PipelineStatus(str, Enum):
     HITL_PENDING = "hitl_pending"
     COMPLETED = "completed"
     FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 class PhaseName(str, Enum):
@@ -27,16 +28,27 @@ class PhaseName(str, Enum):
 
 
 class SessionState(BaseModel):
-    """Tracks full execution state, artifacts, and audit history of a task."""
+    """Tracks full execution state, artifacts, rework debate history, and HITL checkpoints."""
     session_id: str = Field(default_factory=lambda: f"luna-{uuid4().hex[:8]}")
     title: str
     status: PipelineStatus = PipelineStatus.INITIALIZED
     current_phase: PhaseName = PhaseName.INTAKE
+    is_synthetic: bool = False
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    completed_phases: list[str] = Field(default_factory=list)
     artifacts: dict[str, Any] = Field(default_factory=dict)
     gate_results: dict[str, Any] = Field(default_factory=dict)
+    rework_history: list[dict[str, Any]] = Field(default_factory=list)
+    pending_checkpoint: dict[str, Any] | None = None
+    human_feedback_history: list[dict[str, Any]] = Field(default_factory=list)
     audit_log: list[dict[str, Any]] = Field(default_factory=list)
+
+    def mark_phase_completed(self, phase: PhaseName | str) -> None:
+        phase_val = phase.value if isinstance(phase, PhaseName) else str(phase)
+        if phase_val not in self.completed_phases:
+            self.completed_phases.append(phase_val)
+        self.updated_at = datetime.now(UTC)
 
     def log_action(self, actor: str, action: str, details: dict[str, Any] | None = None) -> None:
         self.audit_log.append({

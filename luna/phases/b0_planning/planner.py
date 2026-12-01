@@ -41,14 +41,20 @@ class PlanningEngine:
         self,
         intake_result: IntakeAnalysisResult,
         session_id: str = "luna-planning-session",
+        reflexion_context: str = "",
+        raw_requirement: str = "",
     ) -> PlanningSpec:
-        """Generates a complete PlanningSpec from an approved IntakeAnalysisResult."""
-        prompt = (
-            f"Please generate a complete Technical Specification (Planning Spec) based on this approved Intake Analysis:\n\n"
-            f"--- INTAKE SPEC START ---\n"
-            f"{intake_result.to_markdown()}\n"
-            f"--- INTAKE SPEC END ---\n"
-        )
+        """Generates a complete PlanningSpec from an approved IntakeAnalysisResult (and optional rework feedback)."""
+        parts = [
+            "Please generate a complete Technical Specification (Planning Spec) based on this approved Intake Analysis:\n",
+        ]
+        if raw_requirement:
+            parts.append(f"--- ORIGINAL REQUIREMENT ---\n{raw_requirement}\n--- END ORIGINAL REQUIREMENT ---\n")
+        parts.append(f"--- INTAKE SPEC START ---\n{intake_result.to_markdown()}\n--- INTAKE SPEC END ---\n")
+        if reflexion_context:
+            parts.append(f"\n{reflexion_context}\n")
+
+        prompt = "\n".join(parts)
 
         return await self.llm.generate_structured(
             prompt=prompt,

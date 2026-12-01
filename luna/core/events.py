@@ -51,8 +51,18 @@ class HITLRequestedEvent(BaseEvent):
     checkpoint_id: str
     title: str
     description: str
-    options: list[str] = Field(default_factory=lambda: ["Approve", "Revise", "Reject"])
+    options: list[str] = Field(default_factory=lambda: ["approve", "edit", "feedback", "reject"])
     required_role: str = "Lead"
+
+
+class HITLResolvedEvent(BaseEvent):
+    """Event fired when a human operator resolves a pending HITL checkpoint."""
+    event_type: EventType = EventType.HITL_RESOLVED
+    checkpoint_id: str
+    action: str  # approve | edit | feedback | reject
+    actor: str = "Lead"
+    reason: str = ""
+    feedback_text: str = ""
 
 
 class EventBus:

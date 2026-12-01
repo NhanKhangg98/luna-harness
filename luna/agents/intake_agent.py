@@ -1,6 +1,8 @@
 """Specialized Intake Agent for Requirements Analysis."""
 
 
+from typing import Any
+
 from luna.adapters.llm.base import BaseLLMProvider
 from luna.core.events import EventBus
 from luna.core.watchdog import WatchdogTimer
@@ -33,6 +35,13 @@ class IntakeAgent(BaseAgent):
             threshold=threshold,
         )
 
-    async def execute(self, payload: str, session_id: str) -> IntakeAnalysisResult:
-        """Analyzes raw requirements and returns structured 6-dimension results."""
+    async def execute(self, payload: str | dict[str, Any], session_id: str) -> IntakeAnalysisResult:
+        """Analyzes raw requirements (with optional rework/reflexion context) and returns 6-dimension results."""
+        if isinstance(payload, dict):
+            raw_req = str(payload.get("requirement", ""))
+            reflexion = str(payload.get("reflexion_context", "")).strip()
+            combined = f"{raw_req}\n\n{reflexion}" if reflexion else raw_req
+            topic_hint = payload.get("topic_hint")
+            return await self.analyzer.analyze(combined, session_id=session_id, topic_hint=topic_hint)
+
         return await self.analyzer.analyze(payload, session_id=session_id)

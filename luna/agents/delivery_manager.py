@@ -1,23 +1,48 @@
 """Delivery Manager Agent (Conductor / Orchestrator).
 
-Orchestrates the entire software delivery pipeline across isolated specialized agents.
+Orchestrates the software delivery governance pipeline across isolated specialized agents
+with Bounded Rework Loops (Anthropic Evaluator-Optimizer / Google ADK LoopAgent / Reflexion),
+Blind Adversarial Review grounded against original requirements, and LangGraph-style
+Checkpoint Persistence + HITL Pause/Resume.
 """
 
+from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
 from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.tiering import AgentRole, ModelTierRegistry
-from luna.core.events import BaseEvent, EventBus, EventType, HITLRequestedEvent
+from luna.core.events import (
+    BaseEvent,
+    EventBus,
+    EventType,
+    HITLRequestedEvent,
+    HITLResolvedEvent,
+)
 from luna.core.persistence import SessionStorage
+from luna.core.rework import (
+    CritiqueItem,
+    CritiqueSeverity,
+    HITLAction,
+    HITLCheckpoint,
+    ReworkCircuitBreaker,
+    ReworkRoundRecord,
+)
+from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.security.registry_audit import DependencyRegistryAudit
 from luna.core.security.test_integrity import TestIntegrityGuard
 from luna.core.state import PhaseName, PipelineStatus, SessionState
 from luna.core.watchdog import WatchdogTimer
+from luna.phases.b0_intake.models import IntakeAnalysisResult
 from luna.phases.b0_planning.models import PlanningSpec
 
+from .base import BaseAgent
 from .breaker_agent import BreakerAgent
+from .intake_agent import IntakeAgent
+from .planning_agent import PlanningAgent
+from .planning_reviewer_agent import PlanningReviewerAgent
+from .reviewer_agent import ReviewerAgent
 
 
 class BezosDoorType(str, Enum):
@@ -26,15 +51,8 @@ class BezosDoorType(str, Enum):
     TYPE_2_TWO_WAY = "type_2_two_way"   # Reversible (Internal code, Refactoring) -> Auto-pass if tests green
 
 
-from .base import BaseAgent
-from .intake_agent import IntakeAgent
-from .planning_agent import PlanningAgent
-from .planning_reviewer_agent import PlanningReviewerAgent
-from .reviewer_agent import ReviewerAgent
-
-
 class DeliveryManager(BaseAgent):
-    """Central Orchestrator managing lifecycle, specialized agents, and Quality Gates."""
+    """Central Orchestrator managing lifecycle, bounded rework loops, and Quality Gates."""
 
     def __init__(
         self,
@@ -43,6 +61,7 @@ class DeliveryManager(BaseAgent):
         watchdog: WatchdogTimer | None = None,
         storage: SessionStorage | None = None,
         threshold: float = 3.5,
+        max_rework_rounds: int = 2,
         intake_llm: BaseLLMProvider | None = None,
         reviewer_llm: BaseLLMProvider | None = None,
         planning_llm: BaseLLMProvider | None = None,
@@ -58,15 +77,18 @@ class DeliveryManager(BaseAgent):
         )
         self.storage = storage or SessionStorage()
         self.threshold = threshold
+        self.max_rework_rounds = max(1, max_rework_rounds)
+        self.dlp = ZeroTrustDLP()
 
-        # Resolve heterogeneous model tiers for each specialized subagent
         self.intake_llm = intake_llm or ModelTierRegistry.get_provider_for_role(AgentRole.INTAKE, default_llm=llm)
         self.reviewer_llm = reviewer_llm or ModelTierRegistry.get_provider_for_role(AgentRole.REVIEWER, default_llm=llm)
         self.planning_llm = planning_llm or ModelTierRegistry.get_provider_for_role(AgentRole.PLANNING, default_llm=llm)
-        self.planning_reviewer_llm = planning_reviewer_llm or ModelTierRegistry.get_provider_for_role(AgentRole.PLANNING_REVIEWER, default_llm=llm)
+        self.planning_reviewer_llm = planning_reviewer_llm or ModelTierRegistry.get_provider_for_role(
+            AgentRole.PLANNING_REVIEWER,
+            default_llm=llm,
+        )
         self.breaker_llm = breaker_llm or ModelTierRegistry.get_provider_for_role(AgentRole.BREAKER, default_llm=llm)
 
-        # Register specialized agents (each with its isolated model tier, context, and watchdog)
         self.intake_agent = IntakeAgent(
             llm=self.intake_llm,
             event_bus=self.event_bus,
@@ -99,12 +121,7 @@ class DeliveryManager(BaseAgent):
 
     @staticmethod
     def classify_decision_door(planning_spec: PlanningSpec) -> tuple[BezosDoorType, list[str]]:
-        """Classifies technical plan into One-Way Door (Type 1) vs Two-Way Door (Type 2).
-
-        Addresses Pain Point:
-        - A-06: Agent tự tiện quyết định kiến trúc/schema không thể đảo ngược mà không hỏi người.
-        Reference: Jeff Bezos 2015 Letter / 2026 AI Autonomy Ladder.
-        """
+        """Classifies technical plan into One-Way Door (Type 1) vs Two-Way Door (Type 2)."""
         reasons: list[str] = []
         if planning_spec.data_model_changes:
             entities = ", ".join(d.entity_name for d in planning_spec.data_model_changes)
@@ -118,217 +135,582 @@ class DeliveryManager(BaseAgent):
             return BezosDoorType.TYPE_1_ONE_WAY, reasons
         return BezosDoorType.TYPE_2_TWO_WAY, ["Kế hoạch hoàn toàn nội bộ, có thể rollback tức thì."]
 
-    async def execute(self, payload: dict[str, Any], session_id: str) -> SessionState:
-        """Runs the orchestrated delivery pipeline from intake to verification."""
-        requirement_text = payload.get("requirement", "")
-        session_title = payload.get("title", requirement_text[:50].strip())
+    @staticmethod
+    def _render_blind_intake_markdown(result: IntakeAnalysisResult) -> str:
+        """Renders Intake findings WITHOUT Producer self-scores/verdict for Blind Review (reduces Q-05 bias)."""
+        lines = [f"# Intake Specification (Blind Review Copy) — {result.topic}", ""]
+        for dim in result.dimensions:
+            lines.append(f"## {dim.dimension_name} ({dim.dimension_key})")
+            lines.append("Captured:")
+            for cap in dim.captured or ["(none)"]:
+                lines.append(f"- {cap}")
+            lines.append("Gaps:")
+            for gap in dim.gaps or ["(none)"]:
+                lines.append(f"- {gap}")
+            lines.append("")
+        if result.follow_up_questions:
+            lines.append("## Follow-up Questions")
+            for q in result.follow_up_questions:
+                lines.append(f"- [{q.topic}] {q.question} ({q.reason})")
+        return "\n".join(lines)
 
-        # 1. Initialize or load session state
-        session = self.storage.get(session_id) or SessionState(
-            session_id=session_id,
-            title=session_title,
-            status=PipelineStatus.RUNNING,
-            current_phase=PhaseName.INTAKE,
+    def _is_any_provider_synthetic(self) -> bool:
+        return any(
+            bool(getattr(p, "is_synthetic", False))
+            for p in (self.intake_llm, self.reviewer_llm, self.planning_llm, self.planning_reviewer_llm)
         )
+
+    async def _pause_for_hitl(
+        self,
+        session: SessionState,
+        session_id: str,
+        checkpoint: HITLCheckpoint,
+        action_name: str,
+        details: dict[str, Any],
+    ) -> SessionState:
+        """Persists a durable HITLCheckpoint and publishes HITLRequestedEvent."""
+        session.status = PipelineStatus.HITL_PENDING
+        session.pending_checkpoint = checkpoint.model_dump()
+        session.log_action("DeliveryManager", action_name, details)
+
+        hitl_event = HITLRequestedEvent(
+            session_id=session_id,
+            checkpoint_id=checkpoint.checkpoint_id,
+            title=checkpoint.title,
+            description=checkpoint.description,
+            options=checkpoint.options,
+        )
+        await self.event_bus.publish(hitl_event)
+        self.storage.save(session)
+        return session
+
+    async def _run_intake_rework_loop(
+        self,
+        session: SessionState,
+        session_id: str,
+        requirement_text: str,
+    ) -> tuple[IntakeAnalysisResult, bool, list[ReworkRoundRecord]]:
+        """Runs Bounded Intake <-> Blind Reviewer Critique-Rebuttal loop with Circuit Breaker."""
+        phase_rounds: list[ReworkRoundRecord] = []
+        intake_result: IntakeAnalysisResult | None = None
+
+        for round_num in range(1, self.max_rework_rounds + 1):
+            reflexion_ctx = ReworkCircuitBreaker.build_reflexion_context(
+                phase_rounds,
+                human_feedback=session.human_feedback_history,
+            )
+
+            session.log_action("DeliveryManager", "DISPATCH_INTAKE_AGENT", {"round": round_num})
+            intake_payload: str | dict[str, Any] = (
+                {"requirement": requirement_text, "reflexion_context": reflexion_ctx}
+                if reflexion_ctx
+                else requirement_text
+            )
+            intake_result = await self.intake_agent.run_isolated(intake_payload, session_id=session_id)
+            session.artifacts["intake_analysis"] = intake_result.model_dump()
+            session.gate_results["Intake_Readiness_Gate"] = {
+                "score": intake_result.weighted_score,
+                "verdict": intake_result.verdict.value,
+                "threshold": self.threshold,
+                "round": round_num,
+            }
+
+            session.log_action("DeliveryManager", "DISPATCH_INDEPENDENT_REVIEWER", {"round": round_num})
+            prior_debate = ReworkCircuitBreaker.summarize_debate(phase_rounds) if phase_rounds else ""
+            review_payload = {
+                "title": f"Intake_{session.title}",
+                "content": self._render_blind_intake_markdown(intake_result),
+                "raw_requirement": requirement_text,
+                "prior_debate": prior_debate,
+            }
+            review_verdict = await self.reviewer_agent.run_isolated(review_payload, session_id=session_id)
+            session.artifacts["independent_review"] = review_verdict.model_dump()
+
+            passed = intake_result.verdict.value == "PASS" and review_verdict.approved
+            critiques = [
+                CritiqueItem(
+                    item_id=f"INT-R{round_num}-{idx}",
+                    severity=CritiqueSeverity.BLOCKER,
+                    target="intake_specification",
+                    finding=finding,
+                    required_fix=(review_verdict.recommendations[idx - 1] if idx - 1 < len(review_verdict.recommendations) else ""),
+                )
+                for idx, finding in enumerate(review_verdict.critical_findings, 1)
+            ]
+            if intake_result.verdict.value != "PASS" and not critiques:
+                critiques.append(
+                    CritiqueItem(
+                        item_id=f"INT-R{round_num}-GATE",
+                        severity=CritiqueSeverity.BLOCKER,
+                        target="readiness_gate",
+                        finding=f"Readiness Gate {intake_result.verdict.value} ({intake_result.weighted_score}/{self.threshold})",
+                        required_fix="Bổ sung chi tiết còn thiếu cho các chiều điểm thấp.",
+                    )
+                )
+
+            record = ReworkRoundRecord(
+                phase=PhaseName.INTAKE.value,
+                round_number=round_num,
+                producer_score=intake_result.weighted_score,
+                reviewer_score=review_verdict.score,
+                approved=passed,
+                critiques=critiques,
+                recommendations=review_verdict.recommendations,
+            )
+            phase_rounds.append(record)
+
+            should_stop, stop_reason = ReworkCircuitBreaker.should_stop(phase_rounds, max_rounds=self.max_rework_rounds)
+            if should_stop:
+                record.circuit_breaker_triggered = not passed
+                record.stop_reason = stop_reason
+                session.rework_history.extend([r.model_dump() for r in phase_rounds])
+                return intake_result, passed, phase_rounds
+
+            session.log_action(
+                "DeliveryManager",
+                "INTAKE_REWORK_TRIGGERED",
+                {"round": round_num, "next_round": round_num + 1, "blocker_count": len(critiques)},
+            )
+
+        assert intake_result is not None
+        session.rework_history.extend([r.model_dump() for r in phase_rounds])
+        return intake_result, False, phase_rounds
+
+    async def _run_planning_rework_loop(
+        self,
+        session: SessionState,
+        session_id: str,
+        intake_result: IntakeAnalysisResult,
+        requirement_text: str,
+    ) -> tuple[PlanningSpec, Any, bool, list[ReworkRoundRecord]]:
+        """Runs Bounded Planning <-> Principal Architect Reviewer Critique-Rebuttal loop."""
+        phase_rounds: list[ReworkRoundRecord] = []
+        planning_spec: PlanningSpec | None = None
+        plan_verdict: Any = None
+
+        for round_num in range(1, self.max_rework_rounds + 1):
+            reflexion_ctx = ReworkCircuitBreaker.build_reflexion_context(
+                phase_rounds,
+                human_feedback=session.human_feedback_history,
+            )
+
+            session.log_action("DeliveryManager", "DISPATCH_PLANNING_AGENT", {"round": round_num})
+            plan_payload: Any = (
+                {
+                    "intake_result": intake_result,
+                    "raw_requirement": requirement_text,
+                    "reflexion_context": reflexion_ctx,
+                }
+                if (reflexion_ctx or requirement_text)
+                else intake_result
+            )
+            planning_spec = await self.planning_agent.run_isolated(plan_payload, session_id=session_id)
+            session.artifacts["planning_spec"] = planning_spec.model_dump()
+
+            session.log_action("DeliveryManager", "DISPATCH_PLANNING_REVIEWER", {"round": round_num})
+            prior_debate = ReworkCircuitBreaker.summarize_debate(phase_rounds) if phase_rounds else ""
+            review_payload = {
+                "planning_spec": planning_spec,
+                "raw_requirement": requirement_text,
+                "prior_debate": prior_debate,
+            }
+            plan_verdict = await self.planning_reviewer_agent.run_isolated(review_payload, session_id=session_id)
+            session.artifacts["planning_review"] = plan_verdict.model_dump()
+            session.gate_results["Planning_Architecture_Gate"] = {
+                "score": plan_verdict.score,
+                "approved": plan_verdict.approved,
+                "threshold": self.threshold,
+                "round": round_num,
+            }
+
+            critiques = [
+                CritiqueItem(
+                    item_id=f"PLN-R{round_num}-{idx}",
+                    severity=CritiqueSeverity.BLOCKER,
+                    target="architecture",
+                    finding=risk,
+                    required_fix=(plan_verdict.recommendations[idx - 1] if idx - 1 < len(plan_verdict.recommendations) else ""),
+                )
+                for idx, risk in enumerate(plan_verdict.architectural_risks, 1)
+            ]
+            for idx, edge in enumerate(plan_verdict.missing_edge_cases, 1):
+                critiques.append(
+                    CritiqueItem(
+                        item_id=f"PLN-R{round_num}-EDGE-{idx}",
+                        severity=CritiqueSeverity.MAJOR,
+                        target="edge_cases",
+                        finding=f"Thiếu edge case: {edge}",
+                    )
+                )
+
+            record = ReworkRoundRecord(
+                phase=PhaseName.PLANNING.value,
+                round_number=round_num,
+                producer_score=plan_verdict.score,
+                reviewer_score=plan_verdict.score,
+                approved=bool(plan_verdict.approved),
+                critiques=critiques,
+                recommendations=plan_verdict.recommendations,
+            )
+            phase_rounds.append(record)
+
+            should_stop, stop_reason = ReworkCircuitBreaker.should_stop(phase_rounds, max_rounds=self.max_rework_rounds)
+            if should_stop:
+                record.circuit_breaker_triggered = not plan_verdict.approved
+                record.stop_reason = stop_reason
+                session.rework_history.extend([r.model_dump() for r in phase_rounds])
+                return planning_spec, plan_verdict, bool(plan_verdict.approved), phase_rounds
+
+            session.log_action(
+                "DeliveryManager",
+                "PLANNING_REWORK_TRIGGERED",
+                {"round": round_num, "next_round": round_num + 1, "blocker_count": len(critiques)},
+            )
+
+        assert planning_spec is not None
+        session.rework_history.extend([r.model_dump() for r in phase_rounds])
+        return planning_spec, plan_verdict, False, phase_rounds
+
+    async def execute(self, payload: dict[str, Any], session_id: str) -> SessionState:
+        """Runs (or resumes from checkpoint) the orchestrated delivery governance pipeline."""
+        raw_requirement = str(payload.get("requirement", ""))
+        clean_requirement = self.dlp.sanitize(raw_requirement).clean_text
+        raw_title = str(payload.get("title", clean_requirement[:50].strip()))
+        clean_title = self.dlp.sanitize(raw_title).clean_text or "Untitled Luna Session"
+
+        existing = self.storage.get(session_id)
+        if existing:
+            session = existing
+            if not clean_requirement and session.artifacts.get("requirement"):
+                clean_requirement = str(session.artifacts["requirement"])
+            elif clean_requirement:
+                session.artifacts["requirement"] = clean_requirement
+            session.status = PipelineStatus.RUNNING
+        else:
+            session = SessionState(
+                session_id=session_id,
+                title=clean_title,
+                status=PipelineStatus.RUNNING,
+                current_phase=PhaseName.INTAKE,
+                is_synthetic=self._is_any_provider_synthetic(),
+            )
+            if clean_requirement:
+                session.artifacts["requirement"] = clean_requirement
+
+        if self._is_any_provider_synthetic():
+            session.is_synthetic = True
+            session.artifacts["synthetic"] = True
+
+        intake_div = ModelTierRegistry.classify_model_diversity(self.intake_llm, self.reviewer_llm)
+        planning_div = ModelTierRegistry.classify_model_diversity(self.planning_llm, self.planning_reviewer_llm)
+        session.artifacts["model_diversity"] = {
+            "intake_vs_reviewer": intake_div,
+            "planning_vs_reviewer": planning_div,
+        }
+
         session.log_action(
             "DeliveryManager",
             "PIPELINE_STARTED",
             {
-                "title": session_title,
-                "heterogeneous_models": {
-                    "intake": getattr(self.intake_llm, "model", self.intake_llm.__class__.__name__),
-                    "reviewer": getattr(self.reviewer_llm, "model", self.reviewer_llm.__class__.__name__),
-                    "planning": getattr(self.planning_llm, "model", self.planning_llm.__class__.__name__),
-                    "planning_reviewer": getattr(self.planning_reviewer_llm, "model", self.planning_reviewer_llm.__class__.__name__),
-                },
+                "title": session.title,
+                "resumed_completed_phases": list(session.completed_phases),
+                "is_synthetic": session.is_synthetic,
+                "model_diversity": session.artifacts["model_diversity"],
             },
         )
         self.storage.save(session)
 
-        # Notify Phase Started: B0 Intake
-        await self.event_bus.publish(
-            BaseEvent(
-                session_id=session_id,
-                event_type=EventType.PHASE_STARTED,
-                payload={"phase": PhaseName.INTAKE.value},
-            )
-        )
-
-        # 2. STEP 1: Execute Intake Agent in an isolated thread/task
-        session.log_action("DeliveryManager", "DISPATCH_INTAKE_AGENT")
-        intake_result = await self.intake_agent.run_isolated(requirement_text, session_id=session_id)
-        session.artifacts["intake_analysis"] = intake_result.model_dump()
-        session.gate_results["Intake_Readiness_Gate"] = {
-            "score": intake_result.weighted_score,
-            "verdict": intake_result.verdict.value,
-            "threshold": self.threshold,
-        }
-
-        # 3. STEP 2: Execute Independent Reviewer Agent in a separate isolated thread/task
-        # Reviewer audits the intake specification independently (no context contamination!)
-        session.log_action("DeliveryManager", "DISPATCH_INDEPENDENT_REVIEWER")
-        review_payload = {
-            "title": f"Intake_{session.title}",
-            "content": intake_result.to_markdown(),
-        }
-        review_verdict = await self.reviewer_agent.run_isolated(review_payload, session_id=session_id)
-        session.artifacts["independent_review"] = review_verdict.model_dump()
-
-        # 4. STEP 3: Intake Quality Gate Check
-        if not (intake_result.verdict.value == "PASS" and review_verdict.approved):
-            # Block and request Human-in-the-Loop review
-            session.status = PipelineStatus.HITL_PENDING
-            session.log_action(
-                "DeliveryManager",
-                "INTAKE_BLOCKED_HITL_TRIGGERED",
-                {
-                    "intake_verdict": intake_result.verdict.value,
-                    "review_score": review_verdict.score,
-                    "critical_findings": review_verdict.critical_findings,
-                },
-            )
-            hitl_event = HITLRequestedEvent(
-                session_id=session_id,
-                checkpoint_id=f"hitl-intake-{session_id}",
-                title="Yêu cầu làm rõ thông tin trước khi chuyển sang Planning",
-                description=(
-                    f"Intake đạt điểm {intake_result.weighted_score}/{self.threshold}. "
-                    f"Auditor phát hiện {len(review_verdict.critical_findings)} điểm rủi ro: "
-                    f"{'; '.join(review_verdict.critical_findings[:2])}"
-                ),
-                options=["Bổ sung thông tin", "Duyệt ngoại lệ (Override)", "Hủy bỏ"],
-            )
-            await self.event_bus.publish(hitl_event)
-            self.storage.save(session)
-            return session
-
-        # Intake passed! Transition to PLANNING
-        session.current_phase = PhaseName.PLANNING
-        session.log_action("DeliveryManager", "INTAKE_GATE_PASSED", {"next_phase": PhaseName.PLANNING.value})
-        await self.event_bus.publish(
-            BaseEvent(
-                session_id=session_id,
-                event_type=EventType.PHASE_STARTED,
-                payload={"phase": PhaseName.PLANNING.value},
-            )
-        )
-
-        # 5. STEP 4: Execute Planning Agent in an isolated thread/task
-        session.log_action("DeliveryManager", "DISPATCH_PLANNING_AGENT")
-        planning_spec = await self.planning_agent.run_isolated(intake_result, session_id=session_id)
-        session.artifacts["planning_spec"] = planning_spec.model_dump()
-
-        # 6. STEP 5: Execute Independent Planning Reviewer Agent in an isolated thread/task
-        session.log_action("DeliveryManager", "DISPATCH_PLANNING_REVIEWER")
-        plan_verdict = await self.planning_reviewer_agent.run_isolated(planning_spec, session_id=session_id)
-        session.artifacts["planning_review"] = plan_verdict.model_dump()
-        session.gate_results["Planning_Architecture_Gate"] = {
-            "score": plan_verdict.score,
-            "approved": plan_verdict.approved,
-            "threshold": self.threshold,
-        }
-
-        # 7. STEP 6: Bezos Door Classification & Risk Analysis
-        door_type, door_reasons = self.classify_decision_door(planning_spec)
-        session.artifacts["bezos_door_classification"] = {
-            "door_type": door_type.value,
-            "reasons": door_reasons,
-        }
-
-        # 8. STEP 7: Dependency Registry Allowlist Audit (Slopsquatting Prevention)
-        registry_audit = DependencyRegistryAudit()
-        detected_pkgs: set[str] = set()
-        for task in planning_spec.tasks_breakdown:
-            for crit in task.acceptance_criteria:
-                detected_pkgs.update(registry_audit.extract_imports_from_code(crit))
-        detected_pkgs.update(registry_audit.extract_imports_from_code(planning_spec.architecture_overview))
-
-        if detected_pkgs:
-            audit_result = registry_audit.audit_packages(detected_pkgs)
-            session.artifacts["dependency_registry_audit"] = audit_result.model_dump()
-            if not audit_result.passed:
-                session.log_action(
-                    "DeliveryManager",
-                    "UNVETTED_PACKAGES_DETECTED",
-                    {"unvetted": audit_result.unvetted_packages, "findings": [f.model_dump() for f in audit_result.findings]},
+        try:
+            # PHASE 1: B0 INTAKE (Skip if already completed in checkpoint)
+            if PhaseName.INTAKE.value not in session.completed_phases:
+                session.current_phase = PhaseName.INTAKE
+                await self.event_bus.publish(
+                    BaseEvent(
+                        session_id=session_id,
+                        event_type=EventType.PHASE_STARTED,
+                        payload={"phase": PhaseName.INTAKE.value},
+                    )
                 )
 
-        # 9. STEP 8: Cryptographic Test Suite Baseline Integrity Snapshot
-        test_dir = Path("tests")
-        if test_dir.exists():
-            suite_hash = TestIntegrityGuard.compute_suite_hash(test_dir)
-            file_map = TestIntegrityGuard.get_test_files_map(test_dir)
-            session.artifacts["baseline_test_suite_hash"] = suite_hash
-            session.artifacts["baseline_test_files_map"] = file_map
-            session.log_action(
-                "DeliveryManager",
-                "TEST_INTEGRITY_SNAPSHOT_CAPTURED",
-                {"suite_hash": suite_hash, "file_count": len(file_map)},
-            )
+                intake_result, intake_passed, intake_rounds = await self._run_intake_rework_loop(
+                    session=session,
+                    session_id=session_id,
+                    requirement_text=clean_requirement,
+                )
 
-        # 10. STEP 9: Planning Quality Gate Check
-        if not plan_verdict.approved:
-            # Plan rejected by Independent Reviewer
-            session.status = PipelineStatus.HITL_PENDING
-            session.log_action(
-                "DeliveryManager",
-                "PLANNING_BLOCKED_HITL_TRIGGERED",
-                {
-                    "plan_score": plan_verdict.score,
-                    "architectural_risks": plan_verdict.architectural_risks,
-                },
-            )
-            hitl_event = HITLRequestedEvent(
-                session_id=session_id,
-                checkpoint_id=f"hitl-planning-{session_id}",
-                title="Yêu cầu hiệu chỉnh kiến trúc kỹ thuật trước khi chuyển sang Build",
-                description=(
-                    f"Plan đạt điểm {plan_verdict.score}/{self.threshold}. "
-                    f"Architect Auditor cảnh báo: {'; '.join(plan_verdict.architectural_risks[:2])}"
-                ),
-                options=["Chỉnh sửa kiến trúc", "Duyệt ngoại lệ (Override)", "Hủy bỏ"],
-            )
-            await self.event_bus.publish(hitl_event)
-        elif door_type == BezosDoorType.TYPE_1_ONE_WAY:
-            # Plan approved by reviewer, but it's a Type-1 One-Way Door (DB Schema / Public API)
-            # Enterprise Autonomy Ladder requires Human Lead Sign-off before Build
-            session.status = PipelineStatus.HITL_PENDING
-            session.log_action(
-                "DeliveryManager",
-                "TYPE_1_ONE_WAY_DOOR_HITL_TRIGGERED",
-                {
-                    "door_reasons": door_reasons,
-                    "score": plan_verdict.score,
-                },
-            )
-            hitl_event = HITLRequestedEvent(
-                session_id=session_id,
-                checkpoint_id=f"hitl-type1-approval-{session_id}",
-                title="Phê duyệt quyết định Type-1 (Không thể đảo ngược - One-Way Door)",
-                description=(
-                    f"Kế hoạch kỹ thuật đạt {plan_verdict.score}/{self.threshold} điểm, nhưng chứa các thay đổi "
-                    f"không thể hoàn tác: {'; '.join(door_reasons)}. Cần Lead Developer hoặc Solution Architect duyệt trước khi tiến hành code."
-                ),
-                options=["Phê duyệt tiến hành Build", "Yêu cầu chỉnh sửa kiến trúc", "Hủy bỏ"],
-            )
-            await self.event_bus.publish(hitl_event)
-        else:
-            # Type-2 Two-Way Door (Reversible internal refactoring) and plan approved: Autonomous Pass!
+                if not intake_passed:
+                    review_data = session.artifacts.get("independent_review", {})
+                    findings = review_data.get("critical_findings", [])
+                    debate_summary = ReworkCircuitBreaker.summarize_debate(intake_rounds)
+                    checkpoint = HITLCheckpoint(
+                        checkpoint_id=f"hitl-intake-{session_id}",
+                        phase=PhaseName.INTAKE.value,
+                        gate_type="intake_gate",
+                        title="Yêu cầu làm rõ thông tin trước khi chuyển sang Planning",
+                        description=(
+                            f"Intake đạt điểm {intake_result.weighted_score}/{self.threshold} sau "
+                            f"{len(intake_rounds)} vòng phản biện. Auditor phát hiện {len(findings)} điểm rủi ro: "
+                            f"{'; '.join(findings[:2])}"
+                        ),
+                        debate_summary=debate_summary,
+                    )
+                    return await self._pause_for_hitl(
+                        session=session,
+                        session_id=session_id,
+                        checkpoint=checkpoint,
+                        action_name="INTAKE_BLOCKED_HITL_TRIGGERED",
+                        details={
+                            "intake_verdict": intake_result.verdict.value,
+                            "review_score": review_data.get("score"),
+                            "critical_findings": findings,
+                            "rework_rounds": len(intake_rounds),
+                        },
+                    )
+
+                session.mark_phase_completed(PhaseName.INTAKE)
+                session.log_action("DeliveryManager", "INTAKE_GATE_PASSED", {"next_phase": PhaseName.PLANNING.value})
+                self.storage.save(session)
+            else:
+                intake_result = IntakeAnalysisResult.model_validate(session.artifacts["intake_analysis"])
+
+            # PHASE 2: B0 PLANNING (Skip if already completed in checkpoint)
+            if PhaseName.PLANNING.value not in session.completed_phases:
+                session.current_phase = PhaseName.PLANNING
+                await self.event_bus.publish(
+                    BaseEvent(
+                        session_id=session_id,
+                        event_type=EventType.PHASE_STARTED,
+                        payload={"phase": PhaseName.PLANNING.value},
+                    )
+                )
+
+                planning_spec, plan_verdict, plan_passed, plan_rounds = await self._run_planning_rework_loop(
+                    session=session,
+                    session_id=session_id,
+                    intake_result=intake_result,
+                    requirement_text=clean_requirement,
+                )
+
+                door_type, door_reasons = self.classify_decision_door(planning_spec)
+                session.artifacts["bezos_door_classification"] = {
+                    "door_type": door_type.value,
+                    "reasons": door_reasons,
+                }
+
+                registry_audit = DependencyRegistryAudit()
+                detected_pkgs: set[str] = set()
+                for task in planning_spec.tasks_breakdown:
+                    for crit in task.acceptance_criteria:
+                        detected_pkgs.update(registry_audit.extract_imports_from_code(crit))
+                detected_pkgs.update(registry_audit.extract_imports_from_code(planning_spec.architecture_overview))
+
+                unvetted_packages: list[str] = []
+                if detected_pkgs:
+                    audit_result = registry_audit.audit_packages(detected_pkgs)
+                    session.artifacts["dependency_registry_audit"] = audit_result.model_dump()
+                    if not audit_result.passed:
+                        unvetted_packages = list(audit_result.unvetted_packages)
+                        session.log_action(
+                            "DeliveryManager",
+                            "UNVETTED_PACKAGES_DETECTED",
+                            {"unvetted": unvetted_packages, "findings": [f.model_dump() for f in audit_result.findings]},
+                        )
+
+                test_dir = Path(payload.get("test_dir", "tests"))
+                if test_dir.exists():
+                    suite_hash = TestIntegrityGuard.compute_suite_hash(test_dir)
+                    file_map = TestIntegrityGuard.get_test_files_map(test_dir)
+                    session.artifacts["baseline_test_suite_hash"] = suite_hash
+                    session.artifacts["baseline_test_files_map"] = file_map
+                    session.log_action(
+                        "DeliveryManager",
+                        "TEST_INTEGRITY_SNAPSHOT_CAPTURED",
+                        {"suite_hash": suite_hash, "file_count": len(file_map)},
+                    )
+
+                if not plan_passed:
+                    debate_summary = ReworkCircuitBreaker.summarize_debate(plan_rounds)
+                    checkpoint = HITLCheckpoint(
+                        checkpoint_id=f"hitl-planning-{session_id}",
+                        phase=PhaseName.PLANNING.value,
+                        gate_type="planning_gate",
+                        title="Yêu cầu hiệu chỉnh kiến trúc kỹ thuật trước khi chuyển sang Build",
+                        description=(
+                            f"Plan đạt điểm {plan_verdict.score}/{self.threshold} sau {len(plan_rounds)} vòng phản biện. "
+                            f"Architect Auditor cảnh báo: {'; '.join(plan_verdict.architectural_risks[:2])}"
+                        ),
+                        debate_summary=debate_summary,
+                    )
+                    return await self._pause_for_hitl(
+                        session=session,
+                        session_id=session_id,
+                        checkpoint=checkpoint,
+                        action_name="PLANNING_BLOCKED_HITL_TRIGGERED",
+                        details={
+                            "plan_score": plan_verdict.score,
+                            "architectural_risks": plan_verdict.architectural_risks,
+                            "rework_rounds": len(plan_rounds),
+                        },
+                    )
+
+                if unvetted_packages:
+                    checkpoint = HITLCheckpoint(
+                        checkpoint_id=f"hitl-deps-{session_id}",
+                        phase=PhaseName.PLANNING.value,
+                        gate_type="dependency_audit",
+                        title="Cảnh báo Slopsquatting: Phát hiện thư viện ngoài Allowlist",
+                        description=(
+                            f"Kế hoạch đề xuất các package chưa được kiểm toán: {', '.join(unvetted_packages)}. "
+                            "Cần Security/Lead xác nhận trước khi tiến hành."
+                        ),
+                    )
+                    return await self._pause_for_hitl(
+                        session=session,
+                        session_id=session_id,
+                        checkpoint=checkpoint,
+                        action_name="DEPENDENCY_AUDIT_BLOCKED_HITL_TRIGGERED",
+                        details={"unvetted_packages": unvetted_packages},
+                    )
+
+                if door_type == BezosDoorType.TYPE_1_ONE_WAY and not session.artifacts.get("type1_door_approved"):
+                    checkpoint = HITLCheckpoint(
+                        checkpoint_id=f"hitl-type1-approval-{session_id}",
+                        phase=PhaseName.PLANNING.value,
+                        gate_type="type1_door",
+                        title="Phê duyệt quyết định Type-1 (Không thể đảo ngược - One-Way Door)",
+                        description=(
+                            f"Kế hoạch kỹ thuật đạt {plan_verdict.score}/{self.threshold} điểm, nhưng chứa các thay đổi "
+                            f"không thể hoàn tác: {'; '.join(door_reasons)}. Cần Lead Developer hoặc Solution Architect duyệt trước khi tiến hành code."
+                        ),
+                        debate_summary=ReworkCircuitBreaker.summarize_debate(plan_rounds),
+                    )
+                    return await self._pause_for_hitl(
+                        session=session,
+                        session_id=session_id,
+                        checkpoint=checkpoint,
+                        action_name="TYPE_1_ONE_WAY_DOOR_HITL_TRIGGERED",
+                        details={"door_reasons": door_reasons, "score": plan_verdict.score},
+                    )
+
+                session.mark_phase_completed(PhaseName.PLANNING)
+
+            session.pending_checkpoint = None
             session.current_phase = PhaseName.BUILD
-            session.status = PipelineStatus.COMPLETED  # Planning phase completed successfully
+            session.status = PipelineStatus.COMPLETED
+            door_info = session.artifacts.get("bezos_door_classification", {})
             session.log_action(
                 "DeliveryManager",
                 "PLANNING_GATE_PASSED_AUTONOMOUS",
-                {"door_type": door_type.value, "next_phase": PhaseName.BUILD.value},
+                {"door_type": door_info.get("door_type", "unknown"), "next_phase": PhaseName.BUILD.value},
             )
             await self.event_bus.publish(
                 BaseEvent(
                     session_id=session_id,
                     event_type=EventType.PHASE_COMPLETED,
-                    payload={"phase": PhaseName.PLANNING.value, "status": "passed", "door_type": door_type.value},
+                    payload={"phase": PhaseName.PLANNING.value, "status": "passed", "door_type": door_info.get("door_type")},
                 )
             )
+            self.storage.save(session)
+            return session
 
-        # 11. Persist final state snapshot
-        self.storage.save(session)
+        except Exception as err:
+            safe_err = self.dlp.sanitize(str(err)).clean_text
+            session.status = PipelineStatus.FAILED
+            session.log_action("DeliveryManager", "PIPELINE_FAILED", {"error": safe_err})
+            self.storage.save(session)
+            raise
+
+    async def resolve_hitl(
+        self,
+        session_id: str,
+        action: HITLAction | str,
+        reason: str = "",
+        feedback: str = "",
+        actor: str = "Lead",
+        resume: bool = True,
+    ) -> SessionState:
+        """Resolves a pending HITL checkpoint using 4 standard actions and optionally resumes execution."""
+        session = self.storage.get(session_id)
+        if not session:
+            raise ValueError(f"Không tìm thấy phiên '{session_id}'.")
+
+        if session.status != PipelineStatus.HITL_PENDING or not session.pending_checkpoint:
+            raise ValueError(
+                f"Phiên '{session_id}' không ở trạng thái HITL_PENDING (hiện tại: {session.status.value})."
+            )
+
+        resolved_action = action if isinstance(action, HITLAction) else HITLAction(str(action).lower())
+        checkpoint = HITLCheckpoint.model_validate(session.pending_checkpoint)
+        checkpoint.pending = False
+        checkpoint.resolved_action = resolved_action
+        checkpoint.resolved_by = actor
+        checkpoint.resolved_reason = reason
+        checkpoint.human_feedback = self.dlp.sanitize(feedback).clean_text if feedback else ""
+        checkpoint.resolved_at = datetime.now(UTC).isoformat()
+
+        session.human_feedback_history.append(
+            {
+                "checkpoint_id": checkpoint.checkpoint_id,
+                "phase": checkpoint.phase,
+                "action": resolved_action.value,
+                "actor": actor,
+                "reason": reason,
+                "feedback": checkpoint.human_feedback,
+                "timestamp": checkpoint.resolved_at,
+            }
+        )
+        session.log_action(
+            actor,
+            f"HITL_{resolved_action.value.upper()}",
+            {
+                "checkpoint_id": checkpoint.checkpoint_id,
+                "gate_type": checkpoint.gate_type,
+                "reason": reason,
+            },
+        )
+
+        await self.event_bus.publish(
+            HITLResolvedEvent(
+                session_id=session_id,
+                checkpoint_id=checkpoint.checkpoint_id,
+                action=resolved_action.value,
+                actor=actor,
+                reason=reason,
+                feedback_text=checkpoint.human_feedback,
+            )
+        )
+
+        if resolved_action == HITLAction.REJECT:
+            session.status = PipelineStatus.CANCELLED
+            session.pending_checkpoint = checkpoint.model_dump()
+            self.storage.save(session)
+            return session
+
+        if resolved_action == HITLAction.APPROVE:
+            if checkpoint.gate_type == "intake_gate":
+                session.mark_phase_completed(PhaseName.INTAKE)
+            elif checkpoint.gate_type in ("type1_door", "dependency_audit", "planning_gate"):
+                session.artifacts["type1_door_approved"] = True
+                session.mark_phase_completed(PhaseName.PLANNING)
+            session.pending_checkpoint = None
+            session.status = PipelineStatus.RUNNING
+            self.storage.save(session)
+
+        elif resolved_action in (HITLAction.FEEDBACK, HITLAction.EDIT):
+            if checkpoint.human_feedback:
+                prev_req = str(session.artifacts.get("requirement", ""))
+                session.artifacts["requirement"] = (
+                    f"{prev_req}\n\n[BỔ SUNG TỪ {actor.upper()}]: {checkpoint.human_feedback}"
+                    if prev_req
+                    else checkpoint.human_feedback
+                )
+            session.pending_checkpoint = None
+            session.status = PipelineStatus.RUNNING
+            self.storage.save(session)
+
+        if resume:
+            return await self.run_isolated(
+                {"requirement": session.artifacts.get("requirement", ""), "title": session.title},
+                session_id=session_id,
+            )
         return session

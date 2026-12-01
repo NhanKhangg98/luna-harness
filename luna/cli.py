@@ -21,6 +21,7 @@ from luna.adapters.cli.console import (
 from luna.adapters.llm.antigravity import AntigravityNativeProvider
 from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.gemini import GeminiProvider
+from luna.adapters.llm.tiering import ModelTierRegistry
 from luna.agents import BusinessQAAgent, RedTeamHackerAgent
 from luna.agents.delivery_manager import DeliveryManager
 from luna.capability import (
@@ -31,6 +32,8 @@ from luna.capability import (
 )
 from luna.core.events import EventBus
 from luna.core.persistence import SessionStorage
+from luna.core.rework import HITLAction, ReworkCircuitBreaker, ReworkRoundRecord
+from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.state import PipelineStatus, SessionState
 from luna.core.watchdog import WatchdogTimer
 from luna.execution import (
@@ -41,6 +44,7 @@ from luna.execution import (
     ServiceConfig,
     ServiceRunner,
 )
+from luna.execution.lifecycle.runtime import DockerSandboxRuntime, resolve_sandbox_runtime
 from luna.flywheel import (
     DatasetExporter,
     GoldenDataHarvester,
@@ -69,29 +73,109 @@ def version() -> None:
 
 @app.command()
 def doctor() -> None:
-    """Pre-flight system verification (solves pain O-05: misconfigured harness false-sense of control)."""
-    print_banner()
-    console.print("[bold cyan]🔍 Đang kiểm toán trạng thái hệ thống (Pre-flight Verification)...[/bold cyan]\n")
-
-    # Check Gemini API Key
-    gemini_key = os.getenv("GEMINI_API_KEY")
-    if gemini_key:
-        masked_key = gemini_key[:4] + "..." + gemini_key[-4:]
-        console.print(f"  ✅ [green]LLM Gateway:[/green] GEMINI_API_KEY đã thiết lập ({masked_key})")
-    else:
-        console.print("  ⚠️ [yellow]LLM Gateway:[/yellow] GEMINI_API_KEY chưa được set (dùng Native Mode hoặc Mock)")
-
-    console.print("  ✅ [green]Antigravity Native Mode:[/green] Đang khả dụng (chạy trực tiếp qua Antigravity 0 cần key)")
-
-    # Check Watchdog
-    timeout = os.getenv("LUNA_WATCHDOG_TIMEOUT", "300")
-    console.print(f"  ✅ [green]Watchdog Engine:[/green] Đang kích hoạt (Timeout cứng = {timeout}s)")
-
-    # Check Python version
+    """Pre-flight system verification (real checks — eliminates O-05 false sense of control)."""
     import sys
-    console.print(f"  ✅ [green]Python Runtime:[/green] {sys.version.split()[0]}")
 
-    console.print("\n[bold green]✨ Hệ thống LUNA-HARNESS sẵn sàng vận hành![/bold green]")
+    print_banner()
+    console.print("[bold cyan]🔍 Đang kiểm toán trạng thái hệ thống thực tế (Real Pre-flight Verification)...[/bold cyan]\n")
+
+    critical_failures: list[str] = []
+
+    # 1. Check Gemini API Key
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        masked_key = gemini_key[:4] + "..." + gemini_key[-4:] if len(gemini_key) > 8 else "****"
+        console.print(f"  ✅ [green]LLM Gateway (Gemini):[/green] GEMINI_API_KEY đã thiết lập ({masked_key})")
+    else:
+        console.print("  ⚠️ [yellow]LLM Gateway (Gemini):[/yellow] GEMINI_API_KEY chưa set (fail-closed khi chạy `luna run`, cần key hoặc `luna evaluate`)")
+
+    # 2. Check active Gemini 4 Tier Profile & Matrix
+    tier_profile = os.getenv("LUNA_TIER_PROFILE", "paid").strip().lower()
+    active_tiers = ModelTierRegistry.get_active_tiers(profile=tier_profile)
+    tier_summary = ", ".join(f"{r}={cfg['model']}" for r, cfg in active_tiers.items())
+    console.print(f"  ℹ️ [cyan]Model Tier Profile ({tier_profile}):[/cyan] {tier_summary}")
+
+    # 3. Check Antigravity Bridge file realistically (no hardcoded green check!)
+    bridge_path = Path(os.getenv("LUNA_BRIDGE_FILE", ".luna/bridge.json"))
+    if bridge_path.is_file():
+        console.print(f"  ✅ [green]Native IDE Bridge:[/green] Tìm thấy payload tại {bridge_path}")
+    else:
+        console.print(f"  ℹ️ [dim]Native IDE Bridge:[/dim] Chưa có file {bridge_path} (dùng `luna evaluate <json>` khi chạy qua IDE Agent)")
+
+    # 4. Check Watchdog timeout config realistically
+    raw_timeout = os.getenv("LUNA_WATCHDOG_TIMEOUT", "300")
+    try:
+        timeout_val = float(raw_timeout)
+        if timeout_val <= 0:
+            console.print(f"  ❌ [red]Watchdog Engine:[/red] LUNA_WATCHDOG_TIMEOUT={raw_timeout} (<= 0 sẽ tắt bảo vệ chống treo!)")
+            critical_failures.append("Watchdog timeout <= 0")
+        else:
+            console.print(f"  ✅ [green]Watchdog Engine:[/green] Hợp lệ (Timeout cứng = {timeout_val}s)")
+    except ValueError:
+        console.print(f"  ❌ [red]Watchdog Engine:[/red] LUNA_WATCHDOG_TIMEOUT='{raw_timeout}' không phải số hợp lệ")
+        critical_failures.append("Invalid LUNA_WATCHDOG_TIMEOUT")
+
+    # 5. Check Session Storage writability
+    try:
+        storage = SessionStorage()
+        probe_file = storage.storage_dir / ".doctor_write_probe"
+        probe_file.write_text("ok", encoding="utf-8")
+        probe_file.unlink()
+        console.print(f"  ✅ [green]Session Storage:[/green] Đọc/ghi tốt tại {storage.storage_dir.resolve()}")
+    except OSError as err:
+        console.print(f"  ❌ [red]Session Storage:[/red] Không thể ghi vào thư mục lưu phiên ({err})")
+        critical_failures.append("Session storage unwritable")
+
+    # 6. Check Sandbox Runtime mode
+    sandbox_mode = os.getenv("LUNA_SANDBOX_MODE", "local").strip().lower()
+    docker_ok = DockerSandboxRuntime.is_docker_available()
+    try:
+        runtime = resolve_sandbox_runtime(sandbox_mode)
+        if runtime.mode_name == "docker-sandbox" and not docker_ok:
+            console.print("  ❌ [red]Execution Sandbox:[/red] LUNA_SANDBOX_MODE=docker nhưng Docker daemon không khả dụng (fail-closed)")
+            critical_failures.append("Docker unavailable for docker sandbox mode")
+        else:
+            docker_note = "Docker sẵn sàng" if docker_ok else "Docker chưa bật (dùng local-hardened cho nội bộ)"
+            console.print(f"  ✅ [green]Execution Sandbox:[/green] mode={runtime.mode_name} ({docker_note})")
+    except ValueError as err:
+        console.print(f"  ❌ [red]Execution Sandbox:[/red] {err}")
+        critical_failures.append(str(err))
+
+    # 7. Check Python Runtime
+    py_ver = sys.version.split()[0]
+    if sys.version_info < (3, 11):
+        console.print(f"  ❌ [red]Python Runtime:[/red] {py_ver} (yêu cầu >= 3.11)")
+        critical_failures.append("Python < 3.11")
+    else:
+        console.print(f"  ✅ [green]Python Runtime:[/green] {py_ver}")
+
+    if critical_failures:
+        console.print(f"\n[bold red]❌ Phát hiện {len(critical_failures)} lỗi cấu hình nghiêm trọng: {', '.join(critical_failures)}[/bold red]")
+        raise typer.Exit(code=1)
+
+    console.print("\n[bold green]✨ Kiểm toán cấu hình hoàn tất — không phát hiện lỗi chặn vận hành.[/bold green]")
+
+
+def _display_hitl_checkpoint(session: SessionState) -> None:
+    """Displays pending HITL checkpoint details, debate transcript, and next CLI commands."""
+    cp = session.pending_checkpoint or {}
+    console.print("\n[bold yellow]🛑 PIPELINE TẠM DỪNG — CHỜ PHÊ DUYỆT CON NGƯỜI (HITL_PENDING)[/bold yellow]")
+    console.print(f"  • Session ID: [bold cyan]{session.session_id}[/bold cyan]")
+    console.print(f"  • Checkpoint: [bold]{cp.get('checkpoint_id', 'unknown')}[/bold] ({cp.get('gate_type', '')})")
+    console.print(f"  • Tiêu đề: {cp.get('title', '')}")
+    console.print(f"  • Lý do: {cp.get('description', '')}")
+
+    debate_summary = cp.get("debate_summary", "")
+    if debate_summary:
+        console.print("\n[bold magenta]🗣️ Tóm tắt phản biện Producer ↔ Reviewer:[/bold magenta]")
+        for line in debate_summary.splitlines():
+            console.print(f"  {line}")
+
+    console.print("\n[bold]👉 Lệnh tiếp theo (Async Resume từ đúng Checkpoint):[/bold]")
+    console.print(f"  • Bổ sung thông tin & rework: [cyan]luna feedback {session.session_id} \"<nội dung bổ sung>\"[/cyan]")
+    console.print(f"  • Phê duyệt / Override:       [green]luna approve {session.session_id} --reason \"<lý do duyệt>\"[/green]")
+    console.print(f"  • Hủy phiên:                  [red]luna reject {session.session_id} --reason \"<lý do hủy>\"[/red]")
+    console.print(f"  • Xem biên bản phản biện:     [dim]luna show {session.session_id} --debate[/dim]")
 
 
 def _resolve_cli_provider(
@@ -200,9 +284,13 @@ def intake(
 
         display_intake_result(result)
 
-        # Update and persist session state
+        # Update and persist session state (DLP-sanitized requirement & title)
+        dlp = ZeroTrustDLP()
+        session.title = dlp.sanitize(session.title).clean_text or "Untitled Intake"
         session.status = PipelineStatus.COMPLETED if result.verdict.value == "PASS" else PipelineStatus.RUNNING
+        session.artifacts["requirement"] = dlp.sanitize(content).clean_text
         if getattr(llm_provider, "is_synthetic", False):
+            session.is_synthetic = True
             session.artifacts["synthetic"] = True
         session.artifacts["intake_analysis"] = result.model_dump()
         session.gate_results["Readiness_Gate_6Dim"] = {
@@ -219,7 +307,11 @@ def intake(
             save_to.write_text(result.to_markdown(), encoding="utf-8")
             console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_to.resolve()}[/bold][/green]")
 
-    asyncio.run(_run())
+        return 1 if result.verdict.value == "FAIL" else 0
+
+    exit_code = asyncio.run(_run())
+    if exit_code != 0:
+        raise typer.Exit(code=exit_code)
 
 
 @app.command()
@@ -301,6 +393,9 @@ def evaluate(
         save_to.write_text(result.to_markdown(), encoding="utf-8")
         console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_to.resolve()}[/bold][/green]")
 
+    if result.verdict.value == "FAIL":
+        raise typer.Exit(code=1)
+
 
 
 @app.command()
@@ -315,11 +410,17 @@ def sessions() -> None:
 @app.command()
 def show(
     session_id: str = typer.Argument(..., help="Session ID cần xem chi tiết"),
+    debate: bool = typer.Option(False, "--debate", "-d", help="Hiển thị chi tiết biên bản phản biện và các vòng rework"),
 ) -> None:
-    """Xem chi tiết trạng thái và lịch sử audit của một phiên làm việc."""
+    """Xem chi tiết trạng thái, biên bản phản biện và lịch sử audit của một phiên làm việc."""
     print_banner()
     storage = SessionStorage()
-    session = storage.get(session_id)
+    try:
+        session = storage.get(session_id)
+    except ValueError as err:
+        console.print(f"[red]❌ {err}[/red]")
+        raise typer.Exit(code=1)
+
     if not session:
         console.print(f"[red]❌ Không tìm thấy phiên làm việc với ID: [bold]{session_id}[/bold][/red]")
         raise typer.Exit(code=1)
@@ -327,13 +428,23 @@ def show(
     console.print(f"[bold cyan]🔍 Chi tiết phiên: {session.session_id}[/bold cyan]")
     console.print(f"  • Tiêu đề: [bold white]{session.title}[/bold white]")
     console.print(f"  • Trạng thái: [green]{session.status.value}[/green]")
-    console.print(f"  • Phase: [blue]{session.current_phase.value}[/blue]")
+    console.print(f"  • Phase hiện tại: [blue]{session.current_phase.value}[/blue] (Đã hoàn tất: {', '.join(session.completed_phases) or 'chưa có'})")
+    if session.is_synthetic or session.artifacts.get("synthetic"):
+        console.print("  • Nhãn dữ liệu: [bold yellow]SYNTHETIC / OFFLINE DEMO[/bold yellow]")
     console.print(f"  • Cập nhật: [dim]{session.updated_at.isoformat()}[/dim]")
 
     if session.gate_results:
         console.print("\n[bold]Quality Gates:[/bold]")
         for gate_name, gate_info in session.gate_results.items():
             console.print(f"  • {gate_name}: {gate_info}")
+
+    if session.pending_checkpoint and session.status == PipelineStatus.HITL_PENDING:
+        _display_hitl_checkpoint(session)
+
+    if debate and session.rework_history:
+        console.print("\n[bold magenta]🗣️ BIÊN BẢN PHẢN BIỆN & REWORK HISTORY:[/bold magenta]")
+        rounds = [ReworkRoundRecord.model_validate(r) for r in session.rework_history]
+        console.print(ReworkCircuitBreaker.summarize_debate(rounds))
 
     events = storage.get_events(session_id)
     if events:
@@ -342,6 +453,31 @@ def show(
             console.print(f"  • [{ev.get('timestamp', '')[:19]}] [magenta]{ev.get('event_type')}[/magenta]")
 
 
+def _render_pipeline_outcome(session: SessionState, save_plan: Path | None = None) -> int:
+    """Renders pipeline summary and returns CI-compatible exit code (0=OK, 2=HITL, 1=FAIL)."""
+    console.print(f"\n[bold green]🏁 Quá trình điều phối kết thúc! Trạng thái: {session.status.value}[/bold green]")
+    console.print(f"  • Phase đạt được: [bold cyan]{session.current_phase.value}[/bold cyan]")
+
+    diversity = session.artifacts.get("model_diversity", {})
+    for pair_name, info in diversity.items():
+        if isinstance(info, dict) and info.get("warning"):
+            console.print(f"  [yellow]⚠️ [{pair_name}] {info['warning']}[/yellow]")
+
+    if "planning_spec" in session.artifacts:
+        spec = PlanningSpec.model_validate(session.artifacts["planning_spec"])
+        display_planning_result(spec)
+        if save_plan:
+            save_plan.parent.mkdir(parents=True, exist_ok=True)
+            save_plan.write_text(spec.to_markdown(), encoding="utf-8")
+            console.print(f"\n[green]💾 Đã lưu artifact kế hoạch tại: [bold]{save_plan.resolve()}[/bold][/green]")
+
+    if session.status == PipelineStatus.HITL_PENDING:
+        _display_hitl_checkpoint(session)
+        return 2
+    if session.status in (PipelineStatus.FAILED, PipelineStatus.CANCELLED):
+        return 1
+    return 0
+
 
 @app.command()
 def run(
@@ -349,35 +485,15 @@ def run(
         ...,
         help="Nội dung yêu cầu tính năng cần Delivery Manager điều phối toàn diện",
     ),
-    threshold: float = typer.Option(
-        3.5,
-        "--threshold",
-        "-t",
-        help="Ngưỡng điểm chất lượng (Quality Gate Threshold)",
-    ),
-    session_id: str | None = typer.Option(
-        None,
-        "--session-id",
-        help="ID phiên làm việc",
-    ),
-    save_plan: Path | None = typer.Option(
-        None,
-        "--save-plan",
-        help="Đường dẫn lưu file markdown kế hoạch kỹ thuật (ví dụ: artifacts/plan.md)",
-    ),
-    provider: str = typer.Option(
-        "auto",
-        "--provider",
-        "-p",
-        help="Nhà cung cấp LLM: 'gemini', 'native', hoặc 'auto'",
-    ),
-    offline_demo: bool = typer.Option(
-        False,
-        "--offline-demo",
-        help="Chạy mô phỏng offline không cần API key (gắn nhãn synthetic)",
-    ),
+    threshold: float = typer.Option(3.5, "--threshold", "-t", help="Ngưỡng điểm chất lượng (Quality Gate Threshold)"),
+    max_rework: int = typer.Option(2, "--max-rework", help="Số vòng phản biện/rework tối đa cho mỗi pha (chống A-02)"),
+    session_id: str | None = typer.Option(None, "--session-id", help="ID phiên làm việc"),
+    save_plan: Path | None = typer.Option(None, "--save-plan", help="Đường dẫn lưu file markdown kế hoạch kỹ thuật"),
+    provider: str = typer.Option("auto", "--provider", "-p", help="Nhà cung cấp LLM: 'gemini', 'native', hoặc 'auto'"),
+    offline_demo: bool = typer.Option(False, "--offline-demo", help="Chạy mô phỏng offline không cần API key (gắn nhãn synthetic)"),
+    interactive: bool = typer.Option(False, "--interactive", "-i", help="Hỏi đáp trực tiếp trên terminal khi gặp HITL_PENDING"),
 ) -> None:
-    """Delivery Manager điều phối luồng Multi-Agent từ Khảo sát (Intake) sang Kế hoạch (Planning)."""
+    """Delivery Manager điều phối luồng Multi-Agent với Bounded Rework, Blind Review và HITL Checkpoint."""
     print_banner()
 
     content = requirement
@@ -388,45 +504,196 @@ def run(
 
     llm = _resolve_cli_provider(provider, offline_demo=offline_demo)
 
-    async def _run() -> None:
+    async def _run() -> SessionState:
         storage = SessionStorage()
         target_session_id = session_id or f"luna-{os.urandom(4).hex()}"
 
         event_bus = EventBus()
         event_bus.subscribe(console_event_listener)
-
-        def _storage_event_listener(event):
-            storage.append_event(target_session_id, event)
-
-        event_bus.subscribe(_storage_event_listener)
+        event_bus.subscribe(lambda ev: storage.append_event(target_session_id, ev))
 
         manager = DeliveryManager(
             llm=llm,
             event_bus=event_bus,
             storage=storage,
             threshold=threshold,
+            max_rework_rounds=max_rework,
         )
 
-        with console.status("[bold magenta]🌙 Delivery Manager đang điều phối các Agent con...[/bold magenta]"):
-            session = await manager.run_isolated(
+        with console.status("[bold magenta]🌙 Delivery Manager đang điều phối các Agent (Bounded Rework + Blind Review)...[/bold magenta]"):
+            sess = await manager.run_isolated(
                 {"requirement": content, "title": content[:50].strip()},
                 session_id=target_session_id,
             )
 
-        console.print(f"\n[bold green]🏁 Quá trình điều phối kết thúc! Trạng thái: {session.status.value}[/bold green]")
-        console.print(f"  • Phase đạt được: [bold cyan]{session.current_phase.value}[/bold cyan]")
+        while interactive and sess.status == PipelineStatus.HITL_PENDING:
+            _display_hitl_checkpoint(sess)
+            choice = typer.prompt("\nChọn hành động [approve / feedback / reject]", default="feedback").strip().lower()
+            if choice in ("a", "approve"):
+                reason = typer.prompt("Lý do phê duyệt / override (bắt buộc cho audit trail)")
+                sess = await manager.resolve_hitl(target_session_id, HITLAction.APPROVE, reason=reason, resume=True)
+            elif choice in ("r", "reject"):
+                reason = typer.prompt("Lý do từ chối / hủy phiên", default="Hủy bởi Lead")
+                sess = await manager.resolve_hitl(target_session_id, HITLAction.REJECT, reason=reason, resume=False)
+            else:
+                fb = typer.prompt("Nhập thông tin bổ sung / chỉ thị sửa cho Agent")
+                sess = await manager.resolve_hitl(target_session_id, HITLAction.FEEDBACK, feedback=fb, resume=True)
+        return sess
 
-        # If planning spec exists, render it
-        if "planning_spec" in session.artifacts:
-            spec = PlanningSpec.model_validate(session.artifacts["planning_spec"])
-            display_planning_result(spec)
+    try:
+        session = asyncio.run(_run())
+    except Exception as exc:
+        console.print(f"[bold red]❌ Pipeline thất bại:[/bold red] {exc}")
+        raise typer.Exit(code=1)
 
-            if save_plan:
-                save_plan.parent.mkdir(parents=True, exist_ok=True)
-                save_plan.write_text(spec.to_markdown(), encoding="utf-8")
-                console.print(f"\n[green]💾 Đã lưu artifact kế hoạch tại: [bold]{save_plan.resolve()}[/bold][/green]")
+    exit_code = _render_pipeline_outcome(session, save_plan=save_plan)
+    if exit_code != 0:
+        raise typer.Exit(code=exit_code)
 
-    asyncio.run(_run())
+
+@app.command("approve")
+def approve_command(
+    session_id: str = typer.Argument(..., help="Session ID đang ở trạng thái HITL_PENDING"),
+    reason: str = typer.Option(..., "--reason", "-r", help="Lý do phê duyệt hoặc override (bắt buộc cho audit trail)"),
+    actor: str = typer.Option("Lead", "--actor", help="Người phê duyệt"),
+    provider: str = typer.Option("auto", "--provider", "-p", help="LLM Provider khi resume sang pha kế"),
+    offline_demo: bool = typer.Option(False, "--offline-demo", help="Chạy resume ở chế độ synthetic demo"),
+    no_resume: bool = typer.Option(False, "--no-resume", help="Chỉ ghi nhận phê duyệt, chưa chạy tiếp ngay"),
+) -> None:
+    """Phê duyệt HITL checkpoint (Type-1 Bezos Door / Override) và tiếp tục pipeline từ đúng điểm dừng."""
+    print_banner()
+    storage = SessionStorage()
+    existing = storage.get(session_id)
+    if not existing:
+        console.print(f"[red]❌ Không tìm thấy phiên: {session_id}[/red]")
+        raise typer.Exit(code=1)
+
+    event_bus = EventBus()
+    event_bus.subscribe(console_event_listener)
+    event_bus.subscribe(lambda ev: storage.append_event(session_id, ev))
+
+    use_demo = offline_demo or existing.is_synthetic
+    llm = AntigravityNativeProvider(allow_demo_fallback=True) if no_resume else _resolve_cli_provider(provider, offline_demo=use_demo)
+    manager = DeliveryManager(llm=llm, event_bus=event_bus, storage=storage)
+
+    try:
+        session = asyncio.run(
+            manager.resolve_hitl(session_id, HITLAction.APPROVE, reason=reason, actor=actor, resume=not no_resume)
+        )
+    except Exception as exc:
+        console.print(f"[bold red]❌ Không thể phê duyệt phiên {session_id}:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    exit_code = _render_pipeline_outcome(session)
+    if exit_code != 0:
+        raise typer.Exit(code=exit_code)
+
+
+@app.command("feedback")
+def feedback_command(
+    session_id: str = typer.Argument(..., help="Session ID đang ở trạng thái HITL_PENDING"),
+    message: str = typer.Argument(..., help="Thông tin bổ sung hoặc yêu cầu chỉnh sửa cho Agent"),
+    actor: str = typer.Option("Lead", "--actor", help="Người phản hồi"),
+    provider: str = typer.Option("auto", "--provider", "-p", help="LLM Provider"),
+    offline_demo: bool = typer.Option(False, "--offline-demo", help="Chạy ở chế độ synthetic demo"),
+) -> None:
+    """Gửi phản hồi bổ sung vào HITL checkpoint và tự động rework lại ĐÚNG pha bị dừng."""
+    print_banner()
+    storage = SessionStorage()
+    existing = storage.get(session_id)
+    if not existing:
+        console.print(f"[red]❌ Không tìm thấy phiên: {session_id}[/red]")
+        raise typer.Exit(code=1)
+
+    event_bus = EventBus()
+    event_bus.subscribe(console_event_listener)
+    event_bus.subscribe(lambda ev: storage.append_event(session_id, ev))
+
+    use_demo = offline_demo or existing.is_synthetic
+    llm = _resolve_cli_provider(provider, offline_demo=use_demo)
+    manager = DeliveryManager(llm=llm, event_bus=event_bus, storage=storage)
+
+    try:
+        session = asyncio.run(
+            manager.resolve_hitl(session_id, HITLAction.FEEDBACK, feedback=message, actor=actor, resume=True)
+        )
+    except Exception as exc:
+        console.print(f"[bold red]❌ Không thể gửi feedback cho phiên {session_id}:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    exit_code = _render_pipeline_outcome(session)
+    if exit_code != 0:
+        raise typer.Exit(code=exit_code)
+
+
+@app.command("reject")
+def reject_command(
+    session_id: str = typer.Argument(..., help="Session ID cần từ chối / hủy"),
+    reason: str = typer.Option("Từ chối bởi Lead", "--reason", "-r", help="Lý do từ chối"),
+    actor: str = typer.Option("Lead", "--actor", help="Người quyết định"),
+) -> None:
+    """Từ chối HITL checkpoint và chuyển phiên sang trạng thái CANCELLED."""
+    print_banner()
+    storage = SessionStorage()
+    event_bus = EventBus()
+    event_bus.subscribe(lambda ev: storage.append_event(session_id, ev))
+    manager = DeliveryManager(
+        llm=AntigravityNativeProvider(allow_demo_fallback=True),
+        event_bus=event_bus,
+        storage=storage,
+    )
+
+    try:
+        session = asyncio.run(
+            manager.resolve_hitl(session_id, HITLAction.REJECT, reason=reason, actor=actor, resume=False)
+        )
+    except Exception as exc:
+        console.print(f"[bold red]❌ Không thể từ chối phiên {session_id}:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    console.print(f"[yellow]🛑 Đã hủy phiên {session.session_id} (status={session.status.value}, lý do: {reason}).[/yellow]")
+
+
+@app.command("resume")
+def resume_command(
+    session_id: str = typer.Argument(..., help="Session ID cần chạy tiếp từ checkpoint gần nhất"),
+    provider: str = typer.Option("auto", "--provider", "-p", help="LLM Provider"),
+    offline_demo: bool = typer.Option(False, "--offline-demo", help="Chạy ở chế độ synthetic demo"),
+) -> None:
+    """Tiếp tục chạy một phiên từ đúng pha chưa hoàn tất (không chạy lại các pha đã PASS)."""
+    print_banner()
+    storage = SessionStorage()
+    existing = storage.get(session_id)
+    if not existing:
+        console.print(f"[red]❌ Không tìm thấy phiên: {session_id}[/red]")
+        raise typer.Exit(code=1)
+
+    if existing.status == PipelineStatus.HITL_PENDING:
+        _display_hitl_checkpoint(existing)
+        raise typer.Exit(code=2)
+
+    event_bus = EventBus()
+    event_bus.subscribe(console_event_listener)
+    event_bus.subscribe(lambda ev: storage.append_event(session_id, ev))
+
+    use_demo = offline_demo or existing.is_synthetic
+    llm = _resolve_cli_provider(provider, offline_demo=use_demo)
+    manager = DeliveryManager(llm=llm, event_bus=event_bus, storage=storage)
+
+    try:
+        session = asyncio.run(
+            manager.run_isolated(
+                {"requirement": existing.artifacts.get("requirement", ""), "title": existing.title},
+                session_id=session_id,
+            )
+        )
+    except Exception as exc:
+        console.print(f"[bold red]❌ Resume thất bại:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+    exit_code = _render_pipeline_outcome(session)
+    if exit_code != 0:
+        raise typer.Exit(code=exit_code)
 
 
 @app.command("harvest")
@@ -505,6 +772,9 @@ def audit_code_command(
         console.print(table)
     else:
         console.print("[green]✨ 0 cảnh báo an ninh! Mã nguồn an toàn tuyệt đối.[/green]")
+
+    if not verdict.is_safe:
+        raise typer.Exit(code=1)
 
 
 @app.command("registry-list")
@@ -609,6 +879,9 @@ def break_command(
         save_report.write_text(report.to_markdown(), encoding="utf-8")
         console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_report.resolve()}[/bold][/green]")
 
+    if report.verdict == "FAIL":
+        raise typer.Exit(code=1)
+
 
 @app.command("test-live")
 def test_live_command(
@@ -616,18 +889,19 @@ def test_live_command(
     port: int | None = typer.Option(None, "--port", "-p", help="Cổng TCP chạy server (nếu để trống, PortManager tự cấp phát cổng ngẫu nhiên khả dụng)"),
     timeout: float = typer.Option(5.0, "--timeout", "-t", help="Timeout (giây) tối đa cho mỗi HTTP request thử nghiệm"),
     threshold: float = typer.Option(3.5, "--threshold", help="Ngưỡng điểm Robustness tối thiểu để PASS gate"),
+    sandbox: str = typer.Option("local", "--sandbox", help="Chế độ sandbox thực thi: 'local' (env allowlist + kill tree) hoặc 'docker' (container cô lập, fail-closed)"),
     save_report: Path | None = typer.Option(None, "--save-report", "-s", help="Đường dẫn lưu file markdown báo cáo nghiệm thu"),
 ) -> None:
-    """Khởi chạy Live Service Sandbox, quét OpenAPI, tập kích bằng Business QA & Red Team Hacker (Phase 4)."""
+    """Khởi chạy Live Service Sandbox, quét OpenAPI, tập kích bằng Business QA & Red Team Hacker."""
     print_banner()
-    console.print(f"[bold cyan]🚀 Đang khởi động môi trường Live Execution Sandbox cho mục tiêu: [bold white]{entrypoint}[/bold white]...[/bold cyan]")
+    console.print(f"[bold cyan]🚀 Đang khởi động môi trường Live Execution Sandbox ({sandbox}) cho mục tiêu: [bold white]{entrypoint}[/bold white]...[/bold cyan]")
 
     config = ServiceConfig(
         entrypoint=entrypoint,
         port=port,
         startup_timeout_seconds=10.0,
     )
-    runner = ServiceRunner(config)
+    runner = ServiceRunner(config, sandbox_mode=sandbox)
 
     try:
         with console.status("[bold magenta]⏳ Đang khởi động tiến trình server và kiểm tra TCP socket...[/bold magenta]"):
@@ -663,11 +937,13 @@ def test_live_command(
         # 3. Live Dispatching
         console.print(f"\n[bold yellow]⚡ Bắt đầu bắn đạn thật ({len(all_scenarios)} requests) vào live service...[/bold yellow]")
         dispatcher = LiveHTTPDispatcher(timeout_seconds=timeout)
+        dlp = ZeroTrustDLP()
+        safe_logs = [dlp.sanitize(line).clean_text for line in runner.server_logs]
         report = dispatcher.dispatch_suite(
             base_url=instance.base_url,
             scenarios=all_scenarios,
             target_name=entrypoint,
-            server_logs=runner.server_logs,
+            server_logs=safe_logs,
         )
 
         # 4. Display Results
@@ -792,8 +1068,8 @@ def export_dataset_command(
 
 @app.command("benchmark")
 def benchmark_model_command(
-    provider: str = typer.Option("gemini", "--provider", "-p", help="Nhà cung cấp model: 'gemini', 'openai', 'vllm', 'ollama' hoặc 'antigravity'"),
-    model: str = typer.Option("gemini-2.5-flash", "--model", "-m", help="Tên model cần đánh giá"),
+    provider: str = typer.Option("gemini", "--provider", "-p", help="Nhà cung cấp model: 'gemini', 'openai', 'vllm', 'ollama', 'deepseek' hoặc 'antigravity'"),
+    model: str = typer.Option("gemini-4-hydrogen", "--model", "-m", help="Tên model cần đánh giá (mặc định: gemini-4-hydrogen)"),
     base_url: str | None = typer.Option(None, "--base-url", "-u", help="URL máy chủ local (ví dụ: 'http://localhost:8000/v1' cho vLLM)"),
     save_report: Path | None = typer.Option(None, "--save-report", "-s", help="Đường dẫn lưu file markdown báo cáo"),
 ) -> None:
@@ -852,6 +1128,9 @@ def benchmark_model_command(
         save_report.parent.mkdir(parents=True, exist_ok=True)
         save_report.write_text(report.to_markdown(), encoding="utf-8")
         console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_report.resolve()}[/bold][/green]")
+
+    if report.verdict == "FAILED":
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

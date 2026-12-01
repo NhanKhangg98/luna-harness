@@ -48,22 +48,22 @@ class AntigravityNativeProvider(BaseLLMProvider):
         max_tokens: int = 4096,
     ) -> str:
         """Synchronously reads generation from native environment or bridge."""
-        if self.bridge_file.is_file():
-            try:
-                content = self.bridge_file.read_text(encoding="utf-8")
-                data = json.loads(content)
-                if isinstance(data, str):
-                    return data
-                if isinstance(data, dict) and "response" in data:
-                    return str(data["response"])
-            except (json.JSONDecodeError, OSError) as err:
-                raise RuntimeError(f"Failed to read Antigravity bridge file {self.bridge_file}: {err}") from err
-
-        env_payload = os.getenv("LUNA_NATIVE_RESPONSE")
-        if env_payload:
-            return env_payload
-
         if not self.allow_demo_fallback:
+            if self.bridge_file.is_file():
+                try:
+                    content = self.bridge_file.read_text(encoding="utf-8")
+                    data = json.loads(content)
+                    if isinstance(data, str):
+                        return data
+                    if isinstance(data, dict) and "response" in data:
+                        return str(data["response"])
+                except (json.JSONDecodeError, OSError) as err:
+                    raise RuntimeError(f"Failed to read Antigravity bridge file {self.bridge_file}: {err}") from err
+
+            env_payload = os.getenv("LUNA_NATIVE_RESPONSE")
+            if env_payload:
+                return env_payload
+
             raise RuntimeError(
                 "AntigravityNativeProvider (fail-closed): Không tìm thấy dữ liệu từ bridge "
                 f"({self.bridge_file}) hoặc biến LUNA_NATIVE_RESPONSE.\n"
@@ -92,23 +92,23 @@ class AntigravityNativeProvider(BaseLLMProvider):
         temperature: float = 0.1,
     ) -> T:
         """Resolves structured output from the Antigravity session or bridge (fail-closed by default)."""
-        if self.bridge_file.is_file():
-            try:
-                content = self.bridge_file.read_text(encoding="utf-8")
-                data = json.loads(content)
-                return schema.model_validate(data)
-            except (ValidationError, json.JSONDecodeError) as err:
-                raise RuntimeError(f"Failed to validate Antigravity bridge payload against {schema.__name__}: {err}") from err
-
-        env_payload = os.getenv("LUNA_NATIVE_PAYLOAD")
-        if env_payload:
-            try:
-                data = json.loads(env_payload)
-                return schema.model_validate(data)
-            except (ValidationError, json.JSONDecodeError) as err:
-                raise RuntimeError(f"Failed to parse LUNA_NATIVE_PAYLOAD against {schema.__name__}: {err}") from err
-
         if not self.allow_demo_fallback:
+            if self.bridge_file.is_file():
+                try:
+                    content = self.bridge_file.read_text(encoding="utf-8")
+                    data = json.loads(content)
+                    return schema.model_validate(data)
+                except (ValidationError, json.JSONDecodeError) as err:
+                    raise RuntimeError(f"Failed to validate Antigravity bridge payload against {schema.__name__}: {err}") from err
+
+            env_payload = os.getenv("LUNA_NATIVE_PAYLOAD")
+            if env_payload:
+                try:
+                    data = json.loads(env_payload)
+                    return schema.model_validate(data)
+                except (ValidationError, json.JSONDecodeError) as err:
+                    raise RuntimeError(f"Failed to parse LUNA_NATIVE_PAYLOAD against {schema.__name__}: {err}") from err
+
             raise RuntimeError(
                 f"AntigravityNativeProvider (fail-closed): Không có payload cho schema {schema.__name__}.\n"
                 f"Không tự động trả dữ liệu giả. Hãy cung cấp GEMINI_API_KEY, {self.bridge_file}, "

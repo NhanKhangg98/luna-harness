@@ -11,50 +11,49 @@
 
 ---
 
-## 🚀 5 Giai Đoạn Triển Khai Kỹ Thuật
+## 🚀 Trạng Thái Thực Tế & Lộ Trình Kỹ Thuật (Cập Nhật v0.2)
 
-### Giai Đoạn 1: B0 Intake & Core Scaffolding `[ĐÃ HOÀN THÀNH ✅]`
-* [x] Khởi tạo cấu trúc dự án `luna-harness`.
-* [x] Xây dựng `Typed Event Bus` (`luna/core/events.py`).
-* [x] Xây dựng `Watchdog Timer` (`luna/core/watchdog.py`).
-* [x] Xây dựng `Universal LLM Gateway` hỗ trợ Google Gemini API (`luna/adapters/llm/gemini.py`).
-* [x] Xây dựng `B0 Intake Phase` phân tích 6 chiều + Chấm điểm Readiness bằng code toán tất định.
-* [x] Xây dựng CLI Entrypoint với Typer & Rich Console (`luna doctor`, `luna intake`).
-* [x] Đạt 100% Pytest suite.
+> **Định vị chiến lược (Option C → B):** Tập trung đưa `luna-harness` trở thành **Headless Deterministic Governance, Verification & Bounded Rework Control Plane** có thể cắm trực tiếp vào Antigravity, Claude Code, Cursor hoặc AWS AI-DLC.
 
----
-
-### Giai Đoạn 2: Capability Harvester & Private Registry `[ĐÃ HOÀN THÀNH ✅]`
-* [x] Module quét GitHub theo từ khóa bài toán, lọc theo Stars ($\ge 500$), commit gần nhất và giấy phép (MIT, Apache 2.0).
-* [x] Bộ lọc bảo mật: Quét lỗ hổng MCP, SQL injection, token leak, package giả mạo (`slopsquatting Q-04`).
-* [x] Bộ chuyển đổi (Adaptation Engine): Refactor mã nguồn bên ngoài về chuẩn Pydantic của Luna bọc Watchdog.
-* [x] Private Vetted Registry: Đưa công cụ đã kiểm toán vào kho nội bộ theo Task Profile để tránh `Skill Shadowing (C-04)`.
+### Giai Đoạn 1: B0 Intake, Governance Core, Bounded Rework & HITL Resume `[ĐÃ NỐI PIPELINE ✅]`
+* [x] `Typed Event Bus` (`luna/core/events.py`) hỗ trợ `HITLRequestedEvent`, `HITLResolvedEvent`, giới hạn bộ nhớ lịch sử và cô lập lỗi subscriber.
+* [x] `Watchdog Timer` & `SessionStorage` chống path traversal (`session_id` regex + resolved path containment).
+* [x] `Universal LLM Gateway` dùng **Gemini 4 Elemental Tiers** (`paid`: `hydrogen`/`neon`/`argon`/`carbon`; `free`: `hydrogen` + cảnh báo minh bạch Q-05), `thinkingConfig`, retry/backoff `5xx`, header `x-goog-api-key` và `ZeroTrustDLP` (prompt + system prompt + URL error + Luhn card).
+* [x] `B0 Intake Gate` 6 chiều tất định nghiêm ngặt + Blind Adversarial Review đối chiếu `raw_requirement` gốc.
+* [x] **Bounded Rework & Critique–Rebuttal–Revision (`luna/core/rework.py`):** Vòng lặp giới hạn (`max_rework_rounds = 2`), Reflexion memory & Circuit Breaker chống lặp vô tận (`A-02`).
+* [x] **HITL Checkpoint & Async/Interactive Resume:** 4 hành động chuẩn (`approve`, `edit`, `feedback`, `reject`) qua `luna approve/feedback/reject/resume`, `show --debate`, `run -i`, tiếp tục từ đúng pha bị dừng.
+* [x] `luna doctor` kiểm toán thực tế + chuẩn hóa exit code CI (`0` PASS, `1` FAIL, `2` HITL_PENDING) + fail-closed (`--offline-demo` tường minh).
 
 ---
 
-### Giai Đoạn 3: B5.5 Adversarial Breaker (QA Lead Độc Lập) `[ĐÃ HOÀN THÀNH ✅]`
-* [x] Khắc phục triệt để bệnh "Vừa đá bóng vừa thổi còi": Tách biệt hoàn toàn Agent viết code và Agent kiểm thử (`BreakerAgent`).
-* [x] Breaker Agent chuyên tấn công:
-  - Fuzzing công thái học: Test chữ hoa/thường (`DEV` vs `Dev`), khoảng trắng thừa (`" DEV "`).
-  - Boundary case testing: Giá trị rỗng, chuỗi đặc biệt, payload lỗi, 6 điểm biên số học.
-  - SAST Scan (Bandit / Semgrep style AST): Bắt buộc 0 lỗi bảo mật High/Critical (SQLi, Command Injection, Insecure Deserialization).
-* [x] Thư mục Test Suite được khóa Read-Only đối với Agent Code (`chống gian lận test Q-07` qua `TestIntegrityGuard`).
+### Giai Đoạn 2: Capability Audit & Private Registry `[CLI / THƯ VIỆN ĐỘC LẬP ⚙️]`
+* [x] `GitHubHarvester` (fail-closed: không trả repo giả 404, từ chối license `UNKNOWN`, lọc `max_age_days`).
+* [x] `LicenseAuditor`, `SecurityScanner`, `DependencyRegistryAudit` (đã nối chặn gate tại `DeliveryManager` khi phát hiện package ngoài allowlist).
+* [x] `CapabilityRegistry` (SHA-256 tamper detection) & `TaskProfileRouter` (chưa tự nạp vào prompt pipeline).
 
 ---
 
-### Giai Đoạn 4: Execution Sandbox, Live Service Runner & Dual Adversarial Red Team `[ĐÃ HOÀN THÀNH ✅]`
-* [x] **Subprocess Service Lifecycle Runner (`ServiceRunner` & `PortManager`):** Cấp phát dynamic port tránh xung đột (`T-01`), khởi động background process, TCP socket readiness probe và dọn dẹp sạch tiến trình (`A-05`).
-* [x] **API Endpoint Surface Discovery (`OpenAPIScanner`):** Quét live `/openapi.json` kết hợp phân tích AST route decorators trong mã nguồn thực tế.
-* [x] **Dual Adversarial Cognitive Architecture (2 Đầu Agent Chuyên Biệt):**
-  - **`BusinessQAAgent` (Góc nhìn Khách hàng & Lead Test):** Tấn công lỗi mất uy tín (Tiếng Việt có dấu, khoảng trắng kép, zero-width space `\u200b`, nhầm dấu phẩy/chấm tiền tệ, double-submit, boundary).
-  - **`RedTeamHackerAgent` (Góc nhìn Hacker Black-Hat):** Khai thác lỗ hổng bảo mật nguy hiểm (Mass Assignment chiếm quyền Admin/SUPERUSER, IDOR/Path Traversal, SQL Injection, Auth Bypass).
-* [x] **Live HTTP Dispatcher & Adversarial Telemetry (`LiveHTTPDispatcher`):** Bắn đạn thật vào service đang chạy, kiểm soát mã trạng thái, bắt lỗi unhandled 500 crash, tính điểm Robustness Score tất định theo Invariant #1.
-* [x] **CLI Command `luna test-live`:** Khởi chạy live test, hiển thị bảng chỉ số trực quan qua Rich Console và kết xuất file báo cáo Markdown artifact.
+### Giai Đoạn 3: Static SAST & Adversarial Breaker `[CLI / THƯ VIỆN ĐỘC LẬP ⚙️]`
+* [x] `SASTScanner` & `luna break` (trả exit code `1` khi `FAIL` cho CI).
+* [x] `ErgonomicFuzzer`, `BreakerAgent` & `TestIntegrityGuard` (SHA-256 baseline snapshot tại Planning; verify nối sau pha Build).
 
 ---
 
-### Giai Đoạn 5: Golden Data Flywheel & Fine-Tuning Pipeline `[ĐÃ HOÀN THÀNH ✅]`
-* [x] **Golden Data Harvester (`luna harvest-golden`):** Tự động quét và trích xuất các phiên chạy vượt qua toàn bộ Quality Gate (0 lỗi SAST Critical, 0 lỗi 500, 0 Exploit Hacker) thành các mẫu Golden Sample deduplicated qua mã băm SHA-256 (`L-01`, `L-03`).
-* [x] **SFT Dataset Exporter (`luna export-dataset`):** Tự động phân chia tập Train/Eval (90/10) và đóng gói dữ liệu sang chuẩn ChatML / ShareGPT và Stanford Alpaca JSONL (`P-01`, `P-05`).
-* [x] **1-Click Fine-Tuning Script (`datasets/golden/train_lora.py`):** Kịch bản huấn luyện QLoRA 4-bit tinh gọn dùng Unsloth / HuggingFace PEFT & TRL `SFTTrainer` cho `Qwen/Qwen2.5-Coder-7B-Instruct` trên 1 GPU cá nhân.
-* [x] **90-Pain Evaluation Benchmark (`luna benchmark`):** Bộ kiểm chuẩn đối chứng gồm các ca thử nghiệm khắt khe tương ứng với danh mục 90 nỗi đau (giá trị biên `Q-01`, công thái học `Q-02`, mass assignment `S-01`, slopsquatting `S-04`, rò rỉ subprocess `A-05`, flywheel `L-01`) đo lường độ sẵn sàng sản xuất của model (Ready for Production).
+### Giai Đoạn 4: Execution Sandbox & Live Adversarial Testing `[CLI ĐỘC LẬP · ĐA MÔI TRƯỜNG ⚙️]`
+* [x] **`BaseSandboxRuntime` (Ports & Adapters):**
+  - `HardenedLocalRuntime` (nội bộ: env allowlist lọc sạch `*_API_KEY`/`*_TOKEN`/`*_SECRET` + kill toàn bộ cây process Windows/POSIX; đã test live 23/23 PASS trên `examples/vietqr_service.py`).
+  - `DockerSandboxRuntime` (`--sandbox docker` / `LUNA_SANDBOX_MODE=docker`: `--read-only`, `--cap-drop=ALL`, fail-closed khi không có Docker daemon).
+* [x] `OpenAPIScanner`, `BusinessQAAgent`, `RedTeamHackerAgent`, `LiveHTTPDispatcher` (`trust_env=False` cho loopback, DLP trên server logs).
+
+---
+
+### Giai Đoạn 5: Golden Data Flywheel `[TẠM ĐÓNG BĂNG / EXPERIMENTAL 🧊]`
+* [ ] **Tạm dừng Fine-Tune LoRA:** Đã gỡ `datasets/golden/*` bị nhiễm bẩn khỏi Git để tránh rủi ro Model Collapse.
+* [x] `GoldenDataHarvester` siết cứng: từ chối `synthetic`, yêu cầu `artifacts["requirement"]` đầy đủ và yêu cầu bằng chứng thực thi thật (`breaker_report` hoặc `live_execution_report`).
+
+---
+
+### 📌 Hạng Mục Xác Minh Thực Tế Để Lại Sau & Backlog v0.3
+* [ ] **`DOCKER-LIVE-01`:** Chạy thực tế `luna test-live examples/vietqr_service.py --sandbox docker` khi bật Docker Desktop / CI Linux.
+* [ ] **`GEMINI4-PAID-LIVE-01`:** Chạy kiểm chứng live `gemini-4-neon`, `argon`, `carbon` khi Google Cloud Project bật Paid Billing Tier 1.
+* [ ] **v0.3 (Chu kỳ B0 Intake riêng):** Cơ chế CR / Bug Ticket (`CR-xxx` / `BUG-xxx`), `PlanTask` Execution Tracker, MCP Server wrapper, và Benchmark thực thi ngoài repo.

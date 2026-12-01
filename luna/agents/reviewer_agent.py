@@ -55,29 +55,48 @@ class ReviewerAgent(BaseAgent):
         self.pass_threshold = pass_threshold
 
     async def execute(self, payload: dict[str, Any], session_id: str) -> ReviewVerdict:
-        """Audits an incoming artifact against strict criteria in complete isolation."""
+        """Audits an incoming artifact against original requirements in complete isolation (Blind Review)."""
         artifact_title = payload.get("title", "Unknown Artifact")
         artifact_content = payload.get("content", "")
+        raw_requirement = str(payload.get("raw_requirement", "")).strip()
+        prior_debate = str(payload.get("prior_debate", "")).strip()
+
+        grounding_section = (
+            f"\n--- ORIGINAL REQUIREMENT (GROUND TRUTH — VERIFY AGAINST HALLUCINATED CLAIMS) ---\n"
+            f"{raw_requirement}\n"
+            f"--- ORIGINAL REQUIREMENT END ---\n"
+            if raw_requirement
+            else ""
+        )
+        prior_section = (
+            f"\n--- PRIOR CRITIQUE HISTORY (VERIFY WHETHER PREVIOUS BLOCKERS WERE ACTUALLY FIXED) ---\n"
+            f"{prior_debate}\n"
+            f"--- PRIOR CRITIQUE END ---\n"
+            if prior_debate
+            else ""
+        )
 
         prompt = (
             f"Please conduct an independent, adversarial quality audit of this deliverable:\n\n"
             f"Artifact: {artifact_title}\n"
-            f"Content:\n{artifact_content}\n\n"
-            f"Identify any gaps, missing error handling, and provide a brutally honest evaluation."
+            f"{grounding_section}"
+            f"\n--- DELIVERABLE TO AUDIT ---\n"
+            f"{artifact_content}\n"
+            f"--- DELIVERABLE END ---\n"
+            f"{prior_section}\n"
+            f"Verify every captured claim against the original requirement. Flag hallucinated assumptions, "
+            f"missing error handling, security gaps, and ambiguities brutally and honestly."
         )
 
-        # Call isolated LLM for audit
         verdict = await self.llm.generate_structured(
             prompt=prompt,
             schema=ReviewVerdict,
             system_prompt=REVIEWER_SYSTEM_PROMPT,
         )
 
-        # Deterministic Pass/Fail override
         is_approved = verdict.score >= self.pass_threshold and len(verdict.critical_findings) == 0
         verdict.approved = is_approved
 
-        # Publish Gate Evaluated Event
         gate_event = GateEvaluatedEvent(
             session_id=session_id,
             gate_name=f"Independent_Review_{artifact_title}",
@@ -88,6 +107,7 @@ class ReviewerAgent(BaseAgent):
             evidence={
                 "critical_findings": verdict.critical_findings,
                 "recommendations": verdict.recommendations,
+                "grounded_with_raw_requirement": bool(raw_requirement),
             },
         )
         await self.event_bus.publish(gate_event)

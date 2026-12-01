@@ -47,10 +47,11 @@ luna-harness/
 
 ---
 
-## 3. Lộ Trình Phát Triển Tiếp Theo (Next Phases)
+## 3. Trạng Thái Hiện Tại & Định Hướng (Cập Nhật v0.2)
 
-- [x] **Phase 1: B0 Intake & Core Engine** (Hoàn thành - Intake 6 chiều + Watchdog + Gemini Adapter).
-- [x] **Phase 2: Capability Harvester & Private Registry** (Hoàn thành - Thu hoạch GitHub stars ≥ 500, AST Security Scanner, License Audit, TaskProfileRouter chống C-04).
-- [x] **Phase 3: B5 Breaker / QA Lead Adversarial Gate** (Hoàn thành - BreakerAgent phá hoại độc lập, Ergonomic Fuzzing, SAST AST Scanner, TestIntegrityGuard chống Q-07).
-- [x] **Phase 4: Execution Sandbox & Dual Adversarial Red Team** (Hoàn thành - ServiceRunner background lifecycle, OpenAPIScanner, BusinessQAAgent & RedTeamHackerAgent, LiveHTTPDispatcher bắn đạn thật).
-- [x] **Phase 5: Golden Data Flywheel** (Hoàn thành - GoldenDataHarvester lọc Quality Gate, SFT Exporter ChatML/Alpaca, 1-Click Train LoRA, 90-Pain BenchmarkRunner).
+- **Định vị (Option C → B):** Lớp **Headless Deterministic Governance + Verification + Bounded Rework Control Plane** cắm vào Antigravity / Claude Code / AWS AI-DLC.
+- [x] **Wave 1 (`b1119ad` — Security & Fail-Closed):** Hard Stage-Gate + Zero-Silent-Skip trong `.agents/skills/luna/SKILL.md`, Gemini header `x-goog-api-key` + DLP (system prompt, URL error, Luhn), chặn path traversal `session_id`, fail-closed `AntigravityNativeProvider`, dọn 3 repo 404 & `datasets/golden/*`, fix loopback `trust_env=False`.
+- [x] **Wave 2 (`2af4511` — Strict Gate, Gemini 4 Tiering & Sandbox Port):** Intake Gate 6 chiều nghiêm ngặt (C3), Gemini 4 Elemental Tiers (`paid`/`free` profile + `thinkingConfig` + retry `5xx`), `BaseSandboxRuntime` (`HardenedLocalRuntime` + `DockerSandboxRuntime` fail-closed).
+- [x] **Wave 3 (Bounded Rework, HITL Resume & CLI DX):** `luna/core/rework.py` (`max_rework_rounds=2`, Reflexion, Circuit Breaker), Blind Review đối chiếu `raw_requirement` gốc, chặn Slopsquatting tại Planning, `luna approve/feedback/reject/resume`, `show --debate`, `run -i`, `doctor` kiểm tra thật, exit codes CI (`0/1/2`).
+- [ ] **Tạm đóng băng (Experimental):** Golden Data Flywheel & LoRA fine-tuning (tránh Model Collapse cho đến khi đủ phiên có bằng chứng thực thi thật).
+- [ ] **Backlog v0.3 (Chu kỳ B0 Intake riêng):** CR / Bug Ticket Lifecycle (`CR-xxx` / `BUG-xxx`), `PlanTask` Execution Tracker, MCP Server wrapper, và xác minh thực tế `DOCKER-LIVE-01` & `GEMINI4-PAID-LIVE-01`.
