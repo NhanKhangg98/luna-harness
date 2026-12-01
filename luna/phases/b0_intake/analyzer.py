@@ -77,11 +77,24 @@ class IntakeAnalyzer:
 
             effective_score = dim.score
             non_empty_captured = [c for c in dim.captured if str(c).strip()]
+            non_empty_gaps = [g for g in dim.gaps if str(g).strip()]
             if effective_score >= 3.5 and not non_empty_captured:
                 effective_score = 2.0
                 dim.score = 2.0
                 integrity_warnings.append(
                     f"Dimension '{key}' claimed score >= 3.5 with empty captured evidence; capped to 2.0."
+                )
+            elif effective_score >= 4.0 and len(non_empty_gaps) >= 3:
+                effective_score = 3.0
+                dim.score = 3.0
+                integrity_warnings.append(
+                    f"Dimension '{key}' claimed score >= 4.0 despite {len(non_empty_gaps)} unresolved gaps; capped to 3.0."
+                )
+            elif effective_score >= 4.5 and non_empty_gaps:
+                effective_score = 3.5
+                dim.score = 3.5
+                integrity_warnings.append(
+                    f"Dimension '{key}' claimed score >= 4.5 despite unresolved gaps; capped to 3.5."
                 )
 
             valid_dims_by_key[key] = (effective_score, non_empty_captured)

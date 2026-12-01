@@ -35,6 +35,7 @@ class APIEndpointSpec(BaseModel):
     parameters: list[dict[str, Any]] = Field(default_factory=list)
     request_body_schema: dict[str, Any] = Field(default_factory=dict)
     response_codes: list[int] = Field(default_factory=list)
+    requires_auth: bool = False
 
 
 class HTTPTestScenario(BaseModel):

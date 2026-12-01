@@ -362,7 +362,9 @@ def evaluate(
         raise typer.Exit(code=1)
 
     storage = SessionStorage()
-    session = SessionState(title=extracted_result.topic)
+    dlp = ZeroTrustDLP()
+    clean_topic = dlp.sanitize(extracted_result.topic).clean_text or "Untitled Intake"
+    session = SessionState(title=clean_topic)
     if session_id:
         session.session_id = session_id
 
@@ -1188,6 +1190,7 @@ def test_live_command(
             scenarios=all_scenarios,
             target_name=entrypoint,
             server_logs=safe_logs,
+            threshold=threshold,
         )
 
         # 4. Display Results

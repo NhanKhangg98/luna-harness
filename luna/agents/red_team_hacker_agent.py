@@ -130,8 +130,11 @@ class RedTeamHackerAgent(BaseAgent):
                     )
                 )
 
-            # 5. Invalid / Forged Bearer Token Probe
-            is_protected = any(term in clean_path.lower() for term in ("admin", "auth", "private", "secure", "user", "account", "dashboard", "internal", "manage"))
+            # 5. Invalid / Forged Bearer Token Probe (OpenAPI `security` first, URL heuristic fallback)
+            is_protected = ep.requires_auth or any(
+                term in clean_path.lower()
+                for term in ("admin", "auth", "private", "secure", "user", "account", "dashboard", "internal", "manage")
+            )
             expected_codes = [401, 403, 404, 422] if is_protected else [200, 201, 400, 401, 403, 404, 422]
             scenarios.append(
                 HTTPTestScenario(

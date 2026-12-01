@@ -53,7 +53,9 @@ class BusinessQAAgent(BaseAgent):
         for ep in endpoints:
             clean_path = ep.path
             method = ep.method.upper()
-            is_protected = any(term in clean_path.lower() for term in ("admin", "auth", "private", "secure", "internal", "manage"))
+            is_protected = ep.requires_auth or any(
+                term in clean_path.lower() for term in ("admin", "auth", "private", "secure", "internal", "manage")
+            )
             default_headers = {"Authorization": "Bearer luna-test-token"} if is_protected else {}
 
             # 1. Happy Path baseline

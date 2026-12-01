@@ -10,16 +10,20 @@ Supports:
 Addresses:
 - S-03: Multi-LLM Diversity / Cross-Model Adversarial Audit
 - Q-05: Sycophancy & Confirmation Bias elimination
+- M-04: Token/cost telemetry, bounded 5xx/429 retry, loop-safe AsyncClient pooling
 - Architectural Invariant 4: Universal Model Abstraction & Model Sovereignty
 """
 
+import asyncio
 import json
 import os
-from typing import TypeVar
+import time
+from typing import Any, ClassVar, TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from luna.core.events import EventBus, TelemetryRecordedEvent
 from luna.core.security.dlp import ZeroTrustDLP
 
 from .base import BaseLLMProvider
@@ -28,7 +32,18 @@ T = TypeVar("T", bound=BaseModel)
 
 
 class OpenAICompatibleProvider(BaseLLMProvider):
-    """Universal OpenAI-Compatible LLM Gateway with Zero-Trust DLP sanitization."""
+    """Universal OpenAI-Compatible LLM Gateway with Zero-Trust DLP, Retry & Telemetry."""
+
+    RETRYABLE_STATUS_CODES: ClassVar[frozenset[int]] = frozenset({500, 502, 503, 504})
+    MAX_429_RETRY_AFTER_SECONDS: ClassVar[float] = 10.0
+
+    # Estimated USD rates per 1M tokens: (input_per_1m, output_per_1m)
+    ESTIMATED_RATES_PER_1M: ClassVar[dict[str, tuple[float, float]]] = {
+        "gpt-4o-mini": (0.15, 0.60),
+        "gpt-4o": (2.50, 10.00),
+        "deepseek-chat": (0.27, 1.10),
+        "deepseek-reasoner": (0.55, 2.19),
+    }
 
     def __init__(
         self,
@@ -37,6 +52,10 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         base_url: str | None = None,
         dlp: ZeroTrustDLP | None = None,
         timeout: float = 90.0,
+        max_retries: int = 2,
+        event_bus: EventBus | None = None,
+        session_id: str = "global",
+        client: httpx.AsyncClient | None = None,
     ) -> None:
         # Fallback to OPENAI_API_KEY, DEEPSEEK_API_KEY, or local dummy key for vLLM/Ollama
         self.api_key = (
@@ -49,6 +68,156 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         self.base_url = (base_url or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
         self.dlp = dlp or ZeroTrustDLP()
         self.timeout = timeout
+        self.max_retries = max(0, max_retries)
+
+        self._event_bus: EventBus | None = event_bus
+        self._session_id: str = session_id
+        self._external_client: httpx.AsyncClient | None = client
+        self._pooled_client: httpx.AsyncClient | None = None
+        self._pooled_loop: asyncio.AbstractEventLoop | None = None
+        self.last_usage: dict[str, Any] | None = None
+        self.telemetry_history: list[dict[str, Any]] = []
+
+    def bind_telemetry(self, event_bus: EventBus | None, session_id: str) -> None:
+        """Binds an EventBus and session_id for emitting TELEMETRY_RECORDED events."""
+        self._event_bus = event_bus
+        self._session_id = session_id
+
+    def _get_client(self) -> httpx.AsyncClient:
+        """Returns a loop-safe reusable AsyncClient."""
+        if self._external_client is not None:
+            return self._external_client
+        running_loop = asyncio.get_running_loop()
+        if (
+            self._pooled_client is None
+            or self._pooled_client.is_closed
+            or self._pooled_loop is not running_loop
+        ):
+            self._pooled_client = httpx.AsyncClient()
+            self._pooled_loop = running_loop
+        return self._pooled_client
+
+    async def aclose(self) -> None:
+        """Closes the internally pooled AsyncClient if open."""
+        if self._pooled_client is not None and not self._pooled_client.is_closed:
+            await self._pooled_client.aclose()
+        self._pooled_client = None
+        self._pooled_loop = None
+
+    def _build_headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+
+    def _safe_http_error(self, err: Exception) -> RuntimeError:
+        """Redacts secrets before propagating HTTP failures."""
+        raw_msg = str(err).strip() or repr(err)
+        sanitized = self.dlp.sanitize(raw_msg).clean_text
+        if self.api_key and self.api_key != "dummy-local-key":
+            sanitized = sanitized.replace(self.api_key, "[REDACTED_API_KEY]")
+        return RuntimeError(
+            f"OpenAI-compatible API request failed ({self.model}) [{type(err).__name__}]: {sanitized}"
+        )
+
+    def _parse_429_retry_delay(self, response: httpx.Response) -> float | None:
+        retry_after = response.headers.get("Retry-After")
+        if not retry_after:
+            return None
+        try:
+            delay = float(retry_after.strip())
+        except ValueError:
+            return None
+        if 0 <= delay <= self.MAX_429_RETRY_AFTER_SECONDS:
+            return delay
+        return None
+
+    @classmethod
+    def _estimate_cost_usd(cls, model: str, prompt_tokens: int, output_tokens: int, thought_tokens: int) -> float:
+        in_rate, out_rate = cls.ESTIMATED_RATES_PER_1M.get(model, (0.0, 0.0))
+        cost = (prompt_tokens / 1_000_000.0) * in_rate + ((output_tokens + thought_tokens) / 1_000_000.0) * out_rate
+        return round(cost, 6)
+
+    async def _emit_telemetry(self, data: dict[str, Any], latency_ms: float) -> None:
+        """Extracts OpenAI usage block and emits TELEMETRY_RECORDED."""
+        usage = data.get("usage")
+        if not isinstance(usage, dict):
+            return
+        prompt_tokens = int(usage.get("prompt_tokens", 0) or 0)
+        output_tokens = int(usage.get("completion_tokens", 0) or 0)
+        details = usage.get("completion_tokens_details") or {}
+        thought_tokens = int(details.get("reasoning_tokens", 0) or 0) if isinstance(details, dict) else 0
+        total_tokens = int(usage.get("total_tokens", prompt_tokens + output_tokens) or 0)
+        est_cost = self._estimate_cost_usd(self.model, prompt_tokens, output_tokens, thought_tokens)
+
+        record = {
+            "provider": "openai_compatible",
+            "model": self.model,
+            "prompt_tokens": prompt_tokens,
+            "output_tokens": output_tokens,
+            "thought_tokens": thought_tokens,
+            "total_tokens": total_tokens,
+            "estimated_cost_usd": est_cost,
+            "latency_ms": round(latency_ms, 1),
+        }
+        self.last_usage = record
+        self.telemetry_history.append(record)
+
+        if self._event_bus is not None:
+            event = TelemetryRecordedEvent(
+                session_id=self._session_id,
+                provider="openai_compatible",
+                model=self.model,
+                prompt_tokens=prompt_tokens,
+                output_tokens=output_tokens,
+                thought_tokens=thought_tokens,
+                total_tokens=total_tokens,
+                estimated_cost_usd=est_cost,
+                latency_ms=round(latency_ms, 1),
+                payload=record,
+            )
+            await self._event_bus.publish(event)
+
+    async def _post_with_retry(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Executes POST with bounded exponential backoff on 5xx and short Retry-After 429s."""
+        last_err: Exception | None = None
+        client = self._get_client()
+        start_time = time.perf_counter()
+
+        for attempt in range(self.max_retries + 1):
+            try:
+                response = await client.post(url, json=payload, headers=self._build_headers(), timeout=self.timeout)
+                if response.status_code == 429 and attempt < self.max_retries:
+                    delay = self._parse_429_retry_delay(response)
+                    if delay is not None:
+                        await asyncio.sleep(delay)
+                        continue
+                if response.status_code in self.RETRYABLE_STATUS_CODES and attempt < self.max_retries:
+                    await asyncio.sleep(0.5 * (2**attempt))
+                    continue
+                response.raise_for_status()
+                data = response.json()
+                latency_ms = (time.perf_counter() - start_time) * 1000.0
+                await self._emit_telemetry(data, latency_ms)
+                return data
+            except httpx.HTTPStatusError as err:
+                last_err = err
+                if err.response.status_code == 429 and attempt < self.max_retries:
+                    delay = self._parse_429_retry_delay(err.response)
+                    if delay is not None:
+                        await asyncio.sleep(delay)
+                        continue
+                if err.response.status_code in self.RETRYABLE_STATUS_CODES and attempt < self.max_retries:
+                    await asyncio.sleep(0.5 * (2**attempt))
+                    continue
+                raise self._safe_http_error(err) from None
+            except httpx.RequestError as err:
+                last_err = err
+                if attempt < self.max_retries:
+                    await asyncio.sleep(0.5 * (2**attempt))
+                    continue
+                raise self._safe_http_error(err) from None
+        raise self._safe_http_error(last_err or RuntimeError("Unknown OpenAI-compatible HTTP failure"))
 
     async def generate(
         self,
@@ -77,20 +246,11 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             "max_tokens": max_tokens,
         }
 
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
-
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await client.post(url, json=payload, headers=headers)
-            response.raise_for_status()
-            data = response.json()
-
-            choices = data.get("choices", [])
-            if not choices:
-                return ""
-            return choices[0].get("message", {}).get("content", "").strip()
+        data = await self._post_with_retry(url, payload)
+        choices = data.get("choices", [])
+        if not choices:
+            return ""
+        return choices[0].get("message", {}).get("content", "").strip()
 
     async def generate_structured(
         self,
@@ -125,32 +285,23 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             "response_format": {"type": "json_object"},
         }
 
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
+        data = await self._post_with_retry(url, payload)
+        choices = data.get("choices", [])
+        if not choices:
+            raise RuntimeError(f"No choices returned from OpenAI-compatible provider ({self.model}).")
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await client.post(url, json=payload, headers=headers)
-            response.raise_for_status()
-            data = response.json()
+        raw_text = choices[0].get("message", {}).get("content", "").strip()
 
-            choices = data.get("choices", [])
-            if not choices:
-                raise RuntimeError(f"No choices returned from OpenAI-compatible provider ({self.model}).")
+        # Clean potential markdown wrapping
+        raw_text = raw_text.removeprefix("```json")
+        raw_text = raw_text.removeprefix("```")
+        raw_text = raw_text.removesuffix("```")
+        raw_text = raw_text.strip()
 
-            raw_text = choices[0].get("message", {}).get("content", "").strip()
-
-            # Clean potential markdown wrapping
-            raw_text = raw_text.removeprefix("```json")
-            raw_text = raw_text.removeprefix("```")
-            raw_text = raw_text.removesuffix("```")
-            raw_text = raw_text.strip()
-
-            try:
-                parsed_dict = json.loads(raw_text)
-                return schema.model_validate(parsed_dict)
-            except (json.JSONDecodeError, ValidationError) as err:
-                raise RuntimeError(
-                    f"Failed to validate {self.model} structured output against {schema.__name__}.\nRaw text: {raw_text}"
-                ) from err
+        try:
+            parsed_dict = json.loads(raw_text)
+            return schema.model_validate(parsed_dict)
+        except (json.JSONDecodeError, ValidationError) as err:
+            raise RuntimeError(
+                f"Failed to validate {self.model} structured output against {schema.__name__}.\nRaw text: {raw_text}"
+            ) from err

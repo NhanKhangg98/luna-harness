@@ -21,6 +21,7 @@ class OpenAPIScanner:
         """Parses standard OpenAPI 3.x schema dictionary into normalized endpoint specs."""
         endpoints: list[APIEndpointSpec] = []
         paths = schema.get("paths", {})
+        root_security = schema.get("security") or []
 
         for path, path_item in paths.items():
             for method, operation in path_item.items():
@@ -31,6 +32,8 @@ class OpenAPIScanner:
                 params = operation.get("parameters", [])
                 request_body = operation.get("requestBody", {})
                 responses = [int(code) for code in operation.get("responses", {}) if code.isdigit()]
+                op_security = operation.get("security") if "security" in operation else root_security
+                requires_auth = bool(op_security)
 
                 endpoints.append(
                     APIEndpointSpec(
@@ -40,6 +43,7 @@ class OpenAPIScanner:
                         parameters=params,
                         request_body_schema=request_body,
                         response_codes=responses or [200],
+                        requires_auth=requires_auth,
                     )
                 )
 

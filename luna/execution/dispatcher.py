@@ -164,6 +164,7 @@ class LiveHTTPDispatcher:
         scenarios: list[HTTPTestScenario],
         target_name: str = "LiveService",
         server_logs: list[str] | None = None,
+        threshold: float = 3.5,
     ) -> LiveExecutionReport:
         """Executes a complete test scenario suite and calculates deterministic quality score."""
         results: list[HTTPTestResult] = []
@@ -197,7 +198,7 @@ class LiveHTTPDispatcher:
 
         score = max(0.0, min(5.0, round(score, 2)))
 
-        if critical_exploits > 0 or reputation_disasters > 0 or unhandled_500s > 0 or network_errors > 0 or score < 3.5:
+        if critical_exploits > 0 or reputation_disasters > 0 or unhandled_500s > 0 or network_errors > 0 or score < threshold:
             verdict = "FAIL"
         elif failed_count > 0 or score < 4.2:
             verdict = "WARN"
