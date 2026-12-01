@@ -7,6 +7,7 @@ Addresses:
 - S-01: SAST Security Gate
 """
 
+import asyncio
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -66,40 +67,30 @@ class BreakerAgent(BaseAgent):
 
         # 2. STEP 2: Static Application Security Testing (SAST - S-01)
         sast_findings = SASTScanner.scan_source(source_code, file_path=f"{target_name}.py")
-        critical_count = sum(1 for f in sast_findings if f.severity == "CRITICAL")
-        high_count = sum(1 for f in sast_findings if f.severity == "HIGH")
 
-        # 3. STEP 3: Ergonomic & Boundary Fuzzing (Q-01, Q-02, Q-06)
+        # 3. STEP 3: Ergonomic & Boundary Fuzzing (Q-01, Q-02, Q-06, H9 Watchdog)
         fuzz_results: list[FuzzExecutionResult] = []
         if target_callable:
             fuzz_cases = custom_fuzz_cases or ErgonomicFuzzer.generate_string_cases("input_val")
-            fuzz_results = ErgonomicFuzzer.execute_fuzz_on_callable(target_callable, fuzz_cases)
+            fuzz_results = ErgonomicFuzzer.execute_fuzz_on_callable(
+                target_callable,
+                fuzz_cases,
+                response_validator=payload.get("response_validator"),
+                per_case_timeout_seconds=payload.get("per_case_timeout_seconds"),
+            )
 
         total_fuzz = len(fuzz_results)
         passed_fuzz = sum(1 for r in fuzz_results if r.passed)
         failed_fuzz = total_fuzz - passed_fuzz
 
-        # 4. STEP 4: Computational Scaffold - Deterministic Robustness Score (Invariant #1)
-        score = 5.0
-        score -= (critical_count * 2.5)
-        score -= (high_count * 1.0)
-
-        if total_fuzz > 0:
-            fuzz_fail_ratio = failed_fuzz / total_fuzz
-            score -= (fuzz_fail_ratio * 2.0)
-
-        if not test_integrity_valid:
-            score = 0.0
-
-        score = max(0.0, min(5.0, round(score, 2)))
-
-        # Determine Gate Verdict
-        if not test_integrity_valid or critical_count > 0 or score < self.pass_threshold or (total_fuzz > 0 and failed_fuzz > 0 and score < 4.0):
-            verdict = "FAIL"
-        elif high_count > 0 or score < 4.2:
-            verdict = "WARN"
-        else:
-            verdict = "PASS"
+        # 4. STEP 4: Single Source of Truth Deterministic Robustness Score (M-03 / Invariant #1)
+        score, verdict, critical_count, high_count, _ = SASTScanner.calculate_robustness_score(
+            sast_findings,
+            threshold=self.pass_threshold,
+            total_fuzz=total_fuzz,
+            failed_fuzz=failed_fuzz,
+            test_integrity_valid=test_integrity_valid,
+        )
 
         summary_parts = []
         if not test_integrity_valid:
@@ -147,5 +138,5 @@ class BreakerAgent(BaseAgent):
         return report
 
     async def execute(self, payload: dict[str, Any], session_id: str) -> BreakerReport:
-        """Runs the adversarial audit pipeline deterministically."""
-        return self.execute_sync(payload, session_id=session_id)
+        """Runs the adversarial audit pipeline off the event loop (non-blocking H9)."""
+        return await asyncio.to_thread(self.execute_sync, payload, session_id)

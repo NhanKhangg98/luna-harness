@@ -98,7 +98,7 @@ async def test_c6_base_agent_redacts_secret_in_task_failed_event():
         async def execute(self, payload, session_id: str):
             raise RuntimeError(f"Upstream 403 at https://api.google.com?key={secret_key}")
 
-    agent = CrashingAgent(name="Crash", role="Test", event_bus=bus, watchdog=WatchdogTimer(0))
+    agent = CrashingAgent(name="Crash", role="Test", event_bus=bus, watchdog=WatchdogTimer(0, allow_disable=True))
     with pytest.raises(RuntimeError):
         await agent.run_isolated({}, session_id="s-c6")
 

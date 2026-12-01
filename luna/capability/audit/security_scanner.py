@@ -13,19 +13,14 @@ from typing import ClassVar
 from luna.capability.audit.license_auditor import LicenseAuditor
 from luna.capability.models import LicenseClassification, SecurityAuditVerdict, SecurityFinding
 from luna.core.security.registry_audit import DependencyRegistryAudit
+from luna.phases.b5_breaker.sast import SASTScanner
 
 
 class SecurityScanner:
     """Performs static analysis on source code prior to admitting capability into Private Registry."""
 
-    # Secret and credential leak patterns
-    SECRET_PATTERNS: ClassVar[list[tuple[re.Pattern[str], str, str]]] = [
-        (re.compile(r"sk-[A-Za-z0-9_-]{20,}", re.IGNORECASE), "HARDCODED_API_KEY", "Phát hiện OpenAI/DeepSeek API Key"),
-        (re.compile(r"AIza[0-9A-Za-z-_]{35}", re.IGNORECASE), "HARDCODED_GEMINI_KEY", "Phát hiện Google API Key"),
-        (re.compile(r"ghp_[A-Za-z0-9]{36}", re.IGNORECASE), "HARDCODED_GITHUB_TOKEN", "Phát hiện GitHub Personal Access Token"),
-        (re.compile(r"-----BEGIN (?:RSA |EC )?PRIVATE KEY-----"), "PRIVATE_KEY_LEAK", "Phát hiện Private Key nhúng trực tiếp"),
-        (re.compile(r"AKIA[0-9A-Z]{16}"), "AWS_ACCESS_KEY", "Phát hiện AWS Access Key"),
-    ]
+    # Reuse canonical secret patterns from SASTScanner (M-03 Single Source of Truth)
+    SECRET_PATTERNS: ClassVar[list[tuple[re.Pattern[str], str, str]]] = SASTScanner.SECRET_PATTERNS
 
     # Dangerous execution AST calls
     DANGEROUS_CALLS: ClassVar[dict[str, tuple[str, str, str]]] = {
@@ -145,23 +140,14 @@ class SecurityScanner:
                     )
                 )
 
-        # 5. Deterministic Score Calculation
-        critical_count = sum(1 for f in findings if f.severity == "CRITICAL")
-        high_count = sum(1 for f in findings if f.severity == "HIGH")
-        medium_count = sum(1 for f in findings if f.severity == "MEDIUM")
-
-        score = 5.0 - (critical_count * 2.5) - (high_count * 1.0) - (medium_count * 0.4)
-        score = max(0.0, min(5.0, round(score, 2)))
-
-        if critical_count > 0 or score < 3.0:
-            verdict = "FAIL"
-            is_safe = False
-        elif high_count > 0 or score < 4.0:
-            verdict = "WARN"
-            is_safe = True
-        else:
-            verdict = "PASS"
-            is_safe = True
+        # 5. Deterministic Score Calculation (M-03 Single Source of Truth via SASTScanner)
+        score, verdict, critical_count, high_count, _ = SASTScanner.calculate_robustness_score(
+            findings,
+            threshold=3.0,
+            warn_threshold=4.0,
+            medium_penalty=0.4,
+        )
+        is_safe = verdict != "FAIL"
 
         return SecurityAuditVerdict(
             is_safe=is_safe,

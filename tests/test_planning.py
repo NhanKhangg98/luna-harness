@@ -114,7 +114,7 @@ def test_planning_reviewer_gate_evaluation():
 
     # Test Rejection Scenario
     fail_llm = MockPlanningLLM(should_pass=False)
-    watchdog = WatchdogTimer(default_timeout_seconds=0)
+    watchdog = WatchdogTimer(default_timeout_seconds=0, allow_disable=True)
     reviewer = PlanningReviewerAgent(llm=fail_llm, event_bus=event_bus, watchdog=watchdog, pass_threshold=3.5)
 
     import asyncio

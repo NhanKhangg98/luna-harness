@@ -13,7 +13,6 @@ Addresses:
 from typing import Any
 
 from luna.adapters.llm.base import BaseLLMProvider
-from luna.adapters.llm.tiering import AgentRole, ModelTierRegistry
 from luna.agents.base import BaseAgent
 from luna.core.events import EventBus
 from luna.core.watchdog import WatchdogTimer
@@ -26,7 +25,7 @@ from luna.execution.models import (
 
 
 class RedTeamHackerAgent(BaseAgent):
-    """Generates malicious offensive payloads to find vulnerabilities and privilege escalation bugs."""
+    """Deterministic Red Team Offensive Probe Suite (no LLM required by default)."""
 
     def __init__(
         self,
@@ -34,13 +33,13 @@ class RedTeamHackerAgent(BaseAgent):
         event_bus: EventBus | None = None,
         watchdog: WatchdogTimer | None = None,
     ) -> None:
-        resolved_llm = llm or ModelTierRegistry.get_provider_for_role(AgentRole.BREAKER)
         super().__init__(
             name="RedTeamHackerAgent",
-            role="Offensive Red Team Pentester & Security Hacker",
-            llm=resolved_llm,
+            role="Deterministic Red Team Offensive Probe Suite",
+            llm=llm,
             event_bus=event_bus,
             watchdog=watchdog,
+            require_llm=False,
         )
 
     async def execute(self, payload: dict[str, Any], session_id: str) -> list[HTTPTestScenario]:
@@ -72,6 +71,8 @@ class RedTeamHackerAgent(BaseAgent):
                         },
                         expected_status_codes=[200, 201, 400, 403, 422],
                         severity_if_failed=AttackRiskSeverity.CRITICAL_EXPLOIT,
+                        attack_category="mass_assignment",
+                        sensitive_fields=["is_admin", "role", "wallet_balance", "permissions"],
                         description="Nhồi trường ẩn (is_admin, role, balance) để chiếm quyền tối cao",
                         rationale="ORM/Pydantic model bắt buộc phải cấm tự động bind các trường đặc quyền.",
                     )
@@ -87,6 +88,7 @@ class RedTeamHackerAgent(BaseAgent):
                         body={"search": "' OR '1'='1", "id": "1; DROP TABLE users;--"},
                         expected_status_codes=[200, 400, 422],
                         severity_if_failed=AttackRiskSeverity.CRITICAL_EXPLOIT,
+                        attack_category="sqli",
                         description="Bắn payload SQL Injection (' OR '1'='1) vào body request",
                         rationale="Server bắt buộc phải escape hoặc dùng ORM có tham số hóa an toàn.",
                     )
@@ -102,6 +104,7 @@ class RedTeamHackerAgent(BaseAgent):
                         body={"file_name": "../../etc/passwd", "template": "../../../../windows/win.ini"},
                         expected_status_codes=[400, 403, 404, 422],
                         severity_if_failed=AttackRiskSeverity.CRITICAL_EXPLOIT,
+                        attack_category="path_traversal",
                         description="Bắn payload Path Traversal (../../etc/passwd) để đọc file hệ thống",
                         rationale="Server phải chặn đứng mọi đường dẫn tương đối vượt ranh giới thư mục.",
                     )

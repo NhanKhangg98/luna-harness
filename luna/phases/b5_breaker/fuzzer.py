@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from luna.core.watchdog import WatchdogTimeoutError, WatchdogTimer
 from luna.phases.b5_breaker.models import FuzzCase, FuzzExecutionResult, FuzzType
 
 
@@ -213,10 +214,13 @@ class ErgonomicFuzzer:
         func: Callable[..., Any],
         fuzz_cases: list[FuzzCase],
         fixed_kwargs: dict[str, Any] | None = None,
+        response_validator: Callable[[FuzzCase, Any], bool] | None = None,
+        per_case_timeout_seconds: float | None = None,
     ) -> list[FuzzExecutionResult]:
-        """Fires fuzz cases against a target callable and analyzes exception handling."""
+        """Fires fuzz cases against a target callable with optional behavioral assertion & Watchdog kill."""
         results: list[FuzzExecutionResult] = []
         base_kwargs = fixed_kwargs or {}
+        watchdog = WatchdogTimer(default_timeout_seconds=per_case_timeout_seconds) if per_case_timeout_seconds is not None else None
 
         # Inspect parameter signature
         sig = inspect.signature(func)
@@ -228,8 +232,31 @@ class ErgonomicFuzzer:
             call_kwargs[target_key] = case.payload
 
             try:
-                # Execute target function
-                func(**call_kwargs)
+                # Execute target function (in Watchdog-isolated subprocess when timeout is configured)
+                if watchdog is not None:
+                    return_val = watchdog.run_sync_in_subprocess(
+                        func,
+                        task_name=f"Fuzz:{case.case_id}",
+                        timeout_seconds=per_case_timeout_seconds,
+                        kwargs=call_kwargs,
+                    )
+                else:
+                    return_val = func(**call_kwargs)
+
+                if response_validator is not None and not response_validator(case, return_val):
+                    results.append(
+                        FuzzExecutionResult(
+                            case_id=case.case_id,
+                            target_field=case.target_field,
+                            fuzz_type=case.fuzz_type,
+                            payload_repr=repr(case.payload)[:50],
+                            passed=False,
+                            status="BEHAVIORAL_ASSERTION_FAILED",
+                            error_message=f"Hàm không crash nhưng trả về kết quả vi phạm invariant: {repr(return_val)[:80]}",
+                        )
+                    )
+                    continue
+
                 results.append(
                     FuzzExecutionResult(
                         case_id=case.case_id,
@@ -238,6 +265,18 @@ class ErgonomicFuzzer:
                         payload_repr=repr(case.payload)[:50],
                         passed=True,
                         status="HANDLED_CLEANLY",
+                    )
+                )
+            except WatchdogTimeoutError as timeout_err:
+                results.append(
+                    FuzzExecutionResult(
+                        case_id=case.case_id,
+                        target_field=case.target_field,
+                        fuzz_type=case.fuzz_type,
+                        payload_repr=repr(case.payload)[:50],
+                        passed=False,
+                        status="WATCHDOG_TIMEOUT",
+                        error_message=str(timeout_err),
                     )
                 )
             except (ValueError, ValidationError, AssertionError) as handled_err:

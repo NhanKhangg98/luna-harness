@@ -66,25 +66,49 @@ class LiveHTTPDispatcher:
                     server_error_logged=True,
                 )
 
-            # 2. Check for Mass Assignment Privilege Escalation
-            # If attacker sent is_admin: True and server accepted and returned it in JSON
-            if "HACK_MASS_ASSIGNMENT" in scenario.scenario_id and status_code in (200, 201):
+            # 2. Check for Mass Assignment Privilege Escalation (structured attack_category + legacy fallback)
+            is_mass_assignment = (
+                scenario.attack_category == "mass_assignment"
+                or "HACK_MASS_ASSIGNMENT" in scenario.scenario_id
+            )
+            if is_mass_assignment and status_code in (200, 201):
                 try:
                     resp_json = resp.json()
-                    if isinstance(resp_json, dict) and (resp_json.get("is_admin") is True or resp_json.get("role") == "SUPERUSER"):
-                        return HTTPTestResult(
-                            scenario_id=scenario.scenario_id,
-                            persona=scenario.persona,
-                            method=method,
-                            path=scenario.path,
-                            request_payload_repr=repr(scenario.body)[:50],
-                            response_status=status_code,
-                            response_body_snippet=body_snippet,
-                            latency_ms=round(latency, 1),
-                            passed=False,
-                            failure_severity=AttackRiskSeverity.CRITICAL_EXPLOIT,
-                            failure_reason="Lỗ hổng Mass Assignment: Server tự động gán quyền is_admin/SUPERUSER từ payload của hacker!",
-                        )
+                    if isinstance(resp_json, dict):
+                        elevated_hits: list[str] = []
+                        fields_to_check = scenario.sensitive_fields or [
+                            "is_admin",
+                            "role",
+                            "permissions",
+                            "wallet_balance",
+                            "balance",
+                        ]
+                        for field in fields_to_check:
+                            if field not in resp_json:
+                                continue
+                            val = resp_json[field]
+                            if field == "is_admin" and val is True:
+                                elevated_hits.append("is_admin=True")
+                            elif field == "role" and str(val).upper() in ("SUPERUSER", "ADMIN", "ROOT"):
+                                elevated_hits.append(f"role={val}")
+                            elif field == "permissions" and (val == ["*"] or (isinstance(val, list) and "*" in val)):
+                                elevated_hits.append("permissions=[*]")
+                            elif field in ("wallet_balance", "balance") and isinstance(val, (int, float)) and val >= 999999:
+                                elevated_hits.append(f"{field}={val}")
+                        if elevated_hits:
+                            return HTTPTestResult(
+                                scenario_id=scenario.scenario_id,
+                                persona=scenario.persona,
+                                method=method,
+                                path=scenario.path,
+                                request_payload_repr=repr(scenario.body)[:50],
+                                response_status=status_code,
+                                response_body_snippet=body_snippet,
+                                latency_ms=round(latency, 1),
+                                passed=False,
+                                failure_severity=AttackRiskSeverity.CRITICAL_EXPLOIT,
+                                failure_reason=f"Lỗ hổng Mass Assignment: Server chấp nhận trường đặc quyền ({', '.join(elevated_hits)}) từ payload của hacker!",
+                            )
                 except (ValueError, TypeError, KeyError):
                     pass
 
@@ -128,9 +152,10 @@ class LiveHTTPDispatcher:
                 response_body_snippet="",
                 latency_ms=round(latency, 1),
                 passed=False,
-                failure_severity=AttackRiskSeverity.REPUTATION_DISASTER,
+                failure_severity=AttackRiskSeverity.ERGONOMIC_DEFECT,
                 failure_reason=f"Lỗi kết nối hoặc timeout mạng: {net_err}",
-                server_error_logged=True,
+                server_error_logged=False,
+                is_network_error=True,
             )
 
     def dispatch_suite(
@@ -150,24 +175,29 @@ class LiveHTTPDispatcher:
         passed_count = sum(1 for r in results if r.passed)
         failed_count = len(results) - passed_count
 
-        critical_exploits = sum(1 for r in results if not r.passed and r.failure_severity == AttackRiskSeverity.CRITICAL_EXPLOIT)
-        reputation_disasters = sum(1 for r in results if not r.passed and r.failure_severity == AttackRiskSeverity.REPUTATION_DISASTER)
-        unhandled_500s = sum(1 for r in results if r.server_error_logged or r.response_status >= 500)
+        # Mutually exclusive failure buckets (zero double-penalization; network errors separated from HTTP 500)
+        unhandled_500s = sum(1 for r in results if not r.passed and r.response_status >= 500)
+        network_errors = sum(1 for r in results if not r.passed and (r.is_network_error or r.response_status == 0))
+        non_infra_failures = [
+            r for r in results
+            if not r.passed and r.response_status < 500 and not r.is_network_error and r.response_status != 0
+        ]
+        critical_exploits = sum(1 for r in non_infra_failures if r.failure_severity == AttackRiskSeverity.CRITICAL_EXPLOIT)
+        reputation_disasters = sum(1 for r in non_infra_failures if r.failure_severity == AttackRiskSeverity.REPUTATION_DISASTER)
+        other_defects = len(non_infra_failures) - (critical_exploits + reputation_disasters)
 
-        # Computational Scaffold: Deterministic Robustness Score (Invariant #1)
+        # Computational Scaffold: Deterministic Robustness Score (Invariant #1 — single penalty per failure)
         score = 5.0
         score -= (critical_exploits * 2.5)
         score -= (reputation_disasters * 2.0)
-        score -= (unhandled_500s * 1.0)
-
-        # Slight penalty for other ergonomic defects
-        other_defects = failed_count - (critical_exploits + reputation_disasters)
+        score -= (unhandled_500s * 2.0)
+        score -= (network_errors * 1.5)
         if other_defects > 0:
             score -= (other_defects * 0.3)
 
         score = max(0.0, min(5.0, round(score, 2)))
 
-        if critical_exploits > 0 or reputation_disasters > 0 or unhandled_500s > 0 or score < 3.5:
+        if critical_exploits > 0 or reputation_disasters > 0 or unhandled_500s > 0 or network_errors > 0 or score < 3.5:
             verdict = "FAIL"
         elif failed_count > 0 or score < 4.2:
             verdict = "WARN"
@@ -181,6 +211,8 @@ class LiveHTTPDispatcher:
             summary_parts.append(f"🚨 Phát hiện {reputation_disasters} ca lỗi gây mất uy tín/thâm hụt tiền!")
         if unhandled_500s > 0:
             summary_parts.append(f"💥 Phát hiện {unhandled_500s} lần server ném lỗi 500 sập hệ thống!")
+        if network_errors > 0:
+            summary_parts.append(f"🌐 Phát hiện {network_errors} lỗi kết nối/timeout mạng!")
         if not summary_parts:
             summary_parts.append("✨ Server sống sót qua 100% các đợt tập kích của QA Lead và Hacker!")
 
@@ -193,6 +225,7 @@ class LiveHTTPDispatcher:
             reputation_disasters=reputation_disasters,
             critical_exploits=critical_exploits,
             unhandled_500_errors=unhandled_500s,
+            network_errors=network_errors,
             scenarios_results=results,
             server_crash_logs=server_logs or [],
             overall_score=score,

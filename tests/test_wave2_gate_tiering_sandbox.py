@@ -25,7 +25,6 @@ from luna.execution.models import ServiceConfig
 from luna.phases.b0_intake.analyzer import IntakeAnalyzer
 from luna.phases.b0_intake.models import DimensionScore, IntakeAnalysisResult, IntakeVerdict
 
-
 # ==========================================
 # W2-01: Strict 6-Dimension Intake Gate & EventBus
 # ==========================================
@@ -126,7 +125,7 @@ def test_c4_default_gemini_provider_does_not_flatten_gemini4_tiers():
         assert dm.reviewer_llm.model == "gemini-4-neon"
         assert dm.planning_llm.model == "gemini-4-neon"
         assert dm.planning_reviewer_llm.model == "gemini-4-carbon"
-        assert dm.breaker_llm.model == "gemini-4-argon"
+        assert ModelTierRegistry.get_provider_for_role(AgentRole.BREAKER, default_llm=base_gemini).model == "gemini-4-argon"
 
         div = ModelTierRegistry.classify_model_diversity(dm.intake_llm, dm.reviewer_llm)
         assert div["diversity_level"] == "same_family_cross_tier"
@@ -190,9 +189,11 @@ def test_c5_hardened_local_env_strips_host_secrets():
 def test_c5_docker_sandbox_fails_closed_when_unavailable():
     """DockerSandboxRuntime must refuse to downgrade to host when Docker daemon is unavailable."""
     runtime = DockerSandboxRuntime()
-    with patch.object(DockerSandboxRuntime, "is_docker_available", return_value=False):
-        with pytest.raises(RuntimeError, match="fail-closed"):
-            runtime.start(ServiceConfig(entrypoint="app.py"))
+    with (
+        patch.object(DockerSandboxRuntime, "is_docker_available", return_value=False),
+        pytest.raises(RuntimeError, match="fail-closed"),
+    ):
+        runtime.start(ServiceConfig(entrypoint="app.py"))
 
     with pytest.raises(ValueError, match="Unknown LUNA_SANDBOX_MODE"):
         resolve_sandbox_runtime("invalid-mode")

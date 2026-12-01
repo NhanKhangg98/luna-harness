@@ -38,7 +38,6 @@ from luna.phases.b0_intake.models import IntakeAnalysisResult
 from luna.phases.b0_planning.models import PlanningSpec
 
 from .base import BaseAgent
-from .breaker_agent import BreakerAgent
 from .intake_agent import IntakeAgent
 from .planning_agent import PlanningAgent
 from .planning_reviewer_agent import PlanningReviewerAgent
@@ -87,7 +86,6 @@ class DeliveryManager(BaseAgent):
             AgentRole.PLANNING_REVIEWER,
             default_llm=llm,
         )
-        self.breaker_llm = breaker_llm or ModelTierRegistry.get_provider_for_role(AgentRole.BREAKER, default_llm=llm)
 
         self.intake_agent = IntakeAgent(
             llm=self.intake_llm,
@@ -108,12 +106,6 @@ class DeliveryManager(BaseAgent):
         )
         self.planning_reviewer_agent = PlanningReviewerAgent(
             llm=self.planning_reviewer_llm,
-            event_bus=self.event_bus,
-            watchdog=self.watchdog,
-            pass_threshold=self.threshold,
-        )
-        self.breaker_agent = BreakerAgent(
-            llm=self.breaker_llm,
             event_bus=self.event_bus,
             watchdog=self.watchdog,
             pass_threshold=self.threshold,
@@ -516,17 +508,21 @@ class DeliveryManager(BaseAgent):
                             {"unvetted": unvetted_packages, "findings": [f.model_dump() for f in audit_result.findings]},
                         )
 
-                test_dir = Path(payload.get("test_dir", "tests"))
-                if test_dir.exists():
-                    suite_hash = TestIntegrityGuard.compute_suite_hash(test_dir)
-                    file_map = TestIntegrityGuard.get_test_files_map(test_dir)
-                    session.artifacts["baseline_test_suite_hash"] = suite_hash
-                    session.artifacts["baseline_test_files_map"] = file_map
-                    session.log_action(
-                        "DeliveryManager",
-                        "TEST_INTEGRITY_SNAPSHOT_CAPTURED",
-                        {"suite_hash": suite_hash, "file_count": len(file_map)},
-                    )
+                # Only snapshot test baseline when caller explicitly specifies a target test_dir
+                # (never implicitly hash cwd 'tests/' — use `luna verify-tests` for standalone verification)
+                explicit_test_dir = payload.get("test_dir")
+                if explicit_test_dir:
+                    test_dir = Path(explicit_test_dir)
+                    if test_dir.exists():
+                        suite_hash = TestIntegrityGuard.compute_suite_hash(test_dir)
+                        file_map = TestIntegrityGuard.get_test_files_map(test_dir)
+                        session.artifacts["baseline_test_suite_hash"] = suite_hash
+                        session.artifacts["baseline_test_files_map"] = file_map
+                        session.log_action(
+                            "DeliveryManager",
+                            "TEST_INTEGRITY_SNAPSHOT_CAPTURED",
+                            {"test_dir": str(test_dir), "suite_hash": suite_hash, "file_count": len(file_map)},
+                        )
 
                 if not plan_passed:
                     debate_summary = ReworkCircuitBreaker.summarize_debate(plan_rounds)

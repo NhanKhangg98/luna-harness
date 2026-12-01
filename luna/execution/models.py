@@ -51,6 +51,8 @@ class HTTPTestScenario(BaseModel):
         description="Allowed acceptable HTTP status codes (e.g. [400, 422] for bad input)",
     )
     severity_if_failed: AttackRiskSeverity = AttackRiskSeverity.ERGONOMIC_DEFECT
+    attack_category: str = ""  # e.g. "mass_assignment", "sqli", "path_traversal", "idor", "auth_bypass"
+    sensitive_fields: list[str] = Field(default_factory=list)
     description: str
     rationale: str = ""
 
@@ -69,6 +71,7 @@ class HTTPTestResult(BaseModel):
     failure_severity: AttackRiskSeverity = AttackRiskSeverity.BENIGN
     failure_reason: str = ""
     server_error_logged: bool = False
+    is_network_error: bool = False
 
 
 class ServiceConfig(BaseModel):
@@ -102,6 +105,7 @@ class LiveExecutionReport(BaseModel):
     reputation_disasters: int = 0
     critical_exploits: int = 0
     unhandled_500_errors: int = 0
+    network_errors: int = 0
     scenarios_results: list[HTTPTestResult] = Field(default_factory=list)
     server_crash_logs: list[str] = Field(default_factory=list)
     overall_score: float = Field(ge=0.0, le=5.0)
@@ -127,6 +131,7 @@ class LiveExecutionReport(BaseModel):
             f"- **🚨 Lỗ hổng Hacker Khai Thác (Critical Exploits):** `{self.critical_exploits}`",
             f"- **🚨 Thảm họa Mất Uy Tín (Reputation Disasters):** `{self.reputation_disasters}`",
             f"- **💥 Lỗi Sập Server 500 (Unhandled 500 Errors):** `{self.unhandled_500_errors}`",
+            f"- **🌐 Lỗi Kết Nối / Timeout Mạng (Network Errors):** `{self.network_errors}`",
             "",
         ]
 

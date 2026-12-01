@@ -9,7 +9,7 @@ Addresses:
 import ast
 import re
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from luna.phases.b5_breaker.models import SASTFinding
 
@@ -190,6 +190,52 @@ class SASTScanner:
                     )
 
         return findings
+
+    @classmethod
+    def calculate_robustness_score(
+        cls,
+        findings: list[Any],
+        *,
+        threshold: float = 3.5,
+        warn_threshold: float = 4.2,
+        total_fuzz: int = 0,
+        failed_fuzz: int = 0,
+        test_integrity_valid: bool = True,
+        medium_penalty: float = 0.0,
+    ) -> tuple[float, str, int, int, int]:
+        """Single Source of Truth for deterministic SAST/Security robustness scoring (M-03)."""
+        critical_count = sum(1 for f in findings if getattr(f, "severity", "") == "CRITICAL")
+        high_count = sum(1 for f in findings if getattr(f, "severity", "") == "HIGH")
+        medium_count = sum(1 for f in findings if getattr(f, "severity", "") == "MEDIUM")
+
+        score = 5.0
+        score -= (critical_count * 2.5)
+        score -= (high_count * 1.0)
+        if medium_penalty > 0:
+            score -= (medium_count * medium_penalty)
+
+        if total_fuzz > 0:
+            fuzz_fail_ratio = failed_fuzz / total_fuzz
+            score -= (fuzz_fail_ratio * 2.0)
+
+        if not test_integrity_valid:
+            score = 0.0
+
+        score = max(0.0, min(5.0, round(score, 2)))
+
+        if (
+            not test_integrity_valid
+            or critical_count > 0
+            or score < threshold
+            or (total_fuzz > 0 and failed_fuzz > 0 and score < 4.0)
+        ):
+            verdict = "FAIL"
+        elif high_count > 0 or score < warn_threshold:
+            verdict = "WARN"
+        else:
+            verdict = "PASS"
+
+        return score, verdict, critical_count, high_count, medium_count
 
     @classmethod
     def scan_file(cls, file_path: Path) -> list[SASTFinding]:

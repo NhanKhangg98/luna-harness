@@ -148,7 +148,7 @@ async def test_delivery_manager_orchestration_pass(tmp_path):
     event_bus.subscribe(_listener)
 
     mock_llm = MockMultiAgentLLM(should_pass=True)
-    watchdog = WatchdogTimer(default_timeout_seconds=0)
+    watchdog = WatchdogTimer(default_timeout_seconds=0, allow_disable=True)
     manager = DeliveryManager(
         llm=mock_llm,
         event_bus=event_bus,
@@ -184,7 +184,7 @@ async def test_delivery_manager_orchestration_blocks_on_review_fail(tmp_path):
     event_bus.subscribe(_listener)
 
     mock_llm = MockMultiAgentLLM(should_pass=False)
-    watchdog = WatchdogTimer(default_timeout_seconds=0)
+    watchdog = WatchdogTimer(default_timeout_seconds=0, allow_disable=True)
     manager = DeliveryManager(
         llm=mock_llm,
         event_bus=event_bus,

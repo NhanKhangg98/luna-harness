@@ -165,7 +165,7 @@ async def test_w3_bounded_rework_converges_on_round_2_with_blind_review(tmp_path
     llm = ReworkLifecycleLLM(pass_on_round=2)
     dm = DeliveryManager(
         llm=llm,
-        watchdog=WatchdogTimer(default_timeout_seconds=0),
+        watchdog=WatchdogTimer(default_timeout_seconds=0, allow_disable=True),
         storage=storage,
         max_rework_rounds=2,
     )
@@ -196,7 +196,7 @@ async def test_w3_hitl_feedback_approve_and_reject_with_exact_checkpoint_resume(
     dm = DeliveryManager(
         llm=llm,
         event_bus=bus,
-        watchdog=WatchdogTimer(default_timeout_seconds=0),
+        watchdog=WatchdogTimer(default_timeout_seconds=0, allow_disable=True),
         storage=storage,
         max_rework_rounds=2,
     )
@@ -243,7 +243,7 @@ async def test_w3_slopsquatting_in_plan_blocks_for_hitl_and_reject_cancels(tmp_p
     llm = ReworkLifecycleLLM(pass_on_round=1, include_unvetted_pkg=True)
     dm = DeliveryManager(
         llm=llm,
-        watchdog=WatchdogTimer(default_timeout_seconds=0),
+        watchdog=WatchdogTimer(default_timeout_seconds=0, allow_disable=True),
         storage=storage,
     )
 
@@ -262,7 +262,7 @@ async def test_w3_pipeline_exception_marks_failed_and_redacts_secret(tmp_path: P
     llm = ReworkLifecycleLLM(fail_with_error=True)
     dm = DeliveryManager(
         llm=llm,
-        watchdog=WatchdogTimer(default_timeout_seconds=0),
+        watchdog=WatchdogTimer(default_timeout_seconds=0, allow_disable=True),
         storage=storage,
     )
 

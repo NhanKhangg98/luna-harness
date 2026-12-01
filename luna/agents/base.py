@@ -24,11 +24,12 @@ class BaseAgent(ABC):
         llm: BaseLLMProvider | None = None,
         event_bus: EventBus | None = None,
         watchdog: WatchdogTimer | None = None,
+        require_llm: bool = True,
     ) -> None:
         self.agent_id: str = f"{name}-{uuid4().hex[:6]}"
         self.name: str = name
         self.role: str = role
-        self.llm: BaseLLMProvider = llm or GeminiProvider()
+        self.llm: BaseLLMProvider | None = llm or (GeminiProvider() if require_llm else None)
         self.event_bus: EventBus = event_bus or EventBus()
         self.watchdog: WatchdogTimer = watchdog or WatchdogTimer(default_timeout_seconds=300.0)
 

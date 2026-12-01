@@ -150,7 +150,7 @@ def read_config(path: Path) -> dict:
 def test_breaker_agent_audit_pipeline():
     """Verifies BreakerAgent combines SAST, Fuzzing, and Test Integrity into a unified score."""
     bus = EventBus()
-    watchdog = WatchdogTimer(default_timeout_seconds=0)
+    watchdog = WatchdogTimer(default_timeout_seconds=0, allow_disable=True)
     agent = BreakerAgent(event_bus=bus, watchdog=watchdog, pass_threshold=3.5)
 
     # Sample safe code with robust callable

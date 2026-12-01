@@ -50,7 +50,7 @@ class GitHubHarvester:
         if not iso_timestamp or self.max_age_days <= 0:
             return True
         try:
-            parsed = datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(iso_timestamp)
             cutoff = datetime.now(UTC) - timedelta(days=self.max_age_days)
             return parsed >= cutoff
         except ValueError:

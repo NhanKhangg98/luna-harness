@@ -13,7 +13,6 @@ Addresses:
 from typing import Any
 
 from luna.adapters.llm.base import BaseLLMProvider
-from luna.adapters.llm.tiering import AgentRole, ModelTierRegistry
 from luna.agents.base import BaseAgent
 from luna.core.events import EventBus
 from luna.core.watchdog import WatchdogTimer
@@ -26,7 +25,7 @@ from luna.execution.models import (
 
 
 class BusinessQAAgent(BaseAgent):
-    """Generates user-centric and ergonomic boundary test scenarios against API specifications."""
+    """Deterministic Business QA & Ergonomic Probe Suite (no LLM required by default)."""
 
     def __init__(
         self,
@@ -34,13 +33,13 @@ class BusinessQAAgent(BaseAgent):
         event_bus: EventBus | None = None,
         watchdog: WatchdogTimer | None = None,
     ) -> None:
-        resolved_llm = llm or ModelTierRegistry.get_provider_for_role(AgentRole.REVIEWER)
         super().__init__(
             name="BusinessQAAgent",
-            role="Lead Business QA & End-User Experience Tester",
-            llm=resolved_llm,
+            role="Deterministic Business QA & End-User Ergonomic Probe Suite",
+            llm=llm,
             event_bus=event_bus,
             watchdog=watchdog,
+            require_llm=False,
         )
 
     async def execute(self, payload: dict[str, Any], session_id: str) -> list[HTTPTestScenario]:

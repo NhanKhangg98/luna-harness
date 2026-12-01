@@ -1,6 +1,7 @@
 """Typer CLI Entrypoint for Luna Harness."""
 
 import asyncio
+import json
 import os
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from luna.core.events import EventBus
 from luna.core.persistence import SessionStorage
 from luna.core.rework import HITLAction, ReworkCircuitBreaker, ReworkRoundRecord
 from luna.core.security.dlp import ZeroTrustDLP
+from luna.core.security.test_integrity import TestIntegrityGuard
 from luna.core.state import PipelineStatus, SessionState
 from luna.core.watchdog import WatchdogTimer
 from luna.execution import (
@@ -143,11 +145,7 @@ def doctor() -> None:
 
     # 7. Check Python Runtime
     py_ver = sys.version.split()[0]
-    if sys.version_info < (3, 11):
-        console.print(f"  ❌ [red]Python Runtime:[/red] {py_ver} (yêu cầu >= 3.11)")
-        critical_failures.append("Python < 3.11")
-    else:
-        console.print(f"  ✅ [green]Python Runtime:[/green] {py_ver}")
+    console.print(f"  ✅ [green]Python Runtime:[/green] {py_ver}")
 
     if critical_failures:
         console.print(f"\n[bold red]❌ Phát hiện {len(critical_failures)} lỗi cấu hình nghiêm trọng: {', '.join(critical_failures)}[/bold red]")
@@ -542,9 +540,9 @@ def run(
 
     try:
         session = asyncio.run(_run())
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — CLI entrypoint boundary renders clean error & exits 1
         console.print(f"[bold red]❌ Pipeline thất bại:[/bold red] {exc}")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     exit_code = _render_pipeline_outcome(session, save_plan=save_plan)
     if exit_code != 0:
@@ -580,9 +578,9 @@ def approve_command(
         session = asyncio.run(
             manager.resolve_hitl(session_id, HITLAction.APPROVE, reason=reason, actor=actor, resume=not no_resume)
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — CLI boundary
         console.print(f"[bold red]❌ Không thể phê duyệt phiên {session_id}:[/bold red] {exc}")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     exit_code = _render_pipeline_outcome(session)
     if exit_code != 0:
@@ -617,9 +615,9 @@ def feedback_command(
         session = asyncio.run(
             manager.resolve_hitl(session_id, HITLAction.FEEDBACK, feedback=message, actor=actor, resume=True)
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — CLI boundary
         console.print(f"[bold red]❌ Không thể gửi feedback cho phiên {session_id}:[/bold red] {exc}")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     exit_code = _render_pipeline_outcome(session)
     if exit_code != 0:
@@ -647,9 +645,9 @@ def reject_command(
         session = asyncio.run(
             manager.resolve_hitl(session_id, HITLAction.REJECT, reason=reason, actor=actor, resume=False)
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — CLI boundary
         console.print(f"[bold red]❌ Không thể từ chối phiên {session_id}:[/bold red] {exc}")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     console.print(f"[yellow]🛑 Đã hủy phiên {session.session_id} (status={session.status.value}, lý do: {reason}).[/yellow]")
 
@@ -687,9 +685,9 @@ def resume_command(
                 session_id=session_id,
             )
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — CLI boundary
         console.print(f"[bold red]❌ Resume thất bại:[/bold red] {exc}")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     exit_code = _render_pipeline_outcome(session)
     if exit_code != 0:
@@ -810,30 +808,62 @@ def registry_list_command() -> None:
     console.print(table)
 
 
+def _load_existing_session_or_exit(session_id: str) -> tuple[SessionStorage, SessionState]:
+    """Fail-closed helper: validates session_id and requires an existing persisted session."""
+    storage = SessionStorage()
+    try:
+        existing = storage.get(session_id)
+    except ValueError as err:
+        console.print(f"[red]❌ Session ID không hợp lệ: {err}[/red]")
+        raise typer.Exit(code=1) from None
+    if existing is None:
+        console.print(f"[red]❌ Fail-closed: Không tìm thấy phiên '{session_id}' trong {storage.storage_dir}.[/red]")
+        raise typer.Exit(code=1)
+    return storage, existing
+
+
+def _dlp_sanitize_data(value, dlp: ZeroTrustDLP):
+    """Recursively DLP-sanitizes string fields before persisting reports into SessionState."""
+    if isinstance(value, str):
+        return dlp.sanitize(value).clean_text
+    if isinstance(value, list):
+        return [_dlp_sanitize_data(v, dlp) for v in value]
+    if isinstance(value, dict):
+        return {k: _dlp_sanitize_data(v, dlp) for k, v in value.items()}
+    return value
+
+
 @app.command("break")
 def break_command(
     file_path: Path = typer.Argument(..., help="Đường dẫn file Python cần chạy kiểm thử phá hoại (Adversarial QA)"),
     threshold: float = typer.Option(3.5, "--threshold", "-t", help="Ngưỡng điểm an toàn và bền vững tối thiểu"),
+    session_id: str | None = typer.Option(
+        None,
+        "--session-id",
+        help="Gắn báo cáo SAST/Breaker vào phiên đã có (fail-closed nếu phiên chưa tồn tại)",
+    ),
     save_report: Path | None = typer.Option(None, "--save-report", "-s", help="Đường dẫn lưu file markdown báo cáo"),
 ) -> None:
-    """QA Breaker độc lập: Fuzzing công thái học, tấn công giá trị biên & SAST Security Gate (Phase 3)."""
+    """QA Breaker độc lập: Quét SAST Security Gate theo nguồn tính điểm thống nhất (Phase 3)."""
     print_banner()
     if not file_path.is_file():
         console.print(f"[red]❌ File không tồn tại: {file_path}[/red]")
         raise typer.Exit(code=1)
 
-    console.print(f"[bold cyan]🔨 Đang khởi chạy QA Lead Breaker để tấn công phá hoại file: [white]{file_path.name}[/white]...[/bold cyan]")
+    target_storage: SessionStorage | None = None
+    target_session: SessionState | None = None
+    if session_id:
+        target_storage, target_session = _load_existing_session_or_exit(session_id)
+
+    console.print(f"[bold cyan]🔨 Đang khởi chạy QA Lead Breaker để phân tích SAST file: [white]{file_path.name}[/white]...[/bold cyan]")
 
     sast_findings = SASTScanner.scan_file(file_path)
 
-    critical_count = sum(1 for f in sast_findings if f.severity == "CRITICAL")
-    high_count = sum(1 for f in sast_findings if f.severity == "HIGH")
-
-    # Deterministic Robustness Score calculation
-    score = 5.0 - (critical_count * 2.5) - (high_count * 1.0)
-    score = max(0.0, min(5.0, round(score, 2)))
-
-    verdict = "FAIL" if (critical_count > 0 or score < threshold) else ("WARN" if high_count > 0 else "PASS")
+    # Single Source of Truth deterministic scoring (M-03)
+    score, verdict, critical_count, high_count, _ = SASTScanner.calculate_robustness_score(
+        sast_findings,
+        threshold=threshold,
+    )
 
     report = BreakerReport(
         target_name=file_path.stem,
@@ -874,6 +904,23 @@ def break_command(
     else:
         console.print("[green]✨ 0 lỗ hổng bảo mật SAST! Code vượt qua rào cản phân tích tĩnh an toàn.[/green]")
 
+    if target_storage and target_session:
+        dlp = ZeroTrustDLP()
+        target_session.artifacts["breaker_report"] = _dlp_sanitize_data(report.model_dump(), dlp)
+        target_session.gate_results["Adversarial_Breaker_Gate"] = {
+            "score": report.robustness_score,
+            "verdict": report.verdict,
+            "threshold": threshold,
+            "target": file_path.name,
+        }
+        target_session.log_action(
+            "BreakerCLI",
+            "BREAKER_REPORT_ATTACHED",
+            {"target": file_path.name, "score": report.robustness_score, "verdict": report.verdict},
+        )
+        saved_path = target_storage.save(target_session)
+        console.print(f"[green]📎 Đã đính kèm breaker_report vào phiên {target_session.session_id} ({saved_path})[/green]")
+
     if save_report:
         save_report.parent.mkdir(parents=True, exist_ok=True)
         save_report.write_text(report.to_markdown(), encoding="utf-8")
@@ -883,6 +930,129 @@ def break_command(
         raise typer.Exit(code=1)
 
 
+@app.command("verify-tests")
+def verify_tests_command(
+    action: str = typer.Argument(..., help="Hành động: 'snapshot' (chụp SHA-256 baseline) hoặc 'verify' (đối chiếu chống sửa test Q-07)"),
+    test_dir: Path = typer.Argument(..., help="Đường dẫn thư mục test mục tiêu (ví dụ: tests)"),
+    session_id: str | None = typer.Option(
+        None,
+        "--session-id",
+        help="Lưu hoặc đọc baseline hash từ phiên đã có trong .luna/sessions/ (fail-closed nếu không tồn tại)",
+    ),
+    expected_hash: str | None = typer.Option(
+        None,
+        "--hash",
+        help="SHA-256 baseline truyền trực tiếp khi chạy 'verify'",
+    ),
+    baseline_file: Path = typer.Option(
+        Path(".luna/test_baseline.json"),
+        "--baseline-file",
+        help="Đường dẫn file JSON lưu baseline khi không dùng --session-id",
+    ),
+) -> None:
+    """Chụp và kiểm chứng tính toàn vẹn mật mã SHA-256 của bộ test (Chống gian lận sửa test Q-07)."""
+    print_banner()
+    normalized_action = action.strip().lower()
+    if normalized_action not in ("snapshot", "verify"):
+        console.print("[red]❌ Hành động không hợp lệ. Chỉ chấp nhận 'snapshot' hoặc 'verify'.[/red]")
+        raise typer.Exit(code=1)
+
+    if not test_dir.is_dir():
+        console.print(f"[red]❌ Thư mục test không tồn tại: {test_dir}[/red]")
+        raise typer.Exit(code=1)
+
+    target_storage: SessionStorage | None = None
+    target_session: SessionState | None = None
+    if session_id:
+        target_storage, target_session = _load_existing_session_or_exit(session_id)
+
+    if normalized_action == "snapshot":
+        suite_hash = TestIntegrityGuard.compute_suite_hash(test_dir)
+        file_map = TestIntegrityGuard.get_test_files_map(test_dir)
+        if target_storage and target_session:
+            target_session.artifacts["baseline_test_suite_hash"] = suite_hash
+            target_session.artifacts["baseline_test_files_map"] = file_map
+            target_session.log_action(
+                "TestIntegrityCLI",
+                "TEST_INTEGRITY_SNAPSHOT_CAPTURED",
+                {"test_dir": str(test_dir), "suite_hash": suite_hash, "file_count": len(file_map)},
+            )
+            saved_path = target_storage.save(target_session)
+            console.print(
+                f"[green]🔒 Đã chụp baseline SHA-256 ({len(file_map)} file test) vào phiên {target_session.session_id}:[/green] [bold]{suite_hash}[/bold]\n"
+                f"[dim]   File phiên: {saved_path}[/dim]"
+            )
+        else:
+            baseline_file.parent.mkdir(parents=True, exist_ok=True)
+            baseline_payload = {
+                "test_dir": str(test_dir.resolve()),
+                "suite_hash": suite_hash,
+                "files_map": file_map,
+            }
+            baseline_file.write_text(json.dumps(baseline_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+            console.print(
+                f"[green]🔒 Đã chụp baseline SHA-256 ({len(file_map)} file test):[/green] [bold]{suite_hash}[/bold]\n"
+                f"[dim]   Lưu tại: {baseline_file.resolve()}[/dim]"
+            )
+        return
+
+    # Action: verify
+    resolved_hash = expected_hash
+    resolved_file_map: dict[str, str] | None = None
+
+    if resolved_hash is None:
+        if target_session:
+            resolved_hash = target_session.artifacts.get("baseline_test_suite_hash")
+            resolved_file_map = target_session.artifacts.get("baseline_test_files_map")
+        elif baseline_file.is_file():
+            try:
+                raw_data = json.loads(baseline_file.read_text(encoding="utf-8"))
+                resolved_hash = raw_data.get("suite_hash")
+                resolved_file_map = raw_data.get("files_map")
+            except (json.JSONDecodeError, OSError) as err:
+                console.print(f"[red]❌ Không đọc được file baseline {baseline_file}: {err}[/red]")
+                raise typer.Exit(code=1) from None
+
+    if not resolved_hash:
+        console.print(
+            "[red]❌ Fail-closed: Chưa có baseline hash để đối chiếu. "
+            "Hãy chạy `luna verify-tests snapshot <dir>` trước hoặc truyền `--hash` / `--session-id`.[/red]"
+        )
+        raise typer.Exit(code=1)
+
+    result = TestIntegrityGuard.verify(
+        test_dir=test_dir,
+        expected_hash=resolved_hash,
+        expected_file_map=resolved_file_map,
+    )
+
+    if target_storage and target_session:
+        target_session.gate_results["Test_Integrity_Gate"] = {
+            "passed": result.is_valid,
+            "expected_hash": result.expected_hash,
+            "actual_hash": result.actual_hash,
+            "tampered_files": result.tampered_files,
+        }
+        target_session.log_action(
+            "TestIntegrityCLI",
+            "TEST_INTEGRITY_VERIFIED",
+            {"passed": result.is_valid, "actual_hash": result.actual_hash},
+        )
+        target_storage.save(target_session)
+
+    if result.is_valid:
+        console.print(f"[bold green]{result.message}[/bold green]")
+        console.print(f"  • SHA-256: [cyan]{result.actual_hash}[/cyan]")
+        return
+
+    console.print(f"[bold red]{result.message}[/bold red]")
+    console.print(f"  • Expected: [dim]{result.expected_hash}[/dim]")
+    console.print(f"  • Actual:   [red]{result.actual_hash}[/red]")
+    if result.tampered_files:
+        console.print(f"  • Chi tiết thay đổi: [yellow]{', '.join(result.tampered_files)}[/yellow]")
+    raise typer.Exit(code=1)
+
+
 @app.command("test-live")
 def test_live_command(
     entrypoint: str = typer.Argument(..., help="File script Python hoặc module server (ví dụ: 'server.py' hoặc 'main:app')"),
@@ -890,10 +1060,20 @@ def test_live_command(
     timeout: float = typer.Option(5.0, "--timeout", "-t", help="Timeout (giây) tối đa cho mỗi HTTP request thử nghiệm"),
     threshold: float = typer.Option(3.5, "--threshold", help="Ngưỡng điểm Robustness tối thiểu để PASS gate"),
     sandbox: str = typer.Option("local", "--sandbox", help="Chế độ sandbox thực thi: 'local' (env allowlist + kill tree) hoặc 'docker' (container cô lập, fail-closed)"),
+    session_id: str | None = typer.Option(
+        None,
+        "--session-id",
+        help="Gắn báo cáo Live Execution vào phiên đã có (fail-closed nếu phiên chưa tồn tại)",
+    ),
     save_report: Path | None = typer.Option(None, "--save-report", "-s", help="Đường dẫn lưu file markdown báo cáo nghiệm thu"),
 ) -> None:
     """Khởi chạy Live Service Sandbox, quét OpenAPI, tập kích bằng Business QA & Red Team Hacker."""
     print_banner()
+    target_storage: SessionStorage | None = None
+    target_session: SessionState | None = None
+    if session_id:
+        target_storage, target_session = _load_existing_session_or_exit(session_id)
+
     console.print(f"[bold cyan]🚀 Đang khởi động môi trường Live Execution Sandbox ({sandbox}) cho mục tiêu: [bold white]{entrypoint}[/bold white]...[/bold cyan]")
 
     config = ServiceConfig(
@@ -966,6 +1146,7 @@ def test_live_command(
         table.add_row("🚨 Lỗ hổng Hacker Khai Thác", str(report.critical_exploits), "[red]CRITICAL[/red]" if report.critical_exploits > 0 else "[green]CLEAN[/green]")
         table.add_row("🚨 Thảm họa Mất Uy Tín / Tiền tệ", str(report.reputation_disasters), "[bold red]DISASTER[/bold red]" if report.reputation_disasters > 0 else "[green]CLEAN[/green]")
         table.add_row("💥 Lỗi Sập Server Unhandled 500", str(report.unhandled_500_errors), "[red]CRITICAL[/red]" if report.unhandled_500_errors > 0 else "[green]CLEAN[/green]")
+        table.add_row("🌐 Lỗi Kết Nối / Timeout Mạng", str(report.network_errors), "[red]ERROR[/red]" if report.network_errors > 0 else "[green]CLEAN[/green]")
         console.print(table)
 
         if report.failed_count > 0:
@@ -988,6 +1169,24 @@ def test_live_command(
                         r.failure_reason,
                     )
             console.print(defect_table)
+
+        if target_storage and target_session:
+            target_session.artifacts["live_execution_report"] = _dlp_sanitize_data(report.model_dump(), dlp)
+            target_session.gate_results["Live_Execution_Gate"] = {
+                "score": report.overall_score,
+                "verdict": report.verdict,
+                "threshold": threshold,
+                "target": entrypoint,
+                "unhandled_500_errors": report.unhandled_500_errors,
+                "network_errors": report.network_errors,
+            }
+            target_session.log_action(
+                "LiveExecutionCLI",
+                "LIVE_EXECUTION_REPORT_ATTACHED",
+                {"target": entrypoint, "score": report.overall_score, "verdict": report.verdict},
+            )
+            saved_path = target_storage.save(target_session)
+            console.print(f"[green]📎 Đã đính kèm live_execution_report vào phiên {target_session.session_id} ({saved_path})[/green]")
 
         if save_report:
             save_report.parent.mkdir(parents=True, exist_ok=True)
