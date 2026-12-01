@@ -1,6 +1,13 @@
 """Luna Core: State, Events, Watchdog, Security, and Persistence engine."""
 
-from .events import BaseEvent, EventBus, GateEvaluatedEvent, HITLRequestedEvent, HITLResolvedEvent
+from .events import (
+    BaseEvent,
+    EventBus,
+    GateEvaluatedEvent,
+    HITLRequestedEvent,
+    HITLResolvedEvent,
+    TelemetryRecordedEvent,
+)
 from .persistence import SessionStorage, validate_session_id
 from .rework import (
     CritiqueItem,
@@ -32,6 +39,7 @@ __all__ = [
     "ReworkRoundRecord",
     "SessionState",
     "SessionStorage",
+    "TelemetryRecordedEvent",
     "WatchdogTimeoutError",
     "WatchdogTimer",
     "ZeroTrustDLP",

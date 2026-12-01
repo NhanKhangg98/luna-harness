@@ -65,6 +65,19 @@ class HITLResolvedEvent(BaseEvent):
     feedback_text: str = ""
 
 
+class TelemetryRecordedEvent(BaseEvent):
+    """Event fired whenever an LLM provider reports token usage and latency telemetry (M-04)."""
+    event_type: EventType = EventType.TELEMETRY_RECORDED
+    provider: str
+    model: str
+    prompt_tokens: int = 0
+    output_tokens: int = 0
+    thought_tokens: int = 0
+    total_tokens: int = 0
+    estimated_cost_usd: float = 0.0
+    latency_ms: float = 0.0
+
+
 class EventBus:
     """Pub-Sub Event Bus supporting both sync and async handlers for headless ports & adapters."""
 

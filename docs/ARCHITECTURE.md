@@ -1,64 +1,79 @@
 # 🏛️ LUNA-HARNESS — Tài Liệu Kiến Trúc Tổng Thể
 
-> **Mã Kiến Trúc:** `LUNA-ARCH-V1`  
-> **Nguyên Tắc Cốt Lõi:** Hexagonal Architecture (Ports & Adapters) · Event-Driven · Computational Determinism
+> **Mã Kiến Trúc:** `LUNA-ARCH-V2` (Đồng bộ thực tế mã nguồn `v0.2.0`)  
+> **Nguyên Tắc Cốt Lõi:** Hexagonal Architecture (Ports & Adapters) · Event-Driven · Computational Determinism · Fail-Closed Infrastructure
 
 ---
 
-## 1. Bức Tranh Tổng Thể 4 Tầng
+## 1. Bức Tranh Tổng Thể 4 Tầng (Thực Tế Mã Nguồn `v0.2.0`)
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
-│                        TẦNG 1: CONTROL PLANE                           │
-│  • State Machine Luồng 7 Bước (b0_intake -> b7_release)                 │
-│  • Typed Event Bus (`luna/core/events.py`)                             │
-│  • Smart Human-in-the-Loop (HITL) Checkpoints                         │
+│              TẦNG 1: CONTROL PLANE (Đã nối trong Pipeline)             │
+│  • DeliveryManager: B0 Intake <-> Blind Review <-> B0 Planning <->     │
+│    Architecture Review + Dependency Audit + Bezos Door (Type-1/Type-2) │
+│  • Bounded Rework & Circuit Breaker (`luna/core/rework.py`, max=2)     │
+│  • Typed Event Bus (`luna/core/events.py`, bounded history, fault-iso) │
+│  • Durable HITL Checkpoint Pause/Resume (`approve/feedback/reject`)    │
+│  • Session Persistence (`luna/core/persistence.py`, chống traversal)   │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │
 ┌───────────────────────────────────▼────────────────────────────────────┐
-│                  TẦNG 2: SECURITY, GATEWAY & DLP                       │
-│  • Universal LLM Gateway (`luna/adapters/llm/base.py`)                 │
-│  • Gemini Native REST Adapter (`luna/adapters/llm/gemini.py`)          │
-│  • Zero-Trust Boundary DLP Interceptor (Làm sạch PII trước khi gửi)    │
-│  • Sẵn sàng cắm vLLM on-premise endpoint cho Enterprise               │
+│           TẦNG 2: LLM GATEWAY, DLP & TELEMETRY (Đang hoạt động)        │
+│  • BaseLLMProvider + ModelTierRegistry (`paid` / `free` Gemini 4)      │
+│  • GeminiProvider: header `x-goog-api-key`, retry 5xx + 429 có trần,   │
+│    loop-safe AsyncClient pool, `usageMetadata` -> TELEMETRY_RECORDED   │
+│  • OpenAICompatibleProvider (vLLM / Ollama / DeepSeek on-premise)      │
+│  • AntigravityNativeProvider (fail-closed mặc định; `--offline-demo`)  │
+│  • ZeroTrustDLP (sanitize prompt, system prompt, HTTP error, logs,     │
+│    Luhn check thẻ tín dụng)                                            │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │
 ┌───────────────────────────────────▼────────────────────────────────────┐
-│                TẦNG 3: EXECUTION & ADVERSARIAL SANDBOX                 │
-│  • Infrastructure Watchdog Timer (`luna/core/watchdog.py`: ngắt treo)  │
-│  • Docker Execution Sandbox (Cắt mạng, cô lập chạy lệnh build/test)    │
-│  • Dual-Agent Verification: Builder Agent  VS  QA Breaker Agent        │
-│  • Live Host Smoke Test Harness (Chống ảo tưởng thanh xanh pytest)     │
+│     TẦNG 3: EXECUTION & VERIFICATION SANDBOX (CLI độc lập + Session)   │
+│  • WatchdogTimer (`luna/core/watchdog.py`): fail-closed timeout <= 0,  │
+│    ngắt async coroutine & `process.kill()` hàm sync trong subprocess   │
+│  • BaseSandboxRuntime (`luna/execution/lifecycle/runtime.py`):         │
+│      - HardenedLocalRuntime (env allowlist lọc secret + kill tree)     │
+│      - DockerSandboxRuntime (`--network=none`, `--read-only`,          │
+│        fail-closed khi chưa bật Docker daemon)                         │
+│  • SAST Single Source of Truth (`SASTScanner.calculate_robustness_score`)│
+│  • Deterministic Probes: BusinessQAAgent + RedTeamHackerAgent +        │
+│    LiveHTTPDispatcher (tách lỗi 500 vs lỗi mạng, bỏ phạt kép)          │
+│  • Cryptographic Test Guard (`luna verify-tests snapshot | verify`)    │
+│  • Gắn bằng chứng `--session-id` vào `.luna/sessions/<id>.json`        │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │
 ┌───────────────────────────────────▼────────────────────────────────────┐
-│                   TẦNG 4: KNOWLEDGE & ASSET REGISTRY                   │
-│  • Capability Harvester (Cào repo GitHub xịn, kiểm toán an toàn)       │
-│  • Private Vetted Registry (Tools, Skills, MCP nội bộ)                 │
-│  • Golden Data Flywheel (Thu hoạch dataset từ run PASS để fine-tune)   │
+│   TẦNG 4: CAPABILITY REGISTRY & FLYWHEEL (CLI độc lập / Đóng băng)     │
+│  • Capability Harvester & Audit: lọc license permissive (chặn UNKNOWN),│
+│    `max_age_days`, `SecurityScanner` dùng chung luật `SASTScanner`     │
+│  • Private Vetted Registry (SHA-256 tamper check)                      │
+│  • Golden Data Flywheel & LoRA: ❄️ TẠM ĐÓNG BĂNG (Experimental) để     │
+│    tránh Model Collapse cho tới khi đủ dữ liệu có bằng chứng thực thi  │
 └────────────────────────────────────────────────────────────────────────┘
 ```
+
+> **Ghi chú minh bạch về các pha chưa xây trong `v0.2.0`:**
+> Các pha `b3_design`, `b5_build` (Builder Agent sinh code tự động), `b6_verify`, `b7_release` hiện mới là trạng thái enum định hướng trong `PhaseName`. Định vị `v0.2` tập trung làm **lớp Governance + Verification + Bounded Rework Control Plane** cắm vào Antigravity / Claude Code / AWS AI-DLC.
 
 ---
 
 ## 2. Các Thành Phần Trọng Yếu
 
 ### 2.1. Typed Event Bus (`luna/core/events.py`)
-Mọi hành động trong Harness đều phát ra các Event kiểu mạnh (Pydantic models):
-* `TaskStartedEvent`
-* `GateEvaluatedEvent` (Tên gate, điểm, ngưỡng, bằng chứng, passed/failed)
-* `HITLRequestedEvent` (Yêu cầu con người duyệt tại các điểm rủi ro cao)
-* `TaskCompletedEvent`
+Mọi hành động trong Harness đều phát sự kiện kiểu mạnh (Pydantic models) với bộ nhớ đệm có trần (`max_history=1000`) và cô lập lỗi subscriber:
+- `TaskStartedEvent` / `TaskCompletedEvent` / `TaskFailedEvent` (đã lọc DLP)
+- `GateEvaluatedEvent` (tên gate, điểm tất định, ngưỡng, bằng chứng, cảnh báo `Q-05` nếu trùng model)
+- `HITLRequestedEvent` & `HITLResolvedEvent` (`approve` / `edit` / `feedback` / `reject`)
+- `TelemetryRecordedEvent` (`provider`, `model`, `prompt_tokens`, `output_tokens`, `thought_tokens`, `total_tokens`, `estimated_cost_usd`, `latency_ms`)
 
-Nhờ đó, Core hoàn toàn tách biệt khỏi giao diện:
-* CLI Adapter chỉ là 1 subscriber lắng nghe event và in màu `Rich`.
-* Web UI hoặc Slack Bot trong tương lai cũng chỉ là subscriber mới kết nối qua WebSocket / SSE.
+### 2.2. Hard Fail-Closed Watchdog (`luna/core/watchdog.py`)
+- Từ chối cấu hình `timeout <= 0` ở production (`ValueError`), chỉ cho phép tắt khi có cờ tường minh `allow_disable=True` trong unit test.
+- `run_with_timeout()` ngắt coroutine treo qua `asyncio.wait_for`.
+- `run_sync_in_subprocess()` chạy hàm đồng bộ/CPU-bound (như `ErgonomicFuzzer`) trong subprocess cô lập (`spawn` tương thích Windows) và thực thi `process.kill()` khi quá giờ.
 
-### 2.2. Infrastructure Watchdog Timer (`luna/core/watchdog.py`)
-* Giải quyết triệt để bài học xương máu từ HELIX: Agent chờ nhau vô tận khiến hệ thống bị treo 6 tiếng.
-* Mọi tác vụ đều có rào cản thời gian cứng (mặc định 300 giây). Nếu quá giờ, tiến trình bị ngắt ngay lập tức ở tầng hạ tầng.
-
-### 2.3. Universal LLM Gateway (`luna/adapters/llm/`)
-* Không bao giờ phụ thuộc vào một nhà cung cấp cụ thể.
-* Hiện tại: Dùng `GeminiProvider` (tốc độ cao, context lớn 1M-2M tokens, chi phí thấp).
-* Tương lai: Chỉ cần đổi biến môi trường sang server vLLM on-premise của khách hàng mà không sửa code lõi.
+### 2.3. Universal LLM Gateway & Gemini 4 Tiering (`luna/adapters/llm/`)
+- Hỗ trợ 2 profile: `LUNA_TIER_PROFILE=paid` (`hydrogen` → `neon` → `argon` → `carbon`) và `LUNA_TIER_PROFILE=free` (`gemini-4-hydrogen`).
+- Tự động phát hiện và ghi cảnh báo `Q-05` (self-preference bias) vào Gate khi Producer và Reviewer dùng chung model.
+- Tương lai chuyển sang server nội bộ (vLLM / Ollama on-premise) chỉ bằng đổi biến môi trường sang `OpenAICompatibleProvider` mà không sửa code nghiệp vụ.

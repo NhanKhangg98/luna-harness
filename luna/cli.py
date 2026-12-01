@@ -271,6 +271,9 @@ def intake(
 
         event_bus.subscribe(_storage_event_listener)
 
+        if hasattr(llm_provider, "bind_telemetry"):
+            llm_provider.bind_telemetry(event_bus, session.session_id)
+
         watchdog = WatchdogTimer(default_timeout_seconds=float(os.getenv("LUNA_WATCHDOG_TIMEOUT", "300")))
         analyzer = IntakeAnalyzer(llm=llm_provider, event_bus=event_bus, threshold=threshold)
 
@@ -299,6 +302,10 @@ def intake(
         session.log_action("IntakeAnalyzer", "B0_INTAKE_ANALYZED", {"verdict": result.verdict.value, "score": result.weighted_score})
         saved_path = storage.save(session)
         console.print(f"[dim]📁 Đã lưu trạng thái phiên: {session.session_id} ([bold]{saved_path}[/bold])[/dim]")
+
+        tel_summary = _aggregate_session_telemetry(storage.get_events(session.session_id))
+        if tel_summary:
+            console.print(f"[dim]{_format_telemetry_line(tel_summary)}[/dim]")
 
         if save_to:
             save_to.parent.mkdir(parents=True, exist_ok=True)
@@ -405,6 +412,53 @@ def sessions() -> None:
     display_sessions_list(all_sessions)
 
 
+def _aggregate_session_telemetry(events: list[dict]) -> dict | None:
+    """Aggregates TELEMETRY_RECORDED events from session .events.jsonl (M-04)."""
+    tel_events = [ev for ev in events if ev.get("event_type") == "telemetry_recorded"]
+    if not tel_events:
+        return None
+    prompt_t = 0
+    output_t = 0
+    thought_t = 0
+    total_t = 0
+    cost_usd = 0.0
+    latencies: list[float] = []
+    models: set[str] = set()
+    for ev in tel_events:
+        payload = ev.get("payload") or {}
+        prompt_t += int(ev.get("prompt_tokens", payload.get("prompt_tokens", 0)) or 0)
+        output_t += int(ev.get("output_tokens", payload.get("output_tokens", 0)) or 0)
+        thought_t += int(ev.get("thought_tokens", payload.get("thought_tokens", 0)) or 0)
+        total_t += int(ev.get("total_tokens", payload.get("total_tokens", 0)) or 0)
+        cost_usd += float(ev.get("estimated_cost_usd", payload.get("estimated_cost_usd", 0.0)) or 0.0)
+        lat = float(ev.get("latency_ms", payload.get("latency_ms", 0.0)) or 0.0)
+        if lat > 0:
+            latencies.append(lat)
+        model_name = ev.get("model") or payload.get("model")
+        if model_name:
+            models.add(str(model_name))
+    return {
+        "calls": len(tel_events),
+        "models": sorted(models),
+        "prompt_tokens": prompt_t,
+        "output_tokens": output_t,
+        "thought_tokens": thought_t,
+        "total_tokens": total_t,
+        "estimated_cost_usd": round(cost_usd, 6),
+        "avg_latency_ms": round(sum(latencies) / len(latencies), 1) if latencies else 0.0,
+    }
+
+
+def _format_telemetry_line(summary: dict) -> str:
+    """Formats a compact 1-line token & estimated cost summary for CLI output."""
+    return (
+        f"📊 Telemetry: {summary['calls']} LLM call(s) | "
+        f"in={summary['prompt_tokens']:,}, out={summary['output_tokens']:,}, "
+        f"thought={summary['thought_tokens']:,}, total={summary['total_tokens']:,} tokens | "
+        f"Est. cost: ${summary['estimated_cost_usd']:.6f}"
+    )
+
+
 @app.command()
 def show(
     session_id: str = typer.Argument(..., help="Session ID cần xem chi tiết"),
@@ -445,6 +499,12 @@ def show(
         console.print(ReworkCircuitBreaker.summarize_debate(rounds))
 
     events = storage.get_events(session_id)
+    tel_summary = _aggregate_session_telemetry(events)
+    if tel_summary:
+        console.print("\n[bold cyan]📊 Telemetry (Token Usage & Estimated Cost):[/bold cyan]")
+        console.print(f"  • {_format_telemetry_line(tel_summary)}")
+        console.print(f"  • Models: {', '.join(tel_summary['models']) or '-'} | Avg latency: {tel_summary['avg_latency_ms']}ms")
+
     if events:
         console.print(f"\n[bold]Sự kiện đã ghi ({len(events)} events):[/bold]")
         for ev in events:
@@ -468,6 +528,10 @@ def _render_pipeline_outcome(session: SessionState, save_plan: Path | None = Non
             save_plan.parent.mkdir(parents=True, exist_ok=True)
             save_plan.write_text(spec.to_markdown(), encoding="utf-8")
             console.print(f"\n[green]💾 Đã lưu artifact kế hoạch tại: [bold]{save_plan.resolve()}[/bold][/green]")
+
+    tel_summary = _aggregate_session_telemetry(SessionStorage().get_events(session.session_id))
+    if tel_summary:
+        console.print(f"\n[dim]{_format_telemetry_line(tel_summary)}[/dim]")
 
     if session.status == PipelineStatus.HITL_PENDING:
         _display_hitl_checkpoint(session)

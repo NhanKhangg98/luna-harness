@@ -412,6 +412,11 @@ class DeliveryManager(BaseAgent):
         )
         self.storage.save(session)
 
+        # Bind EventBus telemetry sink to all LLM providers supporting usageMetadata reporting (M-04)
+        for prov in (self.intake_llm, self.reviewer_llm, self.planning_llm, self.planning_reviewer_llm):
+            if hasattr(prov, "bind_telemetry"):
+                prov.bind_telemetry(self.event_bus, session_id)
+
         try:
             # PHASE 1: B0 INTAKE (Skip if already completed in checkpoint)
             if PhaseName.INTAKE.value not in session.completed_phases:

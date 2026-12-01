@@ -3,11 +3,13 @@
 import asyncio
 import json
 import os
-from typing import TypeVar
+import time
+from typing import Any, ClassVar, TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from luna.core.events import EventBus, TelemetryRecordedEvent
 from luna.core.security.dlp import ZeroTrustDLP
 
 from .base import BaseLLMProvider
@@ -16,18 +18,29 @@ T = TypeVar("T", bound=BaseModel)
 
 
 class GeminiProvider(BaseLLMProvider):
-    """Native Gemini Adapter using high-performance Async HTTP with Zero-Trust DLP.
+    """Native Gemini Adapter using Async HTTP with Zero-Trust DLP & Telemetry.
 
-    Security & Reliability Invariants (C6 / W2-02):
+    Security & Reliability Invariants (C6 / W2-02 / M-04):
     - Passes API key exclusively via `x-goog-api-key` HTTP header (never in URL query string).
     - Sanitizes both user prompts and system prompts via ZeroTrustDLP.
     - Redacts any secret/URL tokens before propagating HTTP errors.
     - Supports Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`)
-      with `thinking_level` (`low`, `medium`, `high`, `xhigh`) and bounded exponential backoff on 503/5xx.
+      with `thinking_level` (`low`, `medium`, `high`, `xhigh`), bounded exponential backoff on 5xx,
+      fail-fast / short `Retry-After` handling on 429, loop-safe AsyncClient reuse, and
+      `usageMetadata` -> `TelemetryRecordedEvent` emission.
     """
 
-    VALID_THINKING_LEVELS: frozenset[str] = frozenset({"low", "medium", "high", "xhigh"})
-    RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({500, 502, 503, 504})
+    VALID_THINKING_LEVELS: ClassVar[frozenset[str]] = frozenset({"low", "medium", "high", "xhigh"})
+    RETRYABLE_STATUS_CODES: ClassVar[frozenset[int]] = frozenset({500, 502, 503, 504})
+    MAX_429_RETRY_AFTER_SECONDS: ClassVar[float] = 10.0
+
+    # Estimated USD rates per 1M tokens: (input_per_1m, output_per_1m)
+    ESTIMATED_RATES_PER_1M: ClassVar[dict[str, tuple[float, float]]] = {
+        "gemini-4-hydrogen": (0.15, 0.60),
+        "gemini-4-neon": (0.50, 2.00),
+        "gemini-4-argon": (1.25, 5.00),
+        "gemini-4-carbon": (2.50, 10.00),
+    }
 
     def __init__(
         self,
@@ -37,6 +50,9 @@ class GeminiProvider(BaseLLMProvider):
         dlp: ZeroTrustDLP | None = None,
         thinking_level: str | None = None,
         max_retries: int = 2,
+        event_bus: EventBus | None = None,
+        session_id: str = "global",
+        client: httpx.AsyncClient | None = None,
     ) -> None:
         self.api_key = api_key or os.getenv("GEMINI_API_KEY", "")
         self.model = model or os.getenv("GEMINI_MODEL", "gemini-4-neon")
@@ -49,6 +65,40 @@ class GeminiProvider(BaseLLMProvider):
             raise ValueError(
                 f"Invalid thinking_level '{self.thinking_level}'. Must be one of {sorted(self.VALID_THINKING_LEVELS)}."
             )
+
+        self._event_bus: EventBus | None = event_bus
+        self._session_id: str = session_id
+        self._external_client: httpx.AsyncClient | None = client
+        self._pooled_client: httpx.AsyncClient | None = None
+        self._pooled_loop: asyncio.AbstractEventLoop | None = None
+        self.last_usage: dict[str, Any] | None = None
+        self.telemetry_history: list[dict[str, Any]] = []
+
+    def bind_telemetry(self, event_bus: EventBus | None, session_id: str) -> None:
+        """Binds an EventBus and session_id for emitting TELEMETRY_RECORDED events."""
+        self._event_bus = event_bus
+        self._session_id = session_id
+
+    def _get_client(self) -> httpx.AsyncClient:
+        """Returns a loop-safe reusable AsyncClient (prevents 'Event loop is closed' across asyncio.run)."""
+        if self._external_client is not None:
+            return self._external_client
+        running_loop = asyncio.get_running_loop()
+        if (
+            self._pooled_client is None
+            or self._pooled_client.is_closed
+            or self._pooled_loop is not running_loop
+        ):
+            self._pooled_client = httpx.AsyncClient()
+            self._pooled_loop = running_loop
+        return self._pooled_client
+
+    async def aclose(self) -> None:
+        """Closes the internally pooled AsyncClient if open."""
+        if self._pooled_client is not None and not self._pooled_client.is_closed:
+            await self._pooled_client.aclose()
+        self._pooled_client = None
+        self._pooled_loop = None
 
     def _build_headers(self) -> dict[str, str]:
         return {
@@ -83,30 +133,112 @@ class GeminiProvider(BaseLLMProvider):
             sanitized = sanitized.replace(self.api_key, "[REDACTED_GEMINI_API_KEY]")
         return RuntimeError(f"Gemini API request failed ({self.model}) [{type(err).__name__}]: {sanitized}")
 
+    @classmethod
+    def _estimate_cost_usd(cls, model: str, prompt_tokens: int, output_tokens: int, thought_tokens: int) -> float:
+        in_rate, out_rate = cls.ESTIMATED_RATES_PER_1M.get(model, (0.50, 2.00))
+        cost = (prompt_tokens / 1_000_000.0) * in_rate + ((output_tokens + thought_tokens) / 1_000_000.0) * out_rate
+        return round(cost, 6)
+
+    def _parse_429_retry_delay(self, response: httpx.Response) -> float | None:
+        """Returns retry delay in seconds for transient 429s, or None to fail-fast on hard quota limits."""
+        body_text = ""
+        try:
+            body_text = response.text or ""
+        except Exception:  # noqa: BLE001
+            body_text = ""
+        # Fail-fast on exhausted free-tier / zero-limit quotas (Risk R5)
+        if "limit: 0" in body_text or "FreeTier" in body_text or '"limit": 0' in body_text:
+            return None
+
+        retry_after = response.headers.get("Retry-After")
+        if not retry_after:
+            return None
+        try:
+            delay = float(retry_after.strip())
+        except ValueError:
+            return None
+        if 0 <= delay <= self.MAX_429_RETRY_AFTER_SECONDS:
+            return delay
+        return None
+
+    async def _emit_telemetry(self, data: dict[str, Any], latency_ms: float) -> None:
+        """Extracts usageMetadata and emits TELEMETRY_RECORDED (M-04)."""
+        usage = data.get("usageMetadata")
+        if not isinstance(usage, dict):
+            return
+        prompt_tokens = int(usage.get("promptTokenCount", 0) or 0)
+        output_tokens = int(usage.get("candidatesTokenCount", 0) or 0)
+        thought_tokens = int(usage.get("thoughtsTokenCount", 0) or 0)
+        total_tokens = int(usage.get("totalTokenCount", prompt_tokens + output_tokens + thought_tokens) or 0)
+        est_cost = self._estimate_cost_usd(self.model, prompt_tokens, output_tokens, thought_tokens)
+
+        record = {
+            "provider": "gemini",
+            "model": self.model,
+            "prompt_tokens": prompt_tokens,
+            "output_tokens": output_tokens,
+            "thought_tokens": thought_tokens,
+            "total_tokens": total_tokens,
+            "estimated_cost_usd": est_cost,
+            "latency_ms": round(latency_ms, 1),
+        }
+        self.last_usage = record
+        self.telemetry_history.append(record)
+
+        if self._event_bus is not None:
+            event = TelemetryRecordedEvent(
+                session_id=self._session_id,
+                provider="gemini",
+                model=self.model,
+                prompt_tokens=prompt_tokens,
+                output_tokens=output_tokens,
+                thought_tokens=thought_tokens,
+                total_tokens=total_tokens,
+                estimated_cost_usd=est_cost,
+                latency_ms=round(latency_ms, 1),
+                payload=record,
+            )
+            await self._event_bus.publish(event)
+
     async def _post_with_retry(self, url: str, payload: dict[str, object], timeout: float) -> dict:
-        """Executes POST request with bounded exponential backoff on transient 5xx/network errors."""
+        """Executes POST request with bounded backoff on 5xx and short Retry-After 429s."""
         last_err: Exception | None = None
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            for attempt in range(self.max_retries + 1):
-                try:
-                    response = await client.post(url, headers=self._build_headers(), json=payload)
-                    if response.status_code in self.RETRYABLE_STATUS_CODES and attempt < self.max_retries:
-                        await asyncio.sleep(0.5 * (2**attempt))
+        client = self._get_client()
+        start_time = time.perf_counter()
+
+        for attempt in range(self.max_retries + 1):
+            try:
+                response = await client.post(url, headers=self._build_headers(), json=payload, timeout=timeout)
+                if response.status_code == 429 and attempt < self.max_retries:
+                    delay = self._parse_429_retry_delay(response)
+                    if delay is not None:
+                        await asyncio.sleep(delay)
                         continue
-                    response.raise_for_status()
-                    return response.json()
-                except httpx.HTTPStatusError as err:
-                    last_err = err
-                    if err.response.status_code in self.RETRYABLE_STATUS_CODES and attempt < self.max_retries:
-                        await asyncio.sleep(0.5 * (2**attempt))
+                if response.status_code in self.RETRYABLE_STATUS_CODES and attempt < self.max_retries:
+                    await asyncio.sleep(0.5 * (2**attempt))
+                    continue
+                response.raise_for_status()
+                data = response.json()
+                latency_ms = (time.perf_counter() - start_time) * 1000.0
+                await self._emit_telemetry(data, latency_ms)
+                return data
+            except httpx.HTTPStatusError as err:
+                last_err = err
+                if err.response.status_code == 429 and attempt < self.max_retries:
+                    delay = self._parse_429_retry_delay(err.response)
+                    if delay is not None:
+                        await asyncio.sleep(delay)
                         continue
-                    raise self._safe_http_error(err) from None
-                except httpx.RequestError as err:
-                    last_err = err
-                    if attempt < self.max_retries:
-                        await asyncio.sleep(0.5 * (2**attempt))
-                        continue
-                    raise self._safe_http_error(err) from None
+                if err.response.status_code in self.RETRYABLE_STATUS_CODES and attempt < self.max_retries:
+                    await asyncio.sleep(0.5 * (2**attempt))
+                    continue
+                raise self._safe_http_error(err) from None
+            except httpx.RequestError as err:
+                last_err = err
+                if attempt < self.max_retries:
+                    await asyncio.sleep(0.5 * (2**attempt))
+                    continue
+                raise self._safe_http_error(err) from None
         raise self._safe_http_error(last_err or RuntimeError("Unknown Gemini HTTP failure"))
 
     async def generate(

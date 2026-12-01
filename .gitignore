@@ -10,4 +10,6 @@ datasets/golden/*.jsonl
 datasets/golden/dataset_manifest.json
 datasets/golden/train_lora.py
 *.egg-info/
+.coverage
+htmlcov/
 
