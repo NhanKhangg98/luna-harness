@@ -146,6 +146,7 @@ class HardenedLocalRuntime(BaseSandboxRuntime):
         popen_kwargs: dict = {
             "cwd": str(cwd),
             "env": env,
+            "stdin": subprocess.DEVNULL,
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
             "text": True,
@@ -342,6 +343,7 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
         start_time = time.time()
         self.process = subprocess.Popen(
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

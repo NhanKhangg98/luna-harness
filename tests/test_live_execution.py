@@ -391,3 +391,31 @@ if __name__ == "__main__":
     finally:
         runner.stop()
         assert runner.instance is None or not runner.instance.is_alive
+
+
+def test_hardened_local_runtime_passes_stdin_devnull(tmp_path: Path, monkeypatch) -> None:
+    """BUG-001 regression: HardenedLocalRuntime.start must pass stdin=subprocess.DEVNULL."""
+    import subprocess
+
+    from luna.execution.lifecycle.runtime import HardenedLocalRuntime
+
+    captured: dict = {}
+
+    class _DummyProc:
+        pid = 99999
+        stdout = iter([])
+        stderr = iter([])
+
+        def poll(self):
+            return 1
+
+    def _fake_popen(cmd, **kwargs):
+        captured["kwargs"] = kwargs
+        return _DummyProc()
+
+    monkeypatch.setattr(subprocess, "Popen", _fake_popen)
+    rt = HardenedLocalRuntime()
+    cfg = ServiceConfig(entrypoint=str(tmp_path / "app.py"), startup_timeout_seconds=0.5)
+    with pytest.raises(RuntimeError, match="Service crashed immediately"):
+        rt.start(cfg)
+    assert captured["kwargs"].get("stdin") == subprocess.DEVNULL

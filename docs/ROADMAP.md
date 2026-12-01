@@ -62,5 +62,5 @@
 ### 📌 Hạng Mục Xác Minh Thực Tế & Backlog `v0.3.1 / v0.4`
 * [ ] **`DOCKER-LIVE-01`:** Chạy thực tế `luna test-live examples/vietqr_service.py --sandbox docker` khi bật Docker Desktop / CI Linux.
 * [ ] **`GEMINI4-PAID-LIVE-01`:** Chạy kiểm chứng live `gemini-4-neon`, `argon`, `carbon` khi Google Cloud Project bật Paid Billing Tier 1.
-* [ ] **`BUG-001`:** Bổ sung `stdin=subprocess.DEVNULL` trong `HardenedLocalRuntime.start()` (`runtime.py:159`) để tránh lỗi `WinError 6` trong môi trường Windows bị giới hạn `stdin` handle.
+* [x] **`BUG-001` (Đã đóng):** Đã bổ sung `stdin=subprocess.DEVNULL` trong `HardenedLocalRuntime.start()` và `DockerSandboxRuntime.start()` (`runtime.py`) kèm regression test (`137/137` test PASS ngay trong sandbox).
 * [ ] **`v0.3.1 / v0.4` (Chu kỳ B0 Intake riêng):** Benchmark thực thi ngoài repo (so sánh A/B theo P0), tự động nối `TaskProfileRouter`, chạy song song `asyncio.gather` cho QA/RedTeam/SAST, và MCP HTTP/SSE cho team.
