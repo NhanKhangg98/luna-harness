@@ -37,7 +37,8 @@
 │    ngắt async coroutine & `process.kill()` hàm sync trong subprocess   │
 │  • BaseSandboxRuntime (`luna/execution/lifecycle/runtime.py`):         │
 │      - HardenedLocalRuntime (env allowlist lọc secret + kill tree)     │
-│      - DockerSandboxRuntime (`--network=none`, `--read-only`,          │
+│      - DockerSandboxRuntime (`--read-only`, `--cap-drop=ALL`,          │
+│        `network_mode="bridge"` mặc định / tùy chọn `none`,             │
 │        fail-closed khi chưa bật Docker daemon)                         │
 │  • SAST Single Source of Truth (`SASTScanner.calculate_robustness_score`)│
 │  • Deterministic Probes: BusinessQAAgent + RedTeamHackerAgent +        │
@@ -50,14 +51,15 @@
 │   TẦNG 4: CAPABILITY REGISTRY & FLYWHEEL (CLI độc lập / Đóng băng)     │
 │  • Capability Harvester & Audit: lọc license permissive (chặn UNKNOWN),│
 │    `max_age_days`, `SecurityScanner` dùng chung luật `SASTScanner`     │
-│  • Private Vetted Registry (SHA-256 tamper check)                      │
+│  • Private Vetted Registry (SHA-256 tamper check, chống path traversal │
+│    `validate_capability_id`, ghi nguyên tử, `luna register-capability`)│
 │  • Golden Data Flywheel & LoRA: ❄️ TẠM ĐÓNG BĂNG (Experimental) để     │
 │    tránh Model Collapse cho tới khi đủ dữ liệu có bằng chứng thực thi  │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-> **Ghi chú minh bạch về các pha chưa xây trong `v0.2.0`:**
-> Các pha `b3_design`, `b5_build` (Builder Agent sinh code tự động), `b6_verify`, `b7_release` hiện mới là trạng thái enum định hướng trong `PhaseName`. Định vị `v0.2` tập trung làm **lớp Governance + Verification + Bounded Rework Control Plane** cắm vào Antigravity / Claude Code / AWS AI-DLC.
+> **Ghi chú minh bạch về các pha chưa xây trong `v0.3.0`:**
+> Các pha `b3_design`, `b5_build` (Builder Agent sinh code tự động), `b6_verify`, `b7_release` hiện mới là trạng thái enum định hướng trong `PhaseName`. Định vị `v0.3.0` tập trung làm **lớp Governance + Verification + Bounded Rework + Ticket/Task Control Plane** cắm vào Antigravity / Claude Code / Cursor / AWS AI-DLC qua CLI (`--json`) và MCP (`stdio`).
 
 ---
 
@@ -65,10 +67,10 @@
 
 ### 2.1. Typed Event Bus (`luna/core/events.py`)
 Mọi hành động trong Harness đều phát sự kiện kiểu mạnh (Pydantic models) với bộ nhớ đệm có trần (`max_history=1000`) và cô lập lỗi subscriber:
-- `TaskStartedEvent` / `TaskCompletedEvent` / `TaskFailedEvent` (đã lọc DLP)
-- `GateEvaluatedEvent` (tên gate, điểm tất định, ngưỡng, bằng chứng, cảnh báo `Q-05` nếu trùng model)
-- `HITLRequestedEvent` & `HITLResolvedEvent` (`approve` / `edit` / `feedback` / `reject`)
-- `TelemetryRecordedEvent` (`provider`, `model`, `prompt_tokens`, `output_tokens`, `thought_tokens`, `total_tokens`, `estimated_cost_usd`, `latency_ms`)
+- `BaseEvent` với các `EventType`: `TASK_STARTED`, `PHASE_STARTED`, `PHASE_COMPLETED`, `TASK_COMPLETED`, `TASK_FAILED`, `TASK_TRACKER_UPDATED`, `TICKET_CREATED`, `TICKET_TRANSITIONED`, `MCP_TOOL_INVOKED` (đã lọc DLP)
+- `GateEvaluatedEvent` (`GATE_EVALUATED`: tên gate, điểm tất định, ngưỡng, bằng chứng, cảnh báo `Q-05` nếu trùng model)
+- `HITLRequestedEvent` & `HITLResolvedEvent` (`HITL_REQUESTED` / `HITL_RESOLVED`: `approve` / `edit` / `feedback` / `reject`)
+- `TelemetryRecordedEvent` (`TELEMETRY_RECORDED`: `provider`, `model`, `prompt_tokens`, `output_tokens`, `thought_tokens`, `total_tokens`, `estimated_cost_usd`, `latency_ms`)
 
 ### 2.2. Hard Fail-Closed Watchdog (`luna/core/watchdog.py`)
 - Từ chối cấu hình `timeout <= 0` ở production (`ValueError`), chỉ cho phép tắt khi có cờ tường minh `allow_disable=True` trong unit test.

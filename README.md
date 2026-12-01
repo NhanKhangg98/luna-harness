@@ -11,7 +11,7 @@
 
 1. **Tính Toán Tất Định (Computational Scaffold):** LLM chỉ trích xuất thông tin; toàn bộ phép tính trọng số Quality Gate, ngưỡng `PASS / WARN / FAIL`, chống sửa test và phát hiện slopsquatting đều do code Python thuần thực thi.
 2. **Hạ Tầng Cưỡng Chế > Prompt:** `WatchdogTimer` fail-closed (từ chối `timeout <= 0`, ngắt coroutine và `process.kill()` hàm đồng bộ bị treo), `ReworkCircuitBreaker` (`max_rework_rounds=2` + phát hiện đình trệ), `ZeroTrustDLP`, và `BaseSandboxRuntime` lọc sạch secret môi trường.
-3. **Ports & Adapters (Hexagonal):** `luna/core` và `luna/phases` hoàn toàn Headless, giao tiếp qua `EventBus` (gồm `GateEvaluatedEvent`, `HITLRequestedEvent`, `HITLResolvedEvent`, `TelemetryRecordedEvent`).
+3. **Ports & Adapters (Hexagonal):** `luna/core` và `luna/phases` hoàn toàn Headless, giao tiếp qua `EventBus` (`GateEvaluatedEvent`, `HITLRequestedEvent`, `HITLResolvedEvent`, `TelemetryRecordedEvent`, và `BaseEvent` cho `TASK_TRACKER_UPDATED`, `TICKET_CREATED`, `TICKET_TRANSITIONED`, `MCP_TOOL_INVOKED`).
 4. **Model Sovereignty:** Mọi lời gọi model đi qua `BaseLLMProvider` (`GeminiProvider` Gemini 4 với header `x-goog-api-key` + `OpenAICompatibleProvider` cho vLLM/Ollama/DeepSeek + `AntigravityNativeProvider` fail-closed).
 5. **Pain-Driven Development:** Mọi tính năng đều bám sát danh mục thực nghiệm [90 Nỗi Đau AI](docs/danh-muc-noi-dau-ai.html).
 

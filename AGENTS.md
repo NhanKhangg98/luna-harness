@@ -33,15 +33,18 @@ Bất kỳ AI nào làm việc trong repo này BẮT BUỘC phải tuân thủ 5
 ```
 luna-harness/
 ├── docs/                      # Tri thức kiến trúc, roadmap và 90 nỗi đau
-│   ├── ARCHITECTURE.md        # Thiết kế 4 tầng chi tiết
-│   ├── ROADMAP.md             # Lộ trình 5 phase
+│   ├── ARCHITECTURE.md        # Thiết kế 4 tầng chi tiết (v0.3.0)
+│   ├── ROADMAP.md             # Lộ trình chiến lược (6 giai đoạn)
 │   └── danh-muc-noi-dau-ai.html # Khảo sát thực nghiệm 90 nỗi đau
 ├── luna/
-│   ├── core/                  # Trái tim hệ thống: Events, State, Watchdog
-│   ├── adapters/              # Cổng giao tiếp ngoại vi: LLM, CLI Console
-│   ├── phases/                # 7 Pha SDLC (B0 Intake, B5 Build, B5 Breaker...)
-│   ├── gates/                 # Bộ gác cổng kiểm soát tất định (Readiness Gate...)
-│   └── cli.py                 # Typer CLI entrypoint (`luna doctor`, `luna intake`)
+│   ├── core/                  # Lõi Headless: Events, State, Persistence, Watchdog, Rework, Tickets, Tasks, Security
+│   ├── adapters/              # Cổng ngoại vi: LLM (`llm/`), CLI Console (`cli/`), MCP Server (`mcp/`)
+│   ├── agents/                # Điều phối & phản biện: DeliveryManager, Intake/Planning/Reviewer/QA/RedTeam/Breaker
+│   ├── phases/                # Các pha SDLC đã triển khai: `b0_intake/`, `b0_planning/`, `b5_breaker/`
+│   ├── capability/            # Harvester, LicenseAuditor, SecurityScanner, Private Registry & Router
+│   ├── execution/             # Sandbox Runtime (HardenedLocal / Docker), OpenAPI Scanner & Live HTTP Dispatcher
+│   ├── flywheel/              # Golden Data Harvester, Exporter & Benchmark (tạm đóng băng LoRA)
+│   └── cli.py                 # Typer CLI entrypoint (`luna run`, `evaluate`, `task`, `cr`, `bug`, `mcp`, `break`...)
 └── tests/                     # Bộ kiểm thử tự động (Pytest)
 ```
 

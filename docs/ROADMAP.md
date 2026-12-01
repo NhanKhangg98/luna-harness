@@ -11,7 +11,7 @@
 
 ---
 
-## 🚀 Trạng Thái Thực Tế & Lộ Trình Kỹ Thuật (Cập Nhật v0.2)
+## 🚀 Trạng Thái Thực Tế & Lộ Trình Kỹ Thuật (Cập Nhật v0.3.0)
 
 > **Định vị chiến lược (Option C → B):** Tập trung đưa `luna-harness` trở thành **Headless Deterministic Governance, Verification & Bounded Rework Control Plane** có thể cắm trực tiếp vào Antigravity, Claude Code, Cursor hoặc AWS AI-DLC.
 
@@ -20,7 +20,7 @@
 * [x] `Watchdog Timer` & `SessionStorage` chống path traversal (`session_id` regex + resolved path containment).
 * [x] `Universal LLM Gateway` dùng **Gemini 4 Elemental Tiers** (`paid`: `hydrogen`/`neon`/`argon`/`carbon`; `free`: `hydrogen` + cảnh báo minh bạch Q-05), `thinkingConfig`, retry/backoff `5xx`, header `x-goog-api-key` và `ZeroTrustDLP` (prompt + system prompt + URL error + Luhn card).
 * [x] `B0 Intake Gate` 6 chiều tất định nghiêm ngặt + Blind Adversarial Review đối chiếu `raw_requirement` gốc.
-* [x] **Bounded Rework & Critique–Rebuttal–Revision (`luna/core/rework.py`):** Vòng lặp giới hạn (`max_rework_rounds = 2`), Reflexion memory & Circuit Breaker chống lặp vô tận (`A-02`).
+* [x] **Bounded Rework & Critique–Rebuttal–Revision (`luna/core/rework.py`):** Vòng lặp giới hạn (`max_rework_rounds = 2`), Reflexion memory & Circuit Breaker chống lặp vô tận (`A-06`).
 * [x] **HITL Checkpoint & Async/Interactive Resume:** 4 hành động chuẩn (`approve`, `edit`, `feedback`, `reject`) qua `luna approve/feedback/reject/resume`, `show --debate`, `run -i`, tiếp tục từ đúng pha bị dừng.
 * [x] `luna doctor` kiểm toán thực tế + chuẩn hóa exit code CI (`0` PASS, `1` FAIL, `2` HITL_PENDING) + fail-closed (`--offline-demo` tường minh).
 
@@ -29,13 +29,13 @@
 ### Giai Đoạn 2: Capability Audit & Private Registry `[CLI / THƯ VIỆN ĐỘC LẬP ⚙️]`
 * [x] `GitHubHarvester` (fail-closed: không trả repo giả 404, từ chối license `UNKNOWN`, lọc `max_age_days`).
 * [x] `LicenseAuditor`, `SecurityScanner`, `DependencyRegistryAudit` (đã nối chặn gate tại `DeliveryManager` khi phát hiện package ngoài allowlist).
-* [x] `CapabilityRegistry` (SHA-256 tamper detection) & `TaskProfileRouter` (chưa tự nạp vào prompt pipeline).
+* [x] `CapabilityRegistry` (SHA-256 tamper detection, chống path traversal `validate_capability_id`, ghi nguyên tử + `luna register-capability`) & `TaskProfileRouter` (chưa tự nạp vào prompt pipeline).
 
 ---
 
 ### Giai Đoạn 3: Static SAST & Adversarial Breaker `[CLI / THƯ VIỆN ĐỘC LẬP ⚙️]`
-* [x] `SASTScanner` & `luna break` (trả exit code `1` khi `FAIL` cho CI).
-* [x] `ErgonomicFuzzer`, `BreakerAgent` & `TestIntegrityGuard` (SHA-256 baseline snapshot tại Planning; verify nối sau pha Build).
+* [x] `SASTScanner` & `luna break` (trả exit code `1` khi `FAIL` cho CI, hỗ trợ `--session-id` & MCP `luna_sast_scan`).
+* [x] `ErgonomicFuzzer`, `BreakerAgent` & `TestIntegrityGuard` (tách thành lệnh CLI độc lập `luna verify-tests snapshot|verify` và MCP tool `luna_verify_tests` chống gian lận sửa test `Q-07`).
 
 ---
 
