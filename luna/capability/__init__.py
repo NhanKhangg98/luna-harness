@@ -13,7 +13,7 @@ from .models import (
     TaskProfileQuery,
 )
 from .registry.router import TaskProfileRouter
-from .registry.store import CapabilityRegistry
+from .registry.store import CapabilityRegistry, validate_capability_id
 
 __all__ = [
     "CapabilityAdapterEngine",
@@ -28,4 +28,5 @@ __all__ = [
     "SecurityScanner",
     "TaskProfileQuery",
     "TaskProfileRouter",
+    "validate_capability_id",
 ]

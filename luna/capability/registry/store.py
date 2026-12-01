@@ -7,19 +7,46 @@ Addresses:
 
 import hashlib
 import json
+import os
+import re
 from pathlib import Path
 
 from luna.capability.models import CapabilityManifest
+from luna.core.persistence import atomic_write_text
+
+CAPABILITY_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def validate_capability_id(capability_id: str) -> str:
+    """Strictly validates capability_id slugs to prevent path traversal (T-03/S-04)."""
+    if not capability_id or not CAPABILITY_ID_PATTERN.match(capability_id):
+        raise ValueError(
+            f"Invalid capability_id '{capability_id}'. "
+            "Must match ^[a-z0-9][a-z0-9_-]{0,63}$ (lowercase slug, no path separators)."
+        )
+    return capability_id
 
 
 class CapabilityRegistry:
     """Stores, verifies, and catalogs vetted capabilities in a local private repository."""
 
     def __init__(self, registry_dir: Path | None = None) -> None:
-        self.root_dir = (registry_dir or Path(".luna/registry")).resolve()
+        if registry_dir is not None:
+            self.root_dir = Path(registry_dir).resolve()
+        else:
+            env_dir = os.getenv("LUNA_REGISTRY_DIR", ".luna/registry")
+            self.root_dir = Path(env_dir).resolve()
         self.items_dir = self.root_dir / "items"
         self.index_file = self.root_dir / "capabilities.json"
         self._ensure_storage()
+        self._resolved_items_dir = self.items_dir.resolve()
+
+    def _safe_cap_dir(self, capability_id: str) -> Path:
+        clean_id = validate_capability_id(capability_id)
+        cap_dir = (self.items_dir / clean_id).resolve()
+        if not cap_dir.is_relative_to(self._resolved_items_dir) or cap_dir == self._resolved_items_dir:
+            raise ValueError(f"Path traversal detected for capability_id '{capability_id}'.")
+        return cap_dir
 
     def _ensure_storage(self) -> None:
         self.items_dir.mkdir(parents=True, exist_ok=True)
@@ -33,7 +60,7 @@ class CapabilityRegistry:
             return {}
 
     def _write_index(self, index: dict[str, dict]) -> None:
-        self.index_file.write_text(json.dumps(index, indent=2, ensure_ascii=False), encoding="utf-8")
+        atomic_write_text(self.index_file, json.dumps(index, indent=2, ensure_ascii=False))
 
     @staticmethod
     def compute_hash(code_str: str) -> str:
@@ -42,17 +69,17 @@ class CapabilityRegistry:
 
     def register(self, manifest: CapabilityManifest) -> Path:
         """Persists a new audited capability with cryptographic integrity hash."""
+        cap_dir = self._safe_cap_dir(manifest.capability_id)
         manifest.content_hash = self.compute_hash(manifest.entrypoint_code)
 
-        cap_dir = self.items_dir / manifest.capability_id
         cap_dir.mkdir(parents=True, exist_ok=True)
 
-        # Write manifest and entrypoint code
+        # Write manifest and entrypoint code atomically
         manifest_path = cap_dir / "manifest.json"
-        manifest_path.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+        atomic_write_text(manifest_path, manifest.model_dump_json(indent=2))
 
         code_path = cap_dir / "entrypoint.py"
-        code_path.write_text(manifest.entrypoint_code, encoding="utf-8")
+        atomic_write_text(code_path, manifest.entrypoint_code)
 
         # Update global catalog index
         index = self._read_index()
@@ -72,7 +99,7 @@ class CapabilityRegistry:
 
     def get(self, capability_id: str) -> CapabilityManifest | None:
         """Loads a capability by ID, checking cryptographic integrity."""
-        cap_dir = self.items_dir / capability_id
+        cap_dir = self._safe_cap_dir(capability_id)
         manifest_path = cap_dir / "manifest.json"
         code_path = cap_dir / "entrypoint.py"
 
@@ -97,18 +124,25 @@ class CapabilityRegistry:
         results: list[CapabilityManifest] = []
         index = self._read_index()
         for cap_id in index:
-            cap = self.get(cap_id)
+            try:
+                cap = self.get(cap_id)
+            except ValueError:
+                continue
             if cap:
                 results.append(cap)
         return results
 
     def delete(self, capability_id: str) -> bool:
         """Removes a capability from the registry."""
-        cap_dir = self.items_dir / capability_id
+        cap_dir = self._safe_cap_dir(capability_id)
         if cap_dir.exists():
             for child in cap_dir.iterdir():
-                child.unlink()
-            cap_dir.rmdir()
+                if child.is_file():
+                    child.unlink()
+            try:
+                cap_dir.rmdir()
+            except OSError:
+                pass
 
         index = self._read_index()
         if capability_id in index:

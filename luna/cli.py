@@ -29,10 +29,12 @@ from luna.adapters.llm.tiering import ModelTierRegistry
 from luna.agents import BusinessQAAgent, RedTeamHackerAgent
 from luna.agents.delivery_manager import DeliveryManager
 from luna.capability import (
+    CapabilityManifest,
     CapabilityRegistry,
     GitHubHarvester,
     LicenseAuditor,
     SecurityScanner,
+    validate_capability_id,
 )
 from luna.core.events import EventBus
 from luna.core.persistence import SessionStorage
@@ -414,12 +416,74 @@ def evaluate(
 
 
 @app.command()
-def sessions() -> None:
-    """Danh sách các phiên làm việc đã lưu (solves pain C-02: Mất ngữ cảnh giữa các phiên)."""
-    print_banner()
+def sessions(
+    delete: str | None = typer.Option(
+        None,
+        "--delete",
+        help="Xóa phiên làm việc theo Session ID (chặn xóa phiên HITL_PENDING / còn CR-BUG mở trừ khi truyền --force)",
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        "-f",
+        help="Bắt buộc xóa kể cả khi phiên đang HITL_PENDING hoặc còn CR/BUG mở",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
+) -> None:
+    """Danh sách hoặc xóa phiên làm việc đã lưu (solves C-02 & A-01)."""
+    if not json_output:
+        print_banner()
     storage = SessionStorage()
+
+    if delete is not None:
+        try:
+            existing = storage.get(delete)
+        except ValueError as err:
+            if json_output:
+                typer.echo(json.dumps({"ok": False, "error": {"code": "INVALID_SESSION_ID", "message": str(err)}}, ensure_ascii=False))
+            else:
+                console.print(f"[red]❌ {err}[/red]")
+            raise typer.Exit(code=1)
+
+        if existing is None:
+            msg = f"Không tìm thấy phiên làm việc '{delete}'."
+            if json_output:
+                typer.echo(json.dumps({"ok": False, "error": {"code": "NOT_FOUND", "message": msg}}, ensure_ascii=False))
+            else:
+                console.print(f"[red]❌ {msg}[/red]")
+            raise typer.Exit(code=1)
+
+        blockers: list[str] = []
+        if existing.status == PipelineStatus.HITL_PENDING:
+            blockers.append("status=HITL_PENDING")
+        open_tickets = TicketStorage().list_open_for_session(existing.session_id)
+        if open_tickets:
+            open_ids = ", ".join(t.ticket_id for t in open_tickets)
+            blockers.append(f"open_tickets=[{open_ids}]")
+
+        if blockers and not force:
+            msg = (
+                f"Fail-Closed (A-01): Từ chối xóa phiên '{existing.session_id}' vì đang có "
+                f"{'; '.join(blockers)}. Truyền `--force` nếu bạn chắc chắn muốn xóa."
+            )
+            if json_output:
+                typer.echo(json.dumps({"ok": False, "error": {"code": "DELETE_BLOCKED", "message": msg}}, ensure_ascii=False))
+            else:
+                console.print(f"[bold red]🛑 {msg}[/bold red]")
+            raise typer.Exit(code=1)
+
+        storage.delete(existing.session_id)
+        if json_output:
+            typer.echo(json.dumps({"ok": True, "deleted": existing.session_id, "forced": force}, ensure_ascii=False))
+        else:
+            console.print(f"[green]🗑️ Đã xóa phiên làm việc [bold]{existing.session_id}[/bold].[/green]")
+        return
+
     all_sessions = storage.list_sessions()
-    display_sessions_list(all_sessions)
+    if json_output:
+        typer.echo(json.dumps({"ok": True, "count": len(all_sessions), "sessions": all_sessions}, indent=2, ensure_ascii=False))
+    else:
+        display_sessions_list(all_sessions)
 
 
 def _aggregate_session_telemetry(events: list[dict]) -> dict | None:
@@ -923,6 +987,109 @@ def registry_list_command() -> None:
         )
 
     console.print(table)
+
+
+@app.command("register-capability")
+def register_capability_command(
+    file_path: Path = typer.Argument(..., help="Đường dẫn tệp Python (.py) cần đăng ký vào Private Registry"),
+    capability_id: str = typer.Option(..., "--id", help="Slug định danh duy nhất (chữ thường, số, '-', '_')"),
+    name: str = typer.Option(..., "--name", help="Tên hiển thị của capability"),
+    description: str = typer.Option(..., "--desc", help="Mô tả chức năng"),
+    license_spdx: str = typer.Option("MIT", "--license", "-l", help="Mã giấy phép SPDX (chỉ chấp nhận PERMISSIVE)"),
+    profile: list[str] = typer.Option([], "--profile", "-p", help="Task profiles áp dụng (lặp được nhiều lần)"),
+    version_str: str = typer.Option("1.0.0", "--version", help="Phiên bản capability"),
+    source_repo: str = typer.Option("local", "--repo", help="Kho mã nguồn gốc"),
+    commit_sha: str = typer.Option("HEAD", "--commit", help="Commit SHA ghim phiên bản"),
+    json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
+) -> None:
+    """Kiểm toán bắt buộc (LicenseAuditor + SecurityScanner) và đăng ký capability vào Private Registry (S-04)."""
+    if not json_output:
+        print_banner()
+
+    def _reject(code: str, msg: str, extra: dict | None = None) -> None:
+        if json_output:
+            err_body: dict = {"code": code, "message": msg}
+            if extra:
+                err_body.update(extra)
+            typer.echo(json.dumps({"ok": False, "error": err_body}, indent=2, ensure_ascii=False))
+        else:
+            console.print(f"[bold red]❌ {msg}[/bold red]")
+        raise typer.Exit(code=1)
+
+    try:
+        clean_id = validate_capability_id(capability_id.strip())
+    except ValueError as err:
+        _reject("INVALID_CAPABILITY_ID", str(err))
+
+    if not file_path.is_file():
+        _reject("FILE_NOT_FOUND", f"Tệp nguồn không tồn tại: {file_path}")
+    if file_path.suffix.lower() != ".py":
+        _reject("UNSUPPORTED_FILE", f"Chỉ chấp nhận tệp Python (.py), nhận được: {file_path.name}")
+
+    license_class = LicenseAuditor.classify(license_spdx)
+    if not LicenseAuditor.is_enterprise_safe(license_spdx):
+        _reject(
+            "LICENSE_REJECTED",
+            f"Fail-Closed (S-04): Giấy phép '{license_spdx}' ({license_class.value}) không thuộc nhóm PERMISSIVE cho SaaS/Enterprise.",
+            {"license": license_spdx, "license_class": license_class.value},
+        )
+
+    code_str = file_path.read_text(encoding="utf-8")
+    scanner = SecurityScanner()
+    verdict = scanner.scan_code(code_str, license_spdx=license_spdx, file_name=file_path.name)
+    if not verdict.is_safe or verdict.verdict == "FAIL":
+        _reject(
+            "SECURITY_AUDIT_FAILED",
+            f"Fail-Closed (S-04): Mã nguồn không vượt qua SecurityScanner (Score: {verdict.score}/5.0, Verdict: {verdict.verdict}).",
+            {
+                "score": verdict.score,
+                "verdict": verdict.verdict,
+                "findings": [f.model_dump() for f in verdict.findings],
+            },
+        )
+
+    dlp = ZeroTrustDLP()
+    clean_name = dlp.sanitize(name).clean_text.strip()
+    clean_desc = dlp.sanitize(description).clean_text.strip()
+    if not clean_name or not clean_desc:
+        _reject("VALIDATION_ERROR", "Tên (--name) và mô tả (--desc) không được để trống.")
+
+    registry = CapabilityRegistry()
+    manifest = CapabilityManifest(
+        capability_id=clean_id,
+        name=clean_name,
+        version=version_str.strip() or "1.0.0",
+        description=clean_desc,
+        source_repo=dlp.sanitize(source_repo).clean_text.strip() or "local",
+        commit_sha=commit_sha.strip() or "HEAD",
+        license=license_spdx.strip(),
+        license_class=license_class,
+        task_profiles=[p.strip() for p in profile if p.strip()],
+        entrypoint_code=code_str,
+        content_hash=CapabilityRegistry.compute_hash(code_str),
+        audit_verdict=verdict.verdict,
+        audit_score=verdict.score,
+    )
+    saved_dir = registry.register(manifest)
+
+    if json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "ok": True,
+                    "capability": manifest.model_dump(mode="json"),
+                    "path": str(saved_dir),
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+    else:
+        console.print(
+            f"[bold green]✅ Đã kiểm toán & đăng ký capability [cyan]{manifest.capability_id}[/cyan] "
+            f"(Score: {manifest.audit_score}/5.0, SHA-256: {manifest.content_hash[:12]}...)[/bold green]\n"
+            f"[dim]   Lưu tại: {saved_dir}[/dim]"
+        )
 
 
 def _load_existing_session_or_exit(session_id: str) -> tuple[SessionStorage, SessionState]:
