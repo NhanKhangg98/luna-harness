@@ -23,18 +23,27 @@ def test_openai_compatible_provider_init():
 
 
 def test_model_tier_registry_defaults():
-    """Verifies that default roles receive their designated tiered models."""
-    intake_llm = ModelTierRegistry.get_provider_for_role(AgentRole.INTAKE)
-    assert isinstance(intake_llm, GeminiProvider)
-    assert intake_llm.model == "gemini-2.5-flash"
+    """Verifies that default (paid) roles receive their designated Gemini 4 elemental tiered models."""
+    with patch.dict(os.environ, {"LUNA_TIER_PROFILE": "paid"}, clear=False):
+        intake_llm = ModelTierRegistry.get_provider_for_role(AgentRole.INTAKE)
+        assert isinstance(intake_llm, GeminiProvider)
+        assert intake_llm.model == "gemini-4-hydrogen"
 
-    reviewer_llm = ModelTierRegistry.get_provider_for_role(AgentRole.REVIEWER)
-    assert isinstance(reviewer_llm, GeminiProvider)
-    assert reviewer_llm.model == "gemini-1.5-pro"
+        reviewer_llm = ModelTierRegistry.get_provider_for_role(AgentRole.REVIEWER)
+        assert isinstance(reviewer_llm, GeminiProvider)
+        assert reviewer_llm.model == "gemini-4-neon"
 
-    planning_llm = ModelTierRegistry.get_provider_for_role(AgentRole.PLANNING)
-    assert isinstance(planning_llm, GeminiProvider)
-    assert planning_llm.model == "gemini-2.5-pro"
+        planning_llm = ModelTierRegistry.get_provider_for_role(AgentRole.PLANNING)
+        assert isinstance(planning_llm, GeminiProvider)
+        assert planning_llm.model == "gemini-4-neon"
+
+        plan_reviewer_llm = ModelTierRegistry.get_provider_for_role(AgentRole.PLANNING_REVIEWER)
+        assert isinstance(plan_reviewer_llm, GeminiProvider)
+        assert plan_reviewer_llm.model == "gemini-4-carbon"
+
+        breaker_llm = ModelTierRegistry.get_provider_for_role(AgentRole.BREAKER)
+        assert isinstance(breaker_llm, GeminiProvider)
+        assert breaker_llm.model == "gemini-4-argon"
 
 
 def test_model_tier_registry_env_override():
@@ -66,10 +75,11 @@ def test_delivery_manager_heterogeneous_agents():
         model="deepseek-r1",
         base_url="https://api.deepseek.com/v1",
     )
-    dm = DeliveryManager(reviewer_llm=custom_reviewer)
+    with patch.dict(os.environ, {"LUNA_TIER_PROFILE": "paid"}, clear=False):
+        dm = DeliveryManager(reviewer_llm=custom_reviewer)
 
-    # Subagents must have their distinct, independent LLMs
-    assert dm.reviewer_agent.llm == custom_reviewer
-    assert dm.reviewer_agent.llm.model == "deepseek-r1"
-    assert dm.intake_agent.llm.model == "gemini-2.5-flash"
-    assert dm.planning_agent.llm.model == "gemini-2.5-pro"
+        assert dm.reviewer_agent.llm == custom_reviewer
+        assert dm.reviewer_agent.llm.model == "deepseek-r1"
+        assert dm.intake_agent.llm.model == "gemini-4-hydrogen"
+        assert dm.planning_agent.llm.model == "gemini-4-neon"
+        assert dm.planning_reviewer_agent.llm.model == "gemini-4-carbon"

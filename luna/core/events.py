@@ -58,36 +58,50 @@ class HITLRequestedEvent(BaseEvent):
 class EventBus:
     """Pub-Sub Event Bus supporting both sync and async handlers for headless ports & adapters."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_history: int = 1000) -> None:
         self._subscribers: list[Callable[[BaseEvent], Any]] = []
         self._history: list[BaseEvent] = []
+        self._max_history = max_history
 
     def subscribe(self, callback: Callable[[BaseEvent], Any]) -> None:
         """Register a sync or async event listener."""
         self._subscribers.append(callback)
 
+    def _record(self, event: BaseEvent) -> None:
+        self._history.append(event)
+        if self._max_history > 0 and len(self._history) > self._max_history:
+            del self._history[: len(self._history) - self._max_history]
+
     def publish_sync(self, event: BaseEvent) -> None:
         """Publish an event synchronously to listeners."""
-        self._history.append(event)
+        self._record(event)
         for subscriber in self._subscribers:
             try:
                 res = subscriber(event)
                 if asyncio.iscoroutine(res):
-                    res.close()
-            except (RuntimeError, TypeError, ValueError) as err:
-                logger.debug("Sync subscriber error: %s", err)
+                    try:
+                        loop = asyncio.get_running_loop()
+                        loop.create_task(res)
+                    except RuntimeError:
+                        res.close()
+                        logger.warning(
+                            "EventBus.publish_sync skipped async subscriber %s (no running event loop)",
+                            getattr(subscriber, "__name__", repr(subscriber)),
+                        )
+            except Exception as err:  # noqa: BLE001 — isolate faulty subscribers from crashing pipeline
+                logger.warning("Sync subscriber error: %s", err)
 
     async def publish(self, event: BaseEvent) -> None:
         """Publish an event to all registered listeners."""
-        self._history.append(event)
+        self._record(event)
         tasks = []
         for subscriber in self._subscribers:
             try:
                 res = subscriber(event)
                 if asyncio.iscoroutine(res):
                     tasks.append(res)
-            except (RuntimeError, TypeError, ValueError) as err:
-                logger.debug("Async subscriber error: %s", err)
+            except Exception as err:  # noqa: BLE001 — isolate faulty subscribers from crashing pipeline
+                logger.warning("Async subscriber error: %s", err)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 

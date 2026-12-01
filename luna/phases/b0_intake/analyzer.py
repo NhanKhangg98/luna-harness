@@ -48,35 +48,66 @@ class IntakeAnalyzer:
         self.event_bus = event_bus or EventBus()
         self.threshold = threshold
 
-    def evaluate_verdict_sync(
+    def _compute_deterministic_gate(
         self,
         result: IntakeAnalysisResult,
-        session_id: str = "luna-intake-session",
-    ) -> IntakeAnalysisResult:
-        """DETERMINISTIC COMPUTATIONAL SCAFFOLD (SYNCHRONOUS):
+        session_id: str,
+    ) -> tuple[IntakeAnalysisResult, GateEvaluatedEvent]:
+        """DETERMINISTIC COMPUTATIONAL SCAFFOLD (C3):
 
-        Guarantees that weighted score and gate verdict are calculated
-        strictly by Python code, not LLM imagination.
+        Enforces strict 6-dimension integrity:
+        1. Requires all 6 canonical dimension keys (missing dimensions penalized at 1.0).
+        2. Ignores and flags duplicate or unknown dimension keys.
+        3. Caps inflated scores: score >= 3.5 with empty `captured` is capped at 2.0.
+        4. Divides strictly by full canonical weight sum (1.0).
         """
-        total_score = 0.0
-        total_weight = 0.0
+        seen_keys: set[str] = set()
+        integrity_warnings: list[str] = []
+        valid_dims_by_key: dict[str, tuple[float, list[str]]] = {}
 
         for dim in result.dimensions:
-            weight = DIMENSION_WEIGHTS.get(dim.dimension_key, 0.15)
-            total_score += dim.score * weight
-            total_weight += weight
+            key = dim.dimension_key
+            if key not in DIMENSION_WEIGHTS:
+                integrity_warnings.append(f"Unknown dimension_key '{key}' ignored.")
+                continue
+            if key in seen_keys:
+                integrity_warnings.append(f"Duplicate dimension_key '{key}' ignored.")
+                continue
+            seen_keys.add(key)
 
-        computed_weighted_score = round(total_score / total_weight, 2) if total_weight > 0 else 1.0
+            effective_score = dim.score
+            non_empty_captured = [c for c in dim.captured if str(c).strip()]
+            if effective_score >= 3.5 and not non_empty_captured:
+                effective_score = 2.0
+                dim.score = 2.0
+                integrity_warnings.append(
+                    f"Dimension '{key}' claimed score >= 3.5 with empty captured evidence; capped to 2.0."
+                )
+
+            valid_dims_by_key[key] = (effective_score, non_empty_captured)
+
+        missing_keys = [k for k in DIMENSION_WEIGHTS if k not in valid_dims_by_key]
+        if missing_keys:
+            integrity_warnings.append(
+                f"Missing required dimensions ({', '.join(missing_keys)}); penalized at 1.0 each."
+            )
+
+        total_score = 0.0
+        canonical_total_weight = sum(DIMENSION_WEIGHTS.values())
+        for key, weight in DIMENSION_WEIGHTS.items():
+            dim_score = valid_dims_by_key[key][0] if key in valid_dims_by_key else 1.0
+            total_score += dim_score * weight
+
+        computed_weighted_score = round(total_score / canonical_total_weight, 2) if canonical_total_weight > 0 else 1.0
         result.weighted_score = computed_weighted_score
 
-        if computed_weighted_score >= self.threshold:
+        if computed_weighted_score >= self.threshold and not missing_keys:
             result.verdict = IntakeVerdict.PASS
         elif computed_weighted_score >= 2.5:
             result.verdict = IntakeVerdict.WARN
         else:
             result.verdict = IntakeVerdict.FAIL
 
-        # Publish Gate Evaluated Event synchronously
         gate_event = GateEvaluatedEvent(
             session_id=session_id,
             gate_name="Readiness_Gate_6Dim",
@@ -86,11 +117,21 @@ class IntakeAnalyzer:
             summary=f"Intake Verdict: {result.verdict.value} (Score: {computed_weighted_score}/{self.threshold})",
             evidence={
                 "topic": result.topic,
-                "dimension_scores": {d.dimension_key: d.score for d in result.dimensions},
+                "dimension_scores": {k: (valid_dims_by_key[k][0] if k in valid_dims_by_key else 1.0) for k in DIMENSION_WEIGHTS},
+                "missing_dimensions": missing_keys,
+                "integrity_warnings": integrity_warnings,
             },
         )
-        self.event_bus.publish_sync(gate_event)
+        return result, gate_event
 
+    def evaluate_verdict_sync(
+        self,
+        result: IntakeAnalysisResult,
+        session_id: str = "luna-intake-session",
+    ) -> IntakeAnalysisResult:
+        """DETERMINISTIC COMPUTATIONAL SCAFFOLD (SYNCHRONOUS)."""
+        result, gate_event = self._compute_deterministic_gate(result, session_id=session_id)
+        self.event_bus.publish_sync(gate_event)
         return result
 
     async def evaluate_verdict(
@@ -98,8 +139,10 @@ class IntakeAnalyzer:
         result: IntakeAnalysisResult,
         session_id: str = "luna-intake-session",
     ) -> IntakeAnalysisResult:
-        """DETERMINISTIC COMPUTATIONAL SCAFFOLD (ASYNC):"""
-        return self.evaluate_verdict_sync(result, session_id=session_id)
+        """DETERMINISTIC COMPUTATIONAL SCAFFOLD (ASYNC): awaits EventBus publish cleanly."""
+        result, gate_event = self._compute_deterministic_gate(result, session_id=session_id)
+        await self.event_bus.publish(gate_event)
+        return result
 
     async def analyze(
         self,

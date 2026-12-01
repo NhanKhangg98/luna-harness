@@ -1,0 +1,411 @@
+"""Execution Sandbox Runtime Port & Adapters (Hexagonal Architecture — W2-03).
+
+Addresses:
+- C5 / OWASP LLM02 & LLM06: Never expose host API keys / secrets to target code under test.
+- H9 / A-05: Hard process-tree termination on Windows & POSIX to eliminate zombie/hung processes.
+- Multi-environment readiness: `HardenedLocalRuntime` for internal dev, `DockerSandboxRuntime`
+  for untrusted / CI / Enterprise environments (fail-closed when Docker is requested but unavailable).
+"""
+
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from abc import ABC, abstractmethod
+from pathlib import Path
+from uuid import uuid4
+
+from luna.execution.lifecycle.port_manager import PortManager
+from luna.execution.models import ServiceConfig, ServiceInstance
+
+SAFE_HOST_ENV_ALLOWLIST: frozenset[str] = frozenset({
+    "PATH",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "PATHEXT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "LANG",
+    "LC_ALL",
+    "PYTHONPATH",
+    "VIRTUAL_ENV",
+})
+
+SENSITIVE_ENV_MARKERS: tuple[str, ...] = (
+    "KEY",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "CREDENTIAL",
+    "AUTH",
+    "COOKIE",
+    "PRIVATE",
+)
+
+
+def build_sanitized_env(
+    port: int,
+    host: str,
+    extra_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Constructs a minimal allowlisted environment stripping all host secrets/API keys."""
+    sanitized: dict[str, str] = {}
+    for key in SAFE_HOST_ENV_ALLOWLIST:
+        val = os.environ.get(key)
+        if val is not None:
+            sanitized[key] = val
+
+    for key in list(sanitized.keys()):
+        upper_k = key.upper()
+        if any(marker in upper_k for marker in SENSITIVE_ENV_MARKERS):
+            sanitized.pop(key, None)
+
+    sanitized["PORT"] = str(port)
+    sanitized["HOST"] = host
+    sanitized["PYTHONUNBUFFERED"] = "1"
+    if extra_env:
+        sanitized.update(extra_env)
+    return sanitized
+
+
+def probe_tcp_port(host: str, port: int, timeout: float = 0.5) -> bool:
+    """Probes whether a TCP socket is accepting connections."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        try:
+            sock.connect((host, port))
+            return True
+        except (OSError, TimeoutError):
+            return False
+
+
+class BaseSandboxRuntime(ABC):
+    """Port interface for running a target service under controlled isolation."""
+
+    mode_name: str = "abstract"
+
+    @property
+    @abstractmethod
+    def server_logs(self) -> list[str]:
+        """Returns collected stdout/stderr log lines from the running service."""
+
+    @abstractmethod
+    def start(self, config: ServiceConfig) -> ServiceInstance:
+        """Boots the service inside the sandbox runtime and waits for readiness."""
+
+    @abstractmethod
+    def stop(self) -> None:
+        """Cleanly terminates and destroys the sandbox process/container."""
+
+
+class HardenedLocalRuntime(BaseSandboxRuntime):
+    """Hardened local process runtime for internal development environments."""
+
+    mode_name: str = "local-hardened"
+
+    def __init__(self) -> None:
+        self.process: subprocess.Popen | None = None
+        self.instance: ServiceInstance | None = None
+        self._stdout_logs: list[str] = []
+        self._stderr_logs: list[str] = []
+
+    @property
+    def server_logs(self) -> list[str]:
+        return self._stdout_logs + self._stderr_logs
+
+    def start(self, config: ServiceConfig) -> ServiceInstance:
+        if not config.port:
+            config.port = PortManager.get_free_port()
+
+        host = config.host
+        port = config.port
+        base_url = f"http://{host}:{port}"
+
+        cmd = list(config.command)
+        if not cmd:
+            entrypoint = config.entrypoint
+            if entrypoint.endswith(".py"):
+                cmd = [sys.executable, entrypoint]
+            elif ":" in entrypoint:
+                cmd = [sys.executable, "-m", "uvicorn", entrypoint, "--host", host, "--port", str(port)]
+            else:
+                cmd = [sys.executable, entrypoint]
+
+        env = build_sanitized_env(port=port, host=host, extra_env=config.env_vars)
+        start_time = time.time()
+        cwd = Path(config.working_dir).resolve()
+
+        popen_kwargs: dict = {
+            "cwd": str(cwd),
+            "env": env,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "text": True,
+            "bufsize": 1,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            popen_kwargs["start_new_session"] = True
+
+        self.process = subprocess.Popen(cmd, **popen_kwargs)
+
+        def _read_stream(stream, target_list: list[str]) -> None:
+            try:
+                for line in stream:
+                    target_list.append(line.rstrip())
+            except (ValueError, OSError):
+                pass
+
+        threading.Thread(target=_read_stream, args=(self.process.stdout, self._stdout_logs), daemon=True).start()
+        threading.Thread(target=_read_stream, args=(self.process.stderr, self._stderr_logs), daemon=True).start()
+
+        deadline = start_time + config.startup_timeout_seconds
+        is_ready = False
+
+        while time.time() < deadline:
+            ret_code = self.process.poll()
+            if ret_code is not None:
+                time.sleep(0.15)
+                err_logs = "\n".join(self.server_logs[-10:])
+                raise RuntimeError(
+                    f"Service crashed immediately on startup (Exit code: {ret_code}).\nLogs:\n{err_logs}"
+                )
+
+            if probe_tcp_port(host, port):
+                is_ready = True
+                break
+            time.sleep(0.2)
+
+        if not is_ready:
+            self.stop()
+            raise TimeoutError(
+                f"Service failed to open port {port} within {config.startup_timeout_seconds}s timeout.\n"
+                f"Logs: {self.server_logs[-5:]}"
+            )
+
+        elapsed = time.time() - start_time
+        self.instance = ServiceInstance(
+            pid=self.process.pid,
+            host=host,
+            port=port,
+            base_url=base_url,
+            is_alive=True,
+            startup_time_seconds=round(elapsed, 2),
+        )
+        return self.instance
+
+    def stop(self) -> None:
+        if not self.process:
+            return
+
+        pid = self.process.pid
+        try:
+            if os.name == "nt":
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    subprocess.run(
+                        ["taskkill", "/T", "/F", "/PID", str(pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5.0,
+                        check=False,
+                    )
+                    self.process.wait(timeout=1.0)
+            else:
+                try:
+                    os.killpg(os.getpgid(pid), signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    self.process.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(os.getpgid(pid), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    self.process.wait(timeout=1.0)
+        except OSError:
+            pass
+        finally:
+            if self.instance:
+                self.instance.is_alive = False
+            self.process = None
+
+
+class DockerSandboxRuntime(BaseSandboxRuntime):
+    """Containerized sandbox runtime for CI, Enterprise, and untrusted workloads (fail-closed)."""
+
+    mode_name: str = "docker-sandbox"
+
+    def __init__(
+        self,
+        image: str | None = None,
+        memory_limit: str = "512m",
+        cpu_limit: str = "1.0",
+        pids_limit: int = 128,
+        network_mode: str = "bridge",
+    ) -> None:
+        self.image = image or os.getenv("LUNA_DOCKER_IMAGE", "python:3.12-slim")
+        self.memory_limit = memory_limit
+        self.cpu_limit = cpu_limit
+        self.pids_limit = pids_limit
+        self.network_mode = network_mode
+        self.container_name: str | None = None
+        self.process: subprocess.Popen | None = None
+        self.instance: ServiceInstance | None = None
+        self._logs: list[str] = []
+
+    @property
+    def server_logs(self) -> list[str]:
+        return list(self._logs)
+
+    @staticmethod
+    def is_docker_available() -> bool:
+        if not shutil.which("docker"):
+            return False
+        try:
+            res = subprocess.run(
+                ["docker", "info"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+                check=False,
+            )
+            return res.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def build_docker_command(self, config: ServiceConfig, port: int, container_name: str) -> list[str]:
+        cwd = str(Path(config.working_dir).resolve())
+        cmd = [
+            "docker", "run",
+            "--rm",
+            "--name", container_name,
+            "--read-only",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--memory", self.memory_limit,
+            "--cpus", self.cpu_limit,
+            "--pids-limit", str(self.pids_limit),
+            "--network", self.network_mode,
+            "-v", f"{cwd}:/workspace:ro",
+            "-w", "/workspace",
+            "-e", f"PORT={port}",
+            "-e", "HOST=0.0.0.0",
+            "-e", "PYTHONUNBUFFERED=1",
+        ]
+        if self.network_mode != "none":
+            cmd.extend(["-p", f"127.0.0.1:{port}:{port}"])
+
+        for k, v in config.env_vars.items():
+            cmd.extend(["-e", f"{k}={v}"])
+
+        cmd.append(self.image)
+
+        if config.command:
+            cmd.extend(config.command)
+        elif config.entrypoint.endswith(".py"):
+            cmd.extend(["python", config.entrypoint])
+        elif ":" in config.entrypoint:
+            cmd.extend(["python", "-m", "uvicorn", config.entrypoint, "--host", "0.0.0.0", "--port", str(port)])
+        else:
+            cmd.extend(["python", config.entrypoint])
+        return cmd
+
+    def start(self, config: ServiceConfig) -> ServiceInstance:
+        if not self.is_docker_available():
+            raise RuntimeError(
+                "DockerSandboxRuntime (fail-closed): LUNA_SANDBOX_MODE=docker được yêu cầu nhưng Docker daemon "
+                "không khả dụng. Từ chối tự động hạ xuống chạy trực tiếp trên host."
+            )
+
+        if not config.port:
+            config.port = PortManager.get_free_port()
+
+        port = config.port
+        host = config.host
+        self.container_name = f"luna-sandbox-{uuid4().hex[:8]}"
+        cmd = self.build_docker_command(config, port=port, container_name=self.container_name)
+
+        start_time = time.time()
+        self.process = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+
+        def _collect(stream) -> None:
+            try:
+                for line in stream:
+                    self._logs.append(line.rstrip())
+            except (ValueError, OSError):
+                pass
+
+        threading.Thread(target=_collect, args=(self.process.stdout,), daemon=True).start()
+
+        deadline = start_time + config.startup_timeout_seconds
+        while time.time() < deadline:
+            if self.process.poll() is not None:
+                err_logs = "\n".join(self._logs[-10:])
+                raise RuntimeError(f"Docker sandbox exited prematurely:\n{err_logs}")
+            if self.network_mode == "none" or probe_tcp_port(host, port):
+                self.instance = ServiceInstance(
+                    pid=self.process.pid,
+                    host=host,
+                    port=port,
+                    base_url=f"http://{host}:{port}",
+                    is_alive=True,
+                    startup_time_seconds=round(time.time() - start_time, 2),
+                )
+                return self.instance
+            time.sleep(0.25)
+
+        self.stop()
+        raise TimeoutError(f"Docker sandbox failed to open port {port} within {config.startup_timeout_seconds}s.")
+
+    def stop(self) -> None:
+        if self.container_name:
+            try:
+                subprocess.run(
+                    ["docker", "rm", "-f", self.container_name],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5.0,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+            self.container_name = None
+        if self.process:
+            try:
+                self.process.terminate()
+                self.process.wait(timeout=2.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            self.process = None
+        if self.instance:
+            self.instance.is_alive = False
+
+
+def resolve_sandbox_runtime(mode: str | None = None) -> BaseSandboxRuntime:
+    """Resolves the configured sandbox runtime adapter via `LUNA_SANDBOX_MODE`."""
+    selected = (mode or os.getenv("LUNA_SANDBOX_MODE", "local")).strip().lower()
+    if selected in ("docker", "docker-sandbox"):
+        return DockerSandboxRuntime()
+    if selected in ("local", "local-hardened"):
+        return HardenedLocalRuntime()
+    raise ValueError(f"Unknown LUNA_SANDBOX_MODE '{selected}'. Use 'local' or 'docker'.")
