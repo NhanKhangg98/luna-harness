@@ -1,9 +1,8 @@
-"""Harness Adaptation Engine for External Capabilities.
+"""Capability Audit & Registration Engine for External Tools.
 
-Refactors and wraps external open-source code into standardized Luna Tools
-with Pydantic validation and Watchdog-guarded execution.
+Audits external open-source code for security vulnerabilities and license compliance,
+computes cryptographic SHA-256 hashes, and registers passing tools into Private Registry.
 Addresses:
-- Architectural Invariant 2: Infrastructure > Prompt (Watchdog wrap on all tool invocations)
 - Q-04: Grounded, vetted code replacing hallucinated dependencies
 """
 
@@ -17,7 +16,7 @@ from luna.core.watchdog import WatchdogTimer
 
 
 class CapabilityAdapterEngine:
-    """Transforms and hardens external logic into Luna-compliant capabilities."""
+    """Audits and registers external code snippets into the Private Vetted Registry."""
 
     def __init__(
         self,
@@ -40,8 +39,8 @@ class CapabilityAdapterEngine:
         task_profiles: list[str],
         parameters_schema: dict[str, Any] | None = None,
         commit_sha: str = "main-latest",
-    ) -> tuple[CapabilityManifest, bool, str]:
-        """Audits, refactors, and registers capability if safety criteria pass."""
+    ) -> tuple[CapabilityManifest | None, bool, str]:
+        """Audits and registers capability if security and license criteria pass."""
         # 1. Run Security & License Audit
         audit = self.scanner.scan_code(code_str, license_spdx=license_spdx)
         if not audit.is_safe:

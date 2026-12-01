@@ -10,6 +10,7 @@ from uuid import uuid4
 from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.gemini import GeminiProvider
 from luna.core.events import BaseEvent, EventBus, EventType
+from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.watchdog import WatchdogTimer
 
 
@@ -85,14 +86,15 @@ class BaseAgent(ABC):
             return result
 
         except Exception as err:
-            # Publish Task Failed
+            # Publish Task Failed with DLP-sanitized error text (never leak API keys or URL secrets)
+            safe_error = ZeroTrustDLP().sanitize(str(err)).clean_text
             failed_event = BaseEvent(
                 session_id=session_id,
                 event_type=EventType.TASK_FAILED,
                 payload={
                     "agent_id": self.agent_id,
                     "agent_name": self.name,
-                    "error": str(err),
+                    "error": safe_error,
                 },
             )
             await self.event_bus.publish(failed_event)

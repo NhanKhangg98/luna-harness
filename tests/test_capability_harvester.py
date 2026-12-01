@@ -93,13 +93,10 @@ def run_dynamic(user_payload: str):
 # ==========================================
 
 def test_github_harvester_offline_catalog():
-    """Verifies that offline curated capabilities are available when network is down."""
+    """Verifies fail-closed behavior (H11): offline fallback never fabricates non-existent GitHub repos."""
     harvester = GitHubHarvester()
     results = harvester.get_offline_curated_candidates("vietqr banking")
-    assert len(results) >= 1
-    assert "vietqr" in results[0].full_name.lower()
-    assert results[0].stars >= 500
-    assert LicenseAuditor.is_enterprise_safe(results[0].license_spdx) is True
+    assert results == []
 
 
 # ==========================================

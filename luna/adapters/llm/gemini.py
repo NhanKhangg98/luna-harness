@@ -15,7 +15,13 @@ T = TypeVar("T", bound=BaseModel)
 
 
 class GeminiProvider(BaseLLMProvider):
-    """Native Gemini Adapter using high-performance Async HTTP with Zero-Trust DLP."""
+    """Native Gemini Adapter using high-performance Async HTTP with Zero-Trust DLP.
+
+    Security Invariants (C6 / OWASP LLM02):
+    - Passes API key exclusively via `x-goog-api-key` HTTP header (never in URL query string).
+    - Sanitizes both user prompts and system prompts via ZeroTrustDLP.
+    - Redacts any secret/URL tokens before propagating HTTP errors.
+    """
 
     def __init__(
         self,
@@ -29,6 +35,22 @@ class GeminiProvider(BaseLLMProvider):
         self.base_url = base_url.rstrip("/")
         self.dlp = dlp or ZeroTrustDLP()
 
+    def _build_headers(self) -> dict[str, str]:
+        return {
+            "Content-Type": "application/json",
+            "x-goog-api-key": self.api_key,
+        }
+
+    def _build_endpoint(self) -> str:
+        return f"{self.base_url}/models/{self.model}:generateContent"
+
+    def _safe_http_error(self, err: Exception) -> RuntimeError:
+        """Sanitizes HTTP errors so API keys or query params can never leak to logs."""
+        sanitized = self.dlp.sanitize(str(err)).clean_text
+        if self.api_key:
+            sanitized = sanitized.replace(self.api_key, "[REDACTED_GEMINI_API_KEY]")
+        return RuntimeError(f"Gemini API request failed ({self.model}): {sanitized}")
+
     async def generate(
         self,
         prompt: str,
@@ -39,10 +61,8 @@ class GeminiProvider(BaseLLMProvider):
         if not self.api_key:
             raise ValueError("GEMINI_API_KEY is not set in environment or config.")
 
-        # Outbound Zero-Trust DLP sanitization
         clean_prompt = self.dlp.sanitize(prompt).clean_text
-
-        url = f"{self.base_url}/models/{self.model}:generateContent?key={self.api_key}"
+        url = self._build_endpoint()
 
         contents = []
         if system_prompt:
@@ -60,19 +80,22 @@ class GeminiProvider(BaseLLMProvider):
             },
         }
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            response = await client.post(url, json=payload)
-            response.raise_for_status()
-            data = response.json()
+        try:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                response = await client.post(url, headers=self._build_headers(), json=payload)
+                response.raise_for_status()
+                data = response.json()
+        except (httpx.HTTPStatusError, httpx.RequestError) as err:
+            raise self._safe_http_error(err) from None
 
-            try:
-                candidates = data.get("candidates", [])
-                if not candidates:
-                    return ""
-                parts = candidates[0].get("content", {}).get("parts", [])
-                return "".join([part.get("text", "") for part in parts])
-            except (KeyError, IndexError) as err:
-                raise RuntimeError(f"Unexpected Gemini API response structure: {data}") from err
+        try:
+            candidates = data.get("candidates", [])
+            if not candidates:
+                return ""
+            parts = candidates[0].get("content", {}).get("parts", [])
+            return "".join([part.get("text", "") for part in parts if not part.get("thought")])
+        except (KeyError, IndexError) as err:
+            raise RuntimeError(f"Unexpected Gemini API response structure: {data}") from err
 
     async def generate_structured(
         self,
@@ -85,18 +108,19 @@ class GeminiProvider(BaseLLMProvider):
         if not self.api_key:
             raise ValueError("GEMINI_API_KEY is not set in environment or config.")
 
-        url = f"{self.base_url}/models/{self.model}:generateContent?key={self.api_key}"
-
+        url = self._build_endpoint()
         json_schema = schema.model_json_schema()
+
+        # Outbound Zero-Trust DLP sanitization on BOTH system_prompt and user prompt
+        clean_sys = self.dlp.sanitize(system_prompt or "").clean_text
+        clean_prompt = self.dlp.sanitize(prompt).clean_text
+
         augmented_system = (
-            f"{system_prompt or ''}\n\n"
+            f"{clean_sys}\n\n"
             f"You MUST respond ONLY with valid JSON conforming strictly to this schema:\n"
             f"{json.dumps(json_schema, indent=2)}\n"
             f"Do NOT include markdown formatting or backticks like ```json. Return raw JSON only."
         )
-
-        # Outbound Zero-Trust DLP sanitization
-        clean_prompt = self.dlp.sanitize(prompt).clean_text
 
         contents = [
             {"role": "user", "parts": [{"text": f"SYSTEM INSTRUCTION:\n{augmented_system}\n\nUSER PROMPT:\n{clean_prompt}"}]}
@@ -106,33 +130,36 @@ class GeminiProvider(BaseLLMProvider):
             "contents": contents,
             "generationConfig": {
                 "temperature": temperature,
+                "maxOutputTokens": 8192,
                 "responseMimeType": "application/json",
             },
         }
 
-        async with httpx.AsyncClient(timeout=90.0) as client:
-            response = await client.post(url, json=payload)
-            response.raise_for_status()
-            data = response.json()
+        try:
+            async with httpx.AsyncClient(timeout=90.0) as client:
+                response = await client.post(url, headers=self._build_headers(), json=payload)
+                response.raise_for_status()
+                data = response.json()
+        except (httpx.HTTPStatusError, httpx.RequestError) as err:
+            raise self._safe_http_error(err) from None
 
-            candidates = data.get("candidates", [])
-            if not candidates:
-                raise RuntimeError("No candidates returned from Gemini.")
+        candidates = data.get("candidates", [])
+        if not candidates:
+            raise RuntimeError("No candidates returned from Gemini.")
 
-            raw_text = "".join(
-                [part.get("text", "") for part in candidates[0].get("content", {}).get("parts", [])]
-            ).strip()
+        raw_text = "".join(
+            [part.get("text", "") for part in candidates[0].get("content", {}).get("parts", []) if not part.get("thought")]
+        ).strip()
 
-            # Clean potential markdown wrapping if returned
-            raw_text = raw_text.removeprefix("```json")
-            raw_text = raw_text.removeprefix("```")
-            raw_text = raw_text.removesuffix("```")
-            raw_text = raw_text.strip()
+        raw_text = raw_text.removeprefix("```json")
+        raw_text = raw_text.removeprefix("```")
+        raw_text = raw_text.removesuffix("```")
+        raw_text = raw_text.strip()
 
-            try:
-                parsed_dict = json.loads(raw_text)
-                return schema.model_validate(parsed_dict)
-            except (json.JSONDecodeError, ValidationError) as err:
-                raise RuntimeError(
-                    f"Failed to validate Gemini structured output against {schema.__name__}.\nRaw text: {raw_text}"
-                ) from err
+        try:
+            parsed_dict = json.loads(raw_text)
+            return schema.model_validate(parsed_dict)
+        except (json.JSONDecodeError, ValidationError) as err:
+            raise RuntimeError(
+                f"Failed to validate Gemini structured output against {schema.__name__}.\nRaw text: {raw_text}"
+            ) from err

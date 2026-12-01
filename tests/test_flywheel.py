@@ -97,6 +97,7 @@ def test_golden_data_harvester_gate_filtering(tmp_path: Path):
         title="Low Score",
         status=PipelineStatus.COMPLETED,
         artifacts={
+            "requirement": "Xây dựng hệ thống thanh toán checkout với đầy đủ ràng buộc nghiệp vụ.",
             "intake_analysis": {
                 "topic": "Low",
                 "dimensions": [],
@@ -104,7 +105,7 @@ def test_golden_data_harvester_gate_filtering(tmp_path: Path):
                 "verdict": "PASS",
                 "follow_up_questions": [],
                 "next_steps": [],
-            }
+            },
         },
     )
     is_golden, reason = harvester.is_session_golden(low_score_session)
@@ -117,6 +118,7 @@ def test_golden_data_harvester_gate_filtering(tmp_path: Path):
         title="SAST Fail",
         status=PipelineStatus.COMPLETED,
         artifacts={
+            "requirement": "Xây dựng hệ thống thanh toán checkout với đầy đủ ràng buộc nghiệp vụ.",
             "intake_analysis": {
                 "topic": "Good Intake",
                 "dimensions": [],
@@ -141,6 +143,7 @@ def test_golden_data_harvester_gate_filtering(tmp_path: Path):
         title="Live Fail",
         status=PipelineStatus.COMPLETED,
         artifacts={
+            "requirement": "Xây dựng hệ thống thanh toán checkout với đầy đủ ràng buộc nghiệp vụ.",
             "intake_analysis": {
                 "topic": "Good Intake",
                 "dimensions": [],
@@ -159,13 +162,14 @@ def test_golden_data_harvester_gate_filtering(tmp_path: Path):
     assert not is_golden
     assert "Hacker khai thác" in reason
 
-    # 5. Verified Golden Session (All gates PASS)
+    # 5. Verified Golden Session (All gates PASS + full requirement + execution evidence)
     golden_session = SessionState(
         session_id="golden-01",
         title="Xây dựng hệ thống checkout chuẩn an toàn cao.",
         status=PipelineStatus.COMPLETED,
         current_phase=PhaseName.BUILD,
         artifacts={
+            "requirement": "Xây dựng hệ thống checkout chuẩn an toàn cao với VietQR, idempotency và kiểm thử tải.",
             "intake_analysis": {
                 "topic": "Checkout Feature",
                 "dimensions": [
@@ -194,6 +198,10 @@ def test_golden_data_harvester_gate_filtering(tmp_path: Path):
                 "approved": True,
                 "score": 4.6,
                 "architectural_risks": [],
+            },
+            "breaker_report": {
+                "sast_critical_count": 0,
+                "robustness_score": 4.8,
             },
         },
     )

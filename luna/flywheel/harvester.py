@@ -25,19 +25,30 @@ class GoldenDataHarvester:
         storage: SessionStorage | None = None,
         output_dir: Path | str = ".luna/golden_dataset",
         min_quality_score: float = 3.8,
+        require_execution_evidence: bool = True,
     ) -> None:
         self.storage = storage or SessionStorage()
         self.output_dir = Path(output_dir)
         self.min_quality_score = min_quality_score
+        self.require_execution_evidence = require_execution_evidence
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
     def is_session_golden(self, session: SessionState) -> tuple[bool, str]:
-        """Validates if a session meets all strict quality gate criteria for golden inclusion."""
+        """Validates if a session meets strict quality & anti-model-collapse criteria (H8)."""
+        # 0. Reject synthetic / offline demo sessions
+        if session.artifacts.get("synthetic") or getattr(session, "is_synthetic", False):
+            return False, "Phiên chạy ở chế độ synthetic/demo, cấm đưa vào Golden Dataset"
+
         # 1. Pipeline Status check
         if session.status != PipelineStatus.COMPLETED:
             return False, f"Trạng thái phiên chưa hoàn thành: {session.status.value}"
 
-        # 2. Intake Gate check
+        # 2. Full requirement provenance check (never train on 50-char truncated title!)
+        raw_req = str(session.artifacts.get("requirement", "")).strip()
+        if len(raw_req) < 20:
+            return False, "Thiếu artifacts['requirement'] đầy đủ (>= 20 ký tự); từ chối dùng title bị cắt ngắn"
+
+        # 3. Intake Gate check
         if "intake_analysis" not in session.artifacts:
             return False, "Thiếu artifact khảo sát intake_analysis"
 
@@ -51,7 +62,7 @@ class GoldenDataHarvester:
         except (ValueError, KeyError, TypeError):
             return False, "Dữ liệu intake không hợp lệ"
 
-        # 3. Independent Review Gate check (if present)
+        # 4. Independent Review Gate check (if present)
         if "independent_review" in session.artifacts:
             review = session.artifacts["independent_review"]
             if not review.get("approved"):
@@ -59,7 +70,7 @@ class GoldenDataHarvester:
             if review.get("critical_findings"):
                 return False, f"Tồn tại {len(review['critical_findings'])} lỗi nghiêm trọng trong review"
 
-        # 4. Planning Review Gate check (if present)
+        # 5. Planning Review Gate check (if present)
         if "planning_review" in session.artifacts:
             p_review = session.artifacts["planning_review"]
             if not p_review.get("approved"):
@@ -67,16 +78,22 @@ class GoldenDataHarvester:
             if p_review.get("architectural_risks"):
                 return False, f"Tồn tại rủi ro kiến trúc: {p_review['architectural_risks']}"
 
-        # 5. Breaker / SAST Gate check (if present)
-        if "breaker_report" in session.artifacts:
+        # 6. Execution evidence requirement (prevents LLM-only self-praise model collapse)
+        has_breaker = "breaker_report" in session.artifacts
+        has_live = "live_execution_report" in session.artifacts
+        if self.require_execution_evidence and not (has_breaker or has_live):
+            return False, "Thiếu bằng chứng thực thi thật (breaker_report hoặc live_execution_report)"
+
+        # 7. Breaker / SAST Gate check (if present)
+        if has_breaker:
             breaker = session.artifacts["breaker_report"]
             if breaker.get("sast_critical_count", 0) > 0:
                 return False, f"Phát hiện {breaker['sast_critical_count']} lỗ hổng SAST Critical"
             if breaker.get("robustness_score", 0.0) < self.min_quality_score:
                 return False, "Điểm Robustness Breaker thấp hơn tiêu chuẩn vàng"
 
-        # 6. Live Execution / Red Team Gate check (if present)
-        if "live_execution_report" in session.artifacts:
+        # 8. Live Execution / Red Team Gate check (if present)
+        if has_live:
             live_rep = session.artifacts["live_execution_report"]
             if live_rep.get("critical_exploits", 0) > 0:
                 return False, f"Phát hiện {live_rep['critical_exploits']} lỗ hổng Hacker khai thác"
@@ -94,7 +111,7 @@ class GoldenDataHarvester:
             return []
 
         samples: list[GoldenSample] = []
-        raw_req = str(session.artifacts.get("requirement", session.title))
+        raw_req = str(session.artifacts["requirement"])
 
         # 1. Intake Trajectory
         if "intake_analysis" in session.artifacts:

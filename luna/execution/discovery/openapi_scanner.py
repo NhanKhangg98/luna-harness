@@ -50,7 +50,7 @@ class OpenAPIScanner:
         """Probes live running server at /openapi.json."""
         url = f"{base_url.rstrip('/')}/openapi.json"
         try:
-            with httpx.Client(timeout=timeout) as client:
+            with httpx.Client(timeout=timeout, trust_env=False) as client:
                 resp = client.get(url)
                 if resp.status_code == 200:
                     return cls.from_openapi_schema(resp.json())

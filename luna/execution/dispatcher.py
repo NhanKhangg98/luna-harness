@@ -31,7 +31,7 @@ class LiveHTTPDispatcher:
 
         start_time = time.time()
         try:
-            client = self._custom_client or httpx.Client(timeout=self.timeout)
+            client = self._custom_client or httpx.Client(timeout=self.timeout, trust_env=False)
             try:
                 resp = client.request(
                     method=method,

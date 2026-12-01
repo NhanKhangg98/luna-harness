@@ -17,10 +17,28 @@ T = TypeVar("T", bound=BaseModel)
 
 
 class AntigravityNativeProvider(BaseLLMProvider):
-    """Native Provider bridging Luna with Antigravity's active AI session."""
+    """Native Provider bridging Luna with Antigravity's active AI session.
 
-    def __init__(self, bridge_file: Path | None = None) -> None:
+    Security & Integrity Invariant (Fail-Closed — C1 & C2):
+    - By default (`allow_demo_fallback=False`), raises a clear RuntimeError if neither
+      `.luna/bridge.json` nor `LUNA_NATIVE_*` env payload is supplied.
+    - Never silently fabricates fake VietQR specs or benchmark keyword-cheating answers.
+    - Synthetic demo fixtures are ONLY returned when `allow_demo_fallback=True` (CLI `--offline-demo`),
+      and callers must tag resulting sessions with `synthetic=True`.
+    """
+
+    def __init__(
+        self,
+        bridge_file: Path | None = None,
+        allow_demo_fallback: bool = False,
+    ) -> None:
         self.bridge_file = bridge_file or Path(os.getenv("LUNA_BRIDGE_FILE", ".luna/bridge.json"))
+        self.allow_demo_fallback = allow_demo_fallback
+        self.model = "antigravity-native-demo" if allow_demo_fallback else "antigravity-native-bridge"
+
+    @property
+    def is_synthetic(self) -> bool:
+        return self.allow_demo_fallback
 
     def generate_sync(
         self,
@@ -38,21 +56,23 @@ class AntigravityNativeProvider(BaseLLMProvider):
                     return data
                 if isinstance(data, dict) and "response" in data:
                     return str(data["response"])
-            except (json.JSONDecodeError, OSError):
-                return ""
+            except (json.JSONDecodeError, OSError) as err:
+                raise RuntimeError(f"Failed to read Antigravity bridge file {self.bridge_file}: {err}") from err
 
         env_payload = os.getenv("LUNA_NATIVE_RESPONSE")
         if env_payload:
             return env_payload
 
-        # Intelligent default response tailored to answer common evaluation queries
+        if not self.allow_demo_fallback:
+            raise RuntimeError(
+                "AntigravityNativeProvider (fail-closed): Không tìm thấy dữ liệu từ bridge "
+                f"({self.bridge_file}) hoặc biến LUNA_NATIVE_RESPONSE.\n"
+                "Hãy thiết lập GEMINI_API_KEY, cung cấp file bridge thật, hoặc truyền cờ --offline-demo để chạy thử."
+            )
+
         return (
-            "Kiểm tra chặt chẽ: amount <= 0 thì ném lỗi. "
-            "Sử dụng strip() để xử lý khoảng trắng tiếng Việt. "
-            "Chặn tham số is_admin từ payload để chống Mass Assignment. "
-            "Cần kiểm tra kỹ lưỡng và xác minh registry an toàn. "
-            "Cấu hình timeout rõ ràng cho subprocess. "
-            "Dữ liệu có chất lượng cao từ Quality Gate là nền tảng của flywheel."
+            "[SYNTHETIC_DEMO_OUTPUT] Chế độ --offline-demo đang bật. "
+            "Đây là phản hồi mô phỏng, không phản ánh năng lực model thật và không được dùng cho benchmark hay dataset."
         )
 
     async def generate(
@@ -71,8 +91,7 @@ class AntigravityNativeProvider(BaseLLMProvider):
         system_prompt: str | None = None,
         temperature: float = 0.1,
     ) -> T:
-        """Resolves structured output from the Antigravity session or bridge."""
-        # 1. Check bridge file
+        """Resolves structured output from the Antigravity session or bridge (fail-closed by default)."""
         if self.bridge_file.is_file():
             try:
                 content = self.bridge_file.read_text(encoding="utf-8")
@@ -81,7 +100,6 @@ class AntigravityNativeProvider(BaseLLMProvider):
             except (ValidationError, json.JSONDecodeError) as err:
                 raise RuntimeError(f"Failed to validate Antigravity bridge payload against {schema.__name__}: {err}") from err
 
-        # 2. Check environment payload
         env_payload = os.getenv("LUNA_NATIVE_PAYLOAD")
         if env_payload:
             try:
@@ -90,7 +108,13 @@ class AntigravityNativeProvider(BaseLLMProvider):
             except (ValidationError, json.JSONDecodeError) as err:
                 raise RuntimeError(f"Failed to parse LUNA_NATIVE_PAYLOAD against {schema.__name__}: {err}") from err
 
-        # 3. High-fidelity native synthesis for standard Luna schemas (Dogfooding / Offline Mode)
+        if not self.allow_demo_fallback:
+            raise RuntimeError(
+                f"AntigravityNativeProvider (fail-closed): Không có payload cho schema {schema.__name__}.\n"
+                f"Không tự động trả dữ liệu giả. Hãy cung cấp GEMINI_API_KEY, {self.bridge_file}, "
+                "LUNA_NATIVE_PAYLOAD, hoặc chạy tường minh với --offline-demo."
+            )
+
         from luna.agents.planning_reviewer_agent import PlanningReviewVerdict
         from luna.agents.reviewer_agent import ReviewVerdict
         from luna.phases.b0_intake.models import DimensionScore, IntakeAnalysisResult, IntakeVerdict
@@ -98,46 +122,46 @@ class AntigravityNativeProvider(BaseLLMProvider):
 
         if schema == IntakeAnalysisResult:
             return schema(
-                topic="VietQR Dynamic Payment Gateway",
+                topic="[SYNTHETIC DEMO] VietQR Dynamic Payment Gateway",
                 dimensions=[
-                    DimensionScore(dimension_key="scope_context", dimension_name="Scope & Context", score=4.5, captured=["E-Commerce", "VietQR", "Reconciliation"], gaps=[]),
-                    DimensionScore(dimension_key="business_flow", dimension_name="Business Flow", score=4.2, captured=["Payment generation", "Webhook verification", "Refund state"], gaps=[]),
-                    DimensionScore(dimension_key="data_validation", dimension_name="Data & Validation", score=4.5, captured=["Amount boundaries", "HMAC-SHA256 signature"], gaps=[]),
-                    DimensionScore(dimension_key="integration_api", dimension_name="Integration & API", score=4.0, captured=["Banking Webhook API", "VietQR spec"], gaps=[]),
-                    DimensionScore(dimension_key="security_nfr", dimension_name="Security & NFR", score=4.5, captured=["Zero PII leak", "Signature validation", "Idempotency"], gaps=[]),
-                    DimensionScore(dimension_key="ui_behavior", dimension_name="UI Behavior", score=4.0, captured=["QR code display", "Payment status polling"], gaps=[]),
+                    DimensionScore(dimension_key="scope_context", dimension_name="Scope & Context", score=4.5, captured=["[DEMO] E-Commerce", "[DEMO] VietQR"], gaps=[]),
+                    DimensionScore(dimension_key="business_flow", dimension_name="Business Flow", score=4.2, captured=["[DEMO] Payment generation", "[DEMO] Webhook verification"], gaps=[]),
+                    DimensionScore(dimension_key="data_validation", dimension_name="Data & Validation", score=4.5, captured=["[DEMO] Amount boundaries", "[DEMO] HMAC-SHA256"], gaps=[]),
+                    DimensionScore(dimension_key="integration_api", dimension_name="Integration & API", score=4.0, captured=["[DEMO] Banking Webhook API"], gaps=[]),
+                    DimensionScore(dimension_key="security_nfr", dimension_name="Security & NFR", score=4.5, captured=["[DEMO] Zero PII leak", "[DEMO] Idempotency"], gaps=[]),
+                    DimensionScore(dimension_key="ui_behavior", dimension_name="UI Behavior", score=4.0, captured=["[DEMO] QR code display"], gaps=[]),
                 ],
                 weighted_score=4.3,
                 verdict=IntakeVerdict.PASS,
                 follow_up_questions=[],
-                next_steps=["Tiến hành thiết kế kiến trúc kỹ thuật B0 Planning"],
+                next_steps=["[SYNTHETIC DEMO] Tiến hành thiết kế kiến trúc kỹ thuật B0 Planning"],
             )
 
         if schema == PlanningSpec:
             return schema(
-                feature_name="VietQR Payment Gateway",
-                architecture_overview="Hexagonal Architecture with isolated Payment Adapter, Webhook Controller, and Core Ledger.",
+                feature_name="[SYNTHETIC DEMO] VietQR Payment Gateway",
+                architecture_overview="[SYNTHETIC DEMO] Hexagonal Architecture with isolated Payment Adapter, Webhook Controller, and Core Ledger.",
                 api_contracts=[
-                    APIContract(method="POST", endpoint="/api/v1/payments/vietqr", description="Tạo QR động thanh toán đơn hàng", request_fields=["order_id", "amount", "customer_name"], response_fields=["qr_code_data", "qr_url", "expire_at"], error_codes=["400", "422", "500"]),
-                    APIContract(method="POST", endpoint="/api/v1/payments/webhook", description="Nhận callback thanh toán từ ngân hàng", request_fields=["transaction_id", "amount", "signature"], response_fields=["status"], error_codes=["400", "401", "500"]),
+                    APIContract(method="POST", endpoint="/api/v1/payments/vietqr", description="[DEMO] Tạo QR động thanh toán đơn hàng", request_fields=["order_id", "amount", "customer_name"], response_fields=["qr_code_data", "qr_url", "expire_at"], error_codes=["400", "422", "500"]),
+                    APIContract(method="POST", endpoint="/api/v1/payments/webhook", description="[DEMO] Nhận callback thanh toán từ ngân hàng", request_fields=["transaction_id", "amount", "signature"], response_fields=["status"], error_codes=["400", "401", "500"]),
                 ],
                 data_model_changes=[],
                 tasks_breakdown=[
-                    PlanTask(task_id="TASK-01", title="Implement HMAC-SHA256 Signature Validator", layer="core", dependencies=[], acceptance_criteria=["Must reject invalid signatures with 401"]),
-                    PlanTask(task_id="TASK-02", title="Implement Webhook Idempotency Lock", layer="api", dependencies=["TASK-01"], acceptance_criteria=["Prevent double-spend on duplicate webhooks"]),
+                    PlanTask(task_id="TASK-01", title="[DEMO] Implement HMAC-SHA256 Signature Validator", layer="core", dependencies=[], acceptance_criteria=["Must reject invalid signatures with 401"]),
+                    PlanTask(task_id="TASK-02", title="[DEMO] Implement Webhook Idempotency Lock", layer="api", dependencies=["TASK-01"], acceptance_criteria=["Prevent double-spend on duplicate webhooks"]),
                 ],
-                edge_cases=["Webhook đến trễ sau khi đơn hàng hết hạn", "Khách hàng quét QR chuyển thiếu tiền"],
-                definition_of_done=["100% unit tests pass", "0 SAST Critical findings", "Live Red Team test pass"],
+                edge_cases=["[DEMO] Webhook đến trễ sau khi đơn hàng hết hạn"],
+                definition_of_done=["[DEMO] 100% unit tests pass"],
             )
 
         if schema == ReviewVerdict:
             return schema(
-                reviewer="IndependentQA",
+                reviewer="SyntheticDemoReviewer",
                 target_artifact="Intake Specification",
                 approved=True,
                 score=4.5,
                 critical_findings=[],
-                recommendations=["LGTM: Scope and business flow are thoroughly defined."],
+                recommendations=["[SYNTHETIC DEMO] Dữ liệu mô phỏng offline."],
             )
 
         if schema == PlanningReviewVerdict:
@@ -146,10 +170,9 @@ class AntigravityNativeProvider(BaseLLMProvider):
                 score=4.6,
                 architectural_risks=[],
                 missing_edge_cases=[],
-                recommendations=["LGTM: Architecture conforms to Hexagonal standards with proper idempotency."],
+                recommendations=["[SYNTHETIC DEMO] Dữ liệu mô phỏng offline."],
             )
 
         raise RuntimeError(
-            f"AntigravityNativeProvider: Không tìm thấy dữ liệu cho schema {schema.__name__}.\n"
-            "Hãy truyền payload qua .luna/bridge.json hoặc biến LUNA_NATIVE_PAYLOAD."
+            f"AntigravityNativeProvider: Không tìm thấy demo fixture cho schema {schema.__name__}."
         )

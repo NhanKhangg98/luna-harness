@@ -19,6 +19,7 @@ from luna.adapters.cli.console import (
     print_banner,
 )
 from luna.adapters.llm.antigravity import AntigravityNativeProvider
+from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.gemini import GeminiProvider
 from luna.agents import BusinessQAAgent, RedTeamHackerAgent
 from luna.agents.delivery_manager import DeliveryManager
@@ -93,6 +94,40 @@ def doctor() -> None:
     console.print("\n[bold green]✨ Hệ thống LUNA-HARNESS sẵn sàng vận hành![/bold green]")
 
 
+def _resolve_cli_provider(
+    provider_name: str,
+    offline_demo: bool = False,
+    model: str | None = None,
+) -> BaseLLMProvider:
+    """Fail-closed provider resolution (C1/C2): never silently returns fake data when API key is missing."""
+    if offline_demo:
+        console.print(
+            "[bold yellow]⚠️ [SYNTHETIC DEMO MODE] Đang chạy mô phỏng (--offline-demo). "
+            "Phiên sẽ gắn nhãn synthetic và bị loại khỏi Golden Dataset.[/bold yellow]"
+        )
+        return AntigravityNativeProvider(allow_demo_fallback=True)
+
+    normalized = provider_name.strip().lower()
+    if normalized in ("native", "antigravity"):
+        return AntigravityNativeProvider(allow_demo_fallback=False)
+
+    if normalized in ("auto", "gemini"):
+        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        if not api_key:
+            console.print(
+                "[bold red]❌ Fail-Closed: GEMINI_API_KEY chưa được cấu hình.[/bold red]\n"
+                "  Luna từ chối tự động trả dữ liệu giả. Chọn 1 trong 3 cách:\n"
+                "  1. Thiết lập `GEMINI_API_KEY` trong `.env`.\n"
+                "  2. Dùng `luna evaluate <payload.json>` từ IDE Agent.\n"
+                "  3. Truyền tường minh `--offline-demo` để xem mô phỏng."
+            )
+            raise typer.Exit(code=1)
+        return GeminiProvider(api_key=api_key, model=model)
+
+    console.print(f"[red]❌ Provider không hợp lệ: '{provider_name}'. Dùng 'auto', 'gemini', hoặc 'native'.[/red]")
+    raise typer.Exit(code=1)
+
+
 @app.command()
 def intake(
     input_text: str = typer.Argument(
@@ -122,6 +157,11 @@ def intake(
         "-p",
         help="LLM Provider: 'auto', 'gemini', hoặc 'native'",
     ),
+    offline_demo: bool = typer.Option(
+        False,
+        "--offline-demo",
+        help="Chạy mô phỏng offline không cần API key (gắn nhãn synthetic)",
+    ),
 ) -> None:
     """Phân tích yêu cầu đầu vào theo 6 chiều và kiểm tra Gate Readiness."""
     print_banner()
@@ -133,6 +173,8 @@ def intake(
         console.print(f"[dim]Đọc yêu cầu từ file: {path.resolve()}[/dim]")
         content = path.read_text(encoding="utf-8")
 
+    llm_provider = _resolve_cli_provider(provider_name, offline_demo=offline_demo)
+
     async def _run() -> None:
         storage = SessionStorage()
         session = SessionState(title=content[:50].strip() + ("..." if len(content) > 50 else ""))
@@ -142,26 +184,12 @@ def intake(
         event_bus = EventBus()
         event_bus.subscribe(console_event_listener)
 
-        # Audit listener to log events to session audit trace
-        async def _storage_event_listener(event):
+        def _storage_event_listener(event):
             storage.append_event(session.session_id, event)
 
         event_bus.subscribe(_storage_event_listener)
 
         watchdog = WatchdogTimer(default_timeout_seconds=float(os.getenv("LUNA_WATCHDOG_TIMEOUT", "300")))
-
-        # Determine LLM Provider
-        if provider_name == "native":
-            llm_provider = AntigravityNativeProvider()
-        elif provider_name == "gemini":
-            llm_provider = GeminiProvider()
-        else:
-            # Auto: use Gemini if API key set, else Native
-            if os.getenv("GEMINI_API_KEY"):
-                llm_provider = GeminiProvider()
-            else:
-                llm_provider = AntigravityNativeProvider()
-
         analyzer = IntakeAnalyzer(llm=llm_provider, event_bus=event_bus, threshold=threshold)
 
         with console.status("[bold magenta]🌙 Luna Agent đang phân tích 6 chiều yêu cầu...[/bold magenta]"):
@@ -174,6 +202,8 @@ def intake(
 
         # Update and persist session state
         session.status = PipelineStatus.COMPLETED if result.verdict.value == "PASS" else PipelineStatus.RUNNING
+        if getattr(llm_provider, "is_synthetic", False):
+            session.artifacts["synthetic"] = True
         session.artifacts["intake_analysis"] = result.model_dump()
         session.gate_results["Readiness_Gate_6Dim"] = {
             "score": result.weighted_score,
@@ -339,7 +369,12 @@ def run(
         "auto",
         "--provider",
         "-p",
-        help="Nhà cung cấp LLM: 'gemini', 'antigravity', hoặc 'auto'",
+        help="Nhà cung cấp LLM: 'gemini', 'native', hoặc 'auto'",
+    ),
+    offline_demo: bool = typer.Option(
+        False,
+        "--offline-demo",
+        help="Chạy mô phỏng offline không cần API key (gắn nhãn synthetic)",
     ),
 ) -> None:
     """Delivery Manager điều phối luồng Multi-Agent từ Khảo sát (Intake) sang Kế hoạch (Planning)."""
@@ -350,6 +385,8 @@ def run(
     if path.is_file():
         console.print(f"[dim]Đọc yêu cầu từ file: {path.resolve()}[/dim]")
         content = path.read_text(encoding="utf-8")
+
+    llm = _resolve_cli_provider(provider, offline_demo=offline_demo)
 
     async def _run() -> None:
         storage = SessionStorage()
@@ -363,10 +400,6 @@ def run(
 
         event_bus.subscribe(_storage_event_listener)
 
-        if provider == "antigravity" or not os.getenv("GEMINI_API_KEY"):
-            llm = AntigravityNativeProvider()
-        else:
-            llm = GeminiProvider()
         manager = DeliveryManager(
             llm=llm,
             event_bus=event_bus,
@@ -774,14 +807,16 @@ def benchmark_model_command(
         target_url = base_url or ("http://localhost:8000/v1" if provider == "vllm" else "http://localhost:11434/v1")
         llm = OpenAICompatibleProvider(api_key=os.getenv("OPENAI_API_KEY", "dummy"), model=model, base_url=target_url)
     elif provider == "antigravity":
-        llm = AntigravityNativeProvider()
+        llm = AntigravityNativeProvider(allow_demo_fallback=False)
     else:
-        api_key = os.getenv("GEMINI_API_KEY", "")
+        api_key = os.getenv("GEMINI_API_KEY", "").strip()
         if not api_key:
-            console.print("[yellow]⚠️ GEMINI_API_KEY chưa cấu hình; chuyển sang dùng Antigravity Native Engine...[/yellow]")
-            llm = AntigravityNativeProvider()
-        else:
-            llm = GeminiProvider(api_key=api_key, model=model)
+            console.print(
+                "[bold red]❌ Fail-Closed: GEMINI_API_KEY chưa được cấu hình.[/bold red]\n"
+                "  Benchmark từ chối tự chuyển sang câu trả lời dựng sẵn. Hãy cấu hình GEMINI_API_KEY hoặc dùng `-p ollama/vllm`."
+            )
+            raise typer.Exit(code=1)
+        llm = GeminiProvider(api_key=api_key, model=model)
 
     runner = PainBenchmarkRunner()
 

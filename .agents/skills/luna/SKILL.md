@@ -70,10 +70,35 @@ Luna will:
 4. Display the Rich console dashboard.
 5. Persist the session snapshot to `.luna/sessions/`.
 
-## 3. Multi-Agent Pipeline & B0 Planning Orchestration
-- Use `python -m luna.cli run "<requirement>"` to let the `DeliveryManager` coordinate:
-  - `IntakeAgent`: 6-dimension discovery and gap analysis.
-  - `ReviewerAgent`: Independent QA audit on intake (running in an isolated thread/context).
-  - `PlanningAgent`: Technical blueprint, Clean Architecture, API contracts, database models, WBS tasks.
-  - `PlanningReviewerAgent`: Independent adversarial architecture audit (gate check before build).
+## 3. Hard Stage-Gate Protocol (NON-NEGOTIABLE — Infrastructure > Prompt)
+
+Any AI / IDE Agent operating under LUNA-HARNESS **MUST STRICTLY OBEY** this ordered gate sequence. **Jumping directly from B0 Intake to Build (editing source code) is a CRITICAL protocol violation.**
+
+1. **Gate 1 — B0 Intake (6 Dimensions):**
+   - Extract all 6 dimensions honestly and execute `python -m luna.cli evaluate .luna/bridge.json`.
+   - If verdict is `WARN` or `FAIL` (< 3.50): **STOP** and ask clarifying questions until `PASS` (>= 3.50).
+   - *Important:* An Intake `PASS` **ONLY** authorizes transitioning to **B0 Planning** — NEVER to Build/Code!
+2. **Gate 2 — B0 Planning (`PlanningSpec`):**
+   - Produce a complete `PlanningSpec` covering: Architecture Overview, API/CLI Contracts, Data Model Changes, Granular WBS (`PlanTask` with `task_id`, `title`, `layer`, `dependencies`, `acceptance_criteria`), Edge Cases, and Definition of Done.
+   - Split large changes into small, independent **Waves / Commits** (never bundle unrelated phases into a single massive commit).
+3. **Gate 3 — Adversarial Planning Review & Bezos Door HITL (HARD STOP):**
+   - Run an independent adversarial critique identifying architectural risks, breaking changes, and unverified assumptions.
+   - Classify the decision door:
+     - **Type-1 One-Way Door** (schema changes, public API/CLI contracts, security boundaries, breaking defaults): **HARD STOP at `HITL_PENDING`**. Do NOT call `edit_file` / `write_file` on source code until the Owner/Lead explicitly replies `approve` (or edits the plan).
+     - **Type-2 Two-Way Door** (isolated internal refactor with zero contract change): may proceed only after stating the plan clearly.
+4. **Gate 4 — Wave-Based Build & Adversarial Verification:**
+   - Execute **one Wave at a time**.
+   - **Anti-Green-Bar-Illusion Rule (Q-06):** Never write happy-path mock-only tests. Every Wave MUST include **Negative & Adversarial Tests** (path traversal, missing keys / fail-closed, secret redaction, invalid inputs, boundary/stagnation cases) AND run `luna break` (SAST) on modified Python files.
+   - **Zero-Silent-Skip & Escalation Rule (Q-09 / O-05):**
+     - NEVER filter out or silently skip any test file when reporting verification results — always run the FULL test suite and report every pass, fail, or skip verbatim.
+     - Every Gate report MUST include two explicit sections: **"Đã chạy thật"** and **"Bị chặn / Chưa chạy được"**.
+     - If ANY live check, server startup, API call, or environment credential fails, is missing, or requires elevated execution/bypass: **STOP, report the exact error/cause transparently, and ask the Owner's permission before bypassing or deferring it.**
+   - **Stop at the end of every Wave** to let the Owner review `git diff` before committing or starting the next Wave.
+5. **Mid-Flight Scope Changes vs Rework vs Bug Tickets:**
+   - In-flight defect against approved spec (within `max_rework_rounds`): use **Bounded Rework Loop**.
+   - Mid-flight scope/architecture change after sign-off: raise a **Change Request (CR)** — never silently fold scope creep into Build.
+   - Post-merge / escaped defect or out-of-scope bug: log a **Bug Ticket** for Triage rather than bypassing gates.
+
+## 4. Multi-Agent Pipeline & Session CLI
+- Use `python -m luna.cli run "<requirement>"` to let `DeliveryManager` orchestrate Intake → Blind Review → Planning → Architecture Review with Bounded Rework & HITL checkpoints.
 - View stored sessions and audit traces: `python -m luna.cli sessions` or `python -m luna.cli show <session_id>`.

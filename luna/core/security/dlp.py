@@ -41,14 +41,31 @@ class ZeroTrustDLP:
         "GITHUB_TOKEN": re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{36,}\b"),
         "AWS_KEY_ID": re.compile(r"\b(AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}\b"),
         "BEARER_TOKEN": re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*"),
+        "URL_SECRET_PARAM": re.compile(r"(?i)([?&](?:key|api_key|apikey|token|access_token)=)([^&\s'\"]+)"),
         "PRIVATE_KEY": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |)PRIVATE KEY-----"),
-        
+
         # PII (Personally Identifiable Information)
         "EMAIL": re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
         "VN_PHONE": re.compile(r"(?:\+84|0)(?:3[2-9]|5[689]|7[06-9]|8[1-9]|9[0-9])\d{7}\b"),
         "VN_CCCD": re.compile(r"(?i)(?:CCCD|CMND|căn cước|cmnd)[\s:]*([0-9]{9,12})\b"),
         "CREDIT_CARD": re.compile(r"\b(?:\d{4}[ -]?){3}\d{4}\b"),
     }
+
+    @staticmethod
+    def _passes_luhn(digits: str) -> bool:
+        """Validates a 16-digit sequence against Luhn checksum to avoid order-ID false positives."""
+        nums = [int(ch) for ch in digits if ch.isdigit()]
+        if len(nums) != 16:
+            return False
+        checksum = 0
+        parity = len(nums) % 2
+        for i, n in enumerate(nums):
+            if i % 2 == parity:
+                n *= 2
+                if n > 9:
+                    n -= 9
+            checksum += n
+        return checksum % 10 == 0
 
     def __init__(self, custom_patterns: dict[str, Pattern[str]] | None = None) -> None:
         self.patterns = dict(self.PATTERNS)
@@ -70,15 +87,29 @@ class ZeroTrustDLP:
         redacted_items: list[RedactedItem] = []
 
         for entity_type, pattern in self.patterns.items():
-            # For patterns with capture groups (like CCCD prefix), handle specially
             matches = list(pattern.finditer(sanitized_text))
             if not matches:
                 continue
 
             for match in reversed(matches):
                 matched_val = match.group(0)
-                # If capture group exists, redact only the group
-                if match.lastindex and match.lastindex >= 1:
+                if entity_type == "CREDIT_CARD" and not self._passes_luhn(matched_val):
+                    continue
+
+                if entity_type == "URL_SECRET_PARAM" and match.lastindex and match.lastindex >= 2:
+                    target_val = match.group(2)
+                    placeholder = "[REDACTED_URL_SECRET]"
+                    start = match.start(2)
+                    end = match.end(2)
+                    sanitized_text = sanitized_text[:start] + placeholder + sanitized_text[end:]
+                    redacted_items.append(
+                        RedactedItem(
+                            entity_type=entity_type,
+                            masked_value=placeholder,
+                            preview=self._mask_preview(target_val),
+                        )
+                    )
+                elif match.lastindex and match.lastindex >= 1:
                     target_val = match.group(1)
                     placeholder = f"[REDACTED_{entity_type}]"
                     start = match.start(1)

@@ -8,6 +8,7 @@ Architectural Layer:
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,17 @@ from pydantic import ValidationError
 
 from luna.core.events import BaseEvent
 from luna.core.state import SessionState
+
+SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def validate_session_id(session_id: str) -> str:
+    """Validates session_id strictly to prevent path traversal attacks (C7)."""
+    if not session_id or not SESSION_ID_PATTERN.match(session_id):
+        raise ValueError(
+            f"Invalid session_id '{session_id}'. Only alphanumeric, '_', and '-' (1-64 chars) are allowed."
+        )
+    return session_id
 
 
 class SessionStorage:
@@ -28,12 +40,20 @@ class SessionStorage:
             self.storage_dir = Path(env_dir)
 
         self.storage_dir.mkdir(parents=True, exist_ok=True)
+        self._resolved_root = self.storage_dir.resolve()
+
+    def _safe_path(self, session_id: str, suffix: str) -> Path:
+        clean_id = validate_session_id(session_id)
+        target = (self.storage_dir / f"{clean_id}{suffix}").resolve()
+        if not target.is_relative_to(self._resolved_root):
+            raise ValueError(f"Path traversal detected for session_id '{session_id}'.")
+        return target
 
     def _session_file(self, session_id: str) -> Path:
-        return self.storage_dir / f"{session_id}.json"
+        return self._safe_path(session_id, ".json")
 
     def _events_file(self, session_id: str) -> Path:
-        return self.storage_dir / f"{session_id}.events.jsonl"
+        return self._safe_path(session_id, ".events.jsonl")
 
     def save(self, session: SessionState) -> Path:
         """Saves session state snapshot as JSON."""
