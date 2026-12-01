@@ -1,4 +1,4 @@
-# 🌙 LUNA-HARNESS (`v0.2.0`)
+# 🌙 LUNA-HARNESS (`v0.3.0`)
 > **Lukas Native AI Harness** — Lớp Điều Phối & Kiểm Soát Chất Lượng Tất Định (*Headless Deterministic Governance, Verification & Bounded Rework Control Plane*) cho quy trình phát triển phần mềm AI-Native.
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
@@ -17,15 +17,17 @@
 
 ---
 
-## 🧭 Trạng Thái Thực Tế (`v0.2.0`) — Minh Bạch Mã Nguồn vs Lộ Trình
+## 🧭 Trạng Thái Thực Tế (`v0.3.0`) — Minh Bạch Mã Nguồn vs Lộ Trình
 
 | Nhóm Năng Lực | Trạng Thái Thực Tế | Ghi Chú |
 |---|---|---|
 | **B0 Intake (6 chiều) → Blind Review → B0 Planning → Architecture Review → Bezos Door HITL** | ✅ **Đã nối trong `DeliveryManager`** | Có Bounded Rework (`max_rework_rounds=2`), Reflexion, Circuit Breaker, HITL checkpoint pause/resume (`approve`/`feedback`/`reject`/`resume`), exit code CI (`0/1/2`). |
+| **CR/Bug Ticket Lifecycle (`luna cr`, `luna bug`) & `PlanTask` Execution Tracker (`luna task`)** | ✅ **Hoạt động (`v0.3.0`)** | Lưu `.luna/tickets/` + `task_executions` trong session (ghi nguyên tử `filelock`), cưỡng chế cứng DAG + `--evidence` (`Q-06`/`Q-09`/`L-04`), hỗ trợ `--json` (`T-05`) và hiển thị trong `luna show`. |
+| **MCP Server Wrapper (`luna mcp serve`)** | ✅ **Hoạt động (`v0.3.0`, extra `[mcp]`)** | Giao thức `stdio` local qua SDK `mcp` (`FastMCP`), 7 tool Governance/Verification tối giản (`T-01`), khóa cứng `workspace_root` (`T-03`), chặn AI tự duyệt Type-1 CR (`A-01`), zero stdout pollution. |
 | **SAST Security Gate (`luna break`), Test Integrity (`luna verify-tests`), Live QA & Red Team (`luna test-live`)** | ✅ **CLI độc lập + gắn `--session-id`** | Chạy thực tế qua `HardenedLocalRuntime` (env allowlist + kill tree) hoặc `DockerSandboxRuntime` (fail-closed khi chưa bật Docker daemon). |
-| **Capability Harvester & Security Audit (`luna harvest`, `audit-code`, `registry-list`)** | ✅ **CLI độc lập** | Chặn license `UNKNOWN`, lọc `max_age_days`, dùng chung nguồn tính điểm `SASTScanner`. |
+| **Capability Registry & Session Ops (`luna harvest`, `audit-code`, `register-capability`, `registry-list`, `sessions --delete`)** | ✅ **CLI độc lập (`v0.3.0`)** | `register-capability` bắt buộc `LicenseAuditor` + `SecurityScanner` + chống path traversal `capability_id`; `sessions --delete` chặn xóa phiên `HITL_PENDING` / còn CR-BUG mở khi thiếu `--force`. |
 | **Golden Data Flywheel & LoRA Fine-Tuning (`harvest-golden`, `export-dataset`, `benchmark`)** | ❄️ **Tạm đóng băng (Experimental)** | Tránh Model Collapse cho tới khi đủ phiên chạy thật có bằng chứng thực thi (`breaker_report`/`live_execution_report`). |
-| **Builder/Verify/Release Agents, CR/Bug Tickets, `PlanTask` Tracker, MCP Server** | 🚧 **Backlog `v0.3`** | Chưa nằm trong pipeline hiện tại (xem [docs/ROADMAP.md](docs/ROADMAP.md)). |
+| **Benchmark ngoài repo (P0 A/B), `TaskProfileRouter` auto-wiring, chạy song song QA/RedTeam/SAST, `b5_build` Agent** | 🚧 **Backlog `v0.3.1 / v0.4`** | Chưa nằm trong pipeline hiện tại (xem [docs/ROADMAP.md](docs/ROADMAP.md)). |
 
 ---
 
@@ -47,7 +49,16 @@ python -m luna.cli run "Demo VietQR" --offline-demo --session-id demo-01
 python -m luna.cli show demo-01 --debate
 python -m luna.cli approve demo-01 --reason "Lead phê duyệt Type-1 Door" --offline-demo
 
-# 4. Kiểm toán an ninh & xác minh thực thi
+# 4. Theo dõi PlanTask, Change Request & Bug Ticket (có `--json` cho CI/Agent)
+python -m luna.cli task init demo-01 --json
+python -m luna.cli task done demo-01 TASK-01 --evidence "pytest: 100% passed" --json
+python -m luna.cli cr create --title "Thêm OAuth2" --desc "Đổi xác thực" --session-id demo-01 --json
+python -m luna.cli bug create --title "Lỗi 500" --desc "Payload rỗng" --severity HIGH --json
+
+# 5. Cắm vào IDE Agent qua MCP Server (stdio local — cài `pip install -e ".[mcp]"`)
+python -m luna.cli mcp serve --workspace .
+
+# 6. Kiểm toán an ninh & xác minh thực thi
 python -m luna.cli break path/to/service.py --session-id demo-01
 python -m luna.cli test-live examples/vietqr_service.py --sandbox local --session-id demo-01
 python -m luna.cli verify-tests snapshot tests --session-id demo-01

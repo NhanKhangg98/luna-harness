@@ -71,9 +71,47 @@ app = typer.Typer(
     help="🌙 LUNA-HARNESS: Lukas Native AI Delivery & Control Engine",
     add_completion=False,
 )
+mcp_app = typer.Typer(
+    help="🔌 MCP Server Wrapper (stdio local) kết nối IDE Agents vào Control Plane của Luna (T-04/T-05).",
+    add_completion=False,
+)
 app.add_typer(task_app, name="task")
 app.add_typer(cr_app, name="cr")
 app.add_typer(bug_app, name="bug")
+app.add_typer(mcp_app, name="mcp")
+
+
+@mcp_app.command("serve")
+def mcp_serve_command(
+    workspace: Path = typer.Option(
+        Path("."),
+        "--workspace",
+        "-w",
+        help="Thư mục gốc workspace được phép truy cập (khóa cứng chống path traversal T-03)",
+    ),
+    allow_exec: bool = typer.Option(
+        False,
+        "--allow-exec",
+        help="Tùy chọn tường minh cho phép thao tác thực thi (mặc định: TẮT / Governance-only)",
+    ),
+    timeout: float = typer.Option(
+        60.0,
+        "--timeout",
+        help="Ngưỡng WatchdogTimer cho mỗi lời gọi MCP tool (giây, mặc định: 60.0)",
+    ),
+) -> None:
+    """Khởi chạy LUNA MCP Server trên giao thức stdio (KHÔNG ghi banner ra stdout)."""
+    from luna.adapters.mcp.server import run_stdio_server
+
+    try:
+        run_stdio_server(
+            workspace_root=workspace,
+            allow_exec=allow_exec,
+            watchdog_timeout=timeout,
+        )
+    except (RuntimeError, ValueError) as err:
+        typer.echo(f"ERROR: {err}", err=True)
+        raise typer.Exit(code=1) from None
 
 
 @app.command()

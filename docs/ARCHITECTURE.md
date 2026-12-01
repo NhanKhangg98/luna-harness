@@ -1,21 +1,23 @@
 # 🏛️ LUNA-HARNESS — Tài Liệu Kiến Trúc Tổng Thể
 
-> **Mã Kiến Trúc:** `LUNA-ARCH-V2` (Đồng bộ thực tế mã nguồn `v0.2.0`)  
+> **Mã Kiến Trúc:** `LUNA-ARCH-V3` (Đồng bộ thực tế mã nguồn `v0.3.0`)  
 > **Nguyên Tắc Cốt Lõi:** Hexagonal Architecture (Ports & Adapters) · Event-Driven · Computational Determinism · Fail-Closed Infrastructure
 
 ---
 
-## 1. Bức Tranh Tổng Thể 4 Tầng (Thực Tế Mã Nguồn `v0.2.0`)
+## 1. Bức Tranh Tổng Thể 4 Tầng (Thực Tế Mã Nguồn `v0.3.0`)
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
-│              TẦNG 1: CONTROL PLANE (Đã nối trong Pipeline)             │
+│              TẦNG 1: CONTROL PLANE (Đã nối Pipeline & MCP)             │
 │  • DeliveryManager: B0 Intake <-> Blind Review <-> B0 Planning <->     │
 │    Architecture Review + Dependency Audit + Bezos Door (Type-1/Type-2) │
+│  • CR/Bug Ticket Lifecycle (`luna/core/tickets.py`, `.luna/tickets/`)  │
+│  • PlanTask Execution Tracker (`luna/core/tasks.py`, DAG + --evidence) │
 │  • Bounded Rework & Circuit Breaker (`luna/core/rework.py`, max=2)     │
 │  • Typed Event Bus (`luna/core/events.py`, bounded history, fault-iso) │
-│  • Durable HITL Checkpoint Pause/Resume (`approve/feedback/reject`)    │
-│  • Session Persistence (`luna/core/persistence.py`, chống traversal)   │
+│  • Atomic Persistence (`filelock` + `os.replace`, chống traversal)     │
+│  • Adapters: Typer CLI (`--json` + Rich) & MCP Server (`stdio`, 7 tool)│
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │
 ┌───────────────────────────────────▼────────────────────────────────────┐

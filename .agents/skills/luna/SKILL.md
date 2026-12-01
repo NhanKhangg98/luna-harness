@@ -94,11 +94,12 @@ Any AI / IDE Agent operating under LUNA-HARNESS **MUST STRICTLY OBEY** this orde
      - Every Gate report MUST include two explicit sections: **"Đã chạy thật"** and **"Bị chặn / Chưa chạy được"**.
      - If ANY live check, server startup, API call, or environment credential fails, is missing, or requires elevated execution/bypass: **STOP, report the exact error/cause transparently, and ask the Owner's permission before bypassing or deferring it.**
    - **Stop at the end of every Wave** to let the Owner review `git diff` before committing or starting the next Wave.
-5. **Mid-Flight Scope Changes vs Rework vs Bug Tickets:**
-   - In-flight defect against approved spec (within `max_rework_rounds`): use **Bounded Rework Loop**.
-   - Mid-flight scope/architecture change after sign-off: raise a **Change Request (CR)** — never silently fold scope creep into Build.
-   - Post-merge / escaped defect or out-of-scope bug: log a **Bug Ticket** for Triage rather than bypassing gates.
+5. **Mid-Flight Scope Changes vs Rework vs Bug Tickets (Decision Matrix):**
+   - **In-flight defect against approved spec (within `max_rework_rounds=2`):** use **Bounded Rework** inside the current Wave. If still failing after 2 rounds, stop at **HITL** (`A-06`).
+   - **Mid-flight scope/architecture change after sign-off:** raise a **Change Request (`luna cr create`)** — never silently fold scope creep into Build (`R-03`/`R-05`). If non-blocking, finish the current Wave cleanly first and apply the CR to the next Wave; if it invalidates the current Wave, `luna task block --ticket CR-xxx` and stop at `HITL_PENDING` (Type-1 CR).
+   - **Post-merge / escaped defect or pre-existing bug in an unrelated module:** finish the current Wave cleanly (keeping `git diff` focused) and log a **Bug Ticket (`luna bug create`)** for Triage; closing requires `--evidence` (`L-04`).
 
-## 4. Multi-Agent Pipeline & Session CLI
+## 4. Multi-Agent Pipeline, Governance CLI & MCP Server
 - Use `python -m luna.cli run "<requirement>"` to let `DeliveryManager` orchestrate Intake → Blind Review → Planning → Architecture Review with Bounded Rework & HITL checkpoints.
-- View stored sessions and audit traces: `python -m luna.cli sessions` or `python -m luna.cli show <session_id>`.
+- Track tasks and tickets with machine-readable output: `luna task`, `luna cr`, `luna bug` (all support `--json`) and `luna show <session_id> [--debate] [--json]`.
+- Connect IDE Agents directly over MCP `stdio` (requires `pip install "luna-harness[mcp]"`): `python -m luna.cli mcp serve --workspace .` (7 governance/verification tools, `workspace_root` confined, Type-1 CR approval blocked for AI).

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "luna-harness"
-version = "0.2.0"
+version = "0.3.0"
 description = "Lukas Native AI Harness — Headless Deterministic Governance, Verification & Bounded Rework Control Plane"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -22,11 +22,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+mcp = [
+    "mcp>=1.20.0",
+]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
     "pytest-cov>=7.0.0",
     "ruff>=0.5.0",
+    "mcp>=1.20.0",
 ]
 
 [project.scripts]

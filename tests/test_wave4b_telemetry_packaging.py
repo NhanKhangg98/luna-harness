@@ -198,12 +198,13 @@ def test_m04_cli_show_renders_aggregated_telemetry(tmp_path: Path, monkeypatch):
 
 
 def test_m05_packaging_build_system_and_version_sync():
-    """M-05: pyproject.toml defines PEP 517 [build-system], >=3.11, and synced version 0.2.0."""
+    """M-05 / v0.3.0: pyproject.toml defines PEP 517 [build-system], >=3.11, [mcp] extra, and synced version."""
     pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
 
     assert "build-system" in data
     assert data["build-system"]["build-backend"] == "setuptools.build_meta"
-    assert data["project"]["version"] == "0.2.0"
-    assert luna.__version__ == "0.2.0"
+    assert data["project"]["version"] == luna.__version__
+    assert luna.__version__ == "0.3.0"
     assert data["project"]["requires-python"] == ">=3.11"
+    assert "mcp" in data["project"]["optional-dependencies"]

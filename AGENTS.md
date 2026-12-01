@@ -47,11 +47,13 @@ luna-harness/
 
 ---
 
-## 3. Trạng Thái Hiện Tại & Định Hướng (Cập Nhật v0.2)
+## 3. Trạng Thái Hiện Tại & Định Hướng (Cập Nhật v0.3.0)
 
 - **Định vị (Option C → B):** Lớp **Headless Deterministic Governance + Verification + Bounded Rework Control Plane** cắm vào Antigravity / Claude Code / AWS AI-DLC.
 - [x] **Wave 1 (`b1119ad` — Security & Fail-Closed):** Hard Stage-Gate + Zero-Silent-Skip trong `.agents/skills/luna/SKILL.md`, Gemini header `x-goog-api-key` + DLP (system prompt, URL error, Luhn), chặn path traversal `session_id`, fail-closed `AntigravityNativeProvider`, dọn 3 repo 404 & `datasets/golden/*`, fix loopback `trust_env=False`.
 - [x] **Wave 2 (`2af4511` — Strict Gate, Gemini 4 Tiering & Sandbox Port):** Intake Gate 6 chiều nghiêm ngặt (C3), Gemini 4 Elemental Tiers (`paid`/`free` profile + `thinkingConfig` + retry `5xx`), `BaseSandboxRuntime` (`HardenedLocalRuntime` + `DockerSandboxRuntime` fail-closed).
-- [x] **Wave 3 (Bounded Rework, HITL Resume & CLI DX):** `luna/core/rework.py` (`max_rework_rounds=2`, Reflexion, Circuit Breaker), Blind Review đối chiếu `raw_requirement` gốc, chặn Slopsquatting tại Planning, `luna approve/feedback/reject/resume`, `show --debate`, `run -i`, `doctor` kiểm tra thật, exit codes CI (`0/1/2`).
+- [x] **Wave 3 (`8dbc1e9` — Bounded Rework, HITL Resume & CLI DX):** `luna/core/rework.py` (`max_rework_rounds=2`, Reflexion, Circuit Breaker), Blind Review đối chiếu `raw_requirement` gốc, chặn Slopsquatting tại Planning, `luna approve/feedback/reject/resume`, `show --debate`, `run -i`, `doctor` kiểm tra thật, exit codes CI (`0/1/2`).
+- [x] **Wave 4 (`7d4085d` + `488a24f` + `646542b`):** Gia cố Watchdog subprocess kill, thống nhất SAST, `verify-tests`, telemetry + retry 429 cho Gemini & OpenAI-compatible, PEP 517 packaging.
+- [x] **Wave 5 (`v0.3.0` — CR/Bug Tickets, PlanTask Tracker, M-06 & MCP Server):** `luna/core/tickets.py` (`.luna/tickets/`), `luna/core/tasks.py` (DAG + `--evidence` hard gate), `atomic_write_text` (`filelock`), `luna cr/bug/task` (`--json` + `luna show`), `luna sessions --delete`, `luna register-capability` (bắt buộc audit + chống traversal), và `luna mcp serve` (`stdio`, 7 tools, khóa `workspace_root`, cấm AI tự duyệt Type-1 CR).
 - [ ] **Tạm đóng băng (Experimental):** Golden Data Flywheel & LoRA fine-tuning (tránh Model Collapse cho đến khi đủ phiên có bằng chứng thực thi thật).
-- [ ] **Backlog v0.3 (Chu kỳ B0 Intake riêng):** CR / Bug Ticket Lifecycle (`CR-xxx` / `BUG-xxx`), `PlanTask` Execution Tracker, MCP Server wrapper, và xác minh thực tế `DOCKER-LIVE-01` & `GEMINI4-PAID-LIVE-01`.
+- [ ] **Backlog `v0.3.1 / v0.4`:** Xử lý `BUG-001` (`stdin=subprocess.DEVNULL`), Benchmark thực thi ngoài repo (P0 A/B), `TaskProfileRouter` auto-wiring, chạy song song QA/RedTeam/SAST, MCP HTTP/SSE, và xác minh thực tế `DOCKER-LIVE-01` & `GEMINI4-PAID-LIVE-01`.

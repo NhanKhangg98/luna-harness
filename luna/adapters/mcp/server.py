@@ -1,0 +1,838 @@
+"""LUNA-HARNESS MCP Server Wrapper (`stdio` transport via official `mcp` FastMCP SDK).
+
+Design & Security Guarantees:
+- T-01: Minimal, focused surface of exactly 7 Governance/Verification tools.
+- T-03: Strict `workspace_root` confinement via `WorkspaceGuard` (blocks traversal & symlink escape).
+- S-02: Static tool descriptions and DLP-sanitized structured JSON envelopes.
+- A-01: Type-1 CR approval is unconditionally blocked over MCP (`HUMAN_APPROVAL_REQUIRED`).
+- T-05: Zero stdout pollution — all diagnostics log strictly to stderr.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from luna.adapters.mcp.security import WorkspaceGuard, mcp_error, mcp_ok, sanitize_for_mcp
+from luna.core.events import BaseEvent, EventBus, EventType
+from luna.core.persistence import SessionStorage
+from luna.core.security.dlp import ZeroTrustDLP
+from luna.core.security.test_integrity import TestIntegrityGuard
+from luna.core.state import PipelineStatus, SessionState
+from luna.core.tasks import TaskExecutionRecord, TaskStatus, TaskTracker
+from luna.core.tickets import (
+    BugSeverity,
+    DoorType,
+    TicketManager,
+    TicketStorage,
+    TicketType,
+)
+from luna.core.watchdog import WatchdogTimer
+from luna.phases.b0_intake.analyzer import IntakeAnalyzer
+from luna.phases.b0_intake.models import IntakeAnalysisResult
+from luna.phases.b5_breaker import BreakerReport, SASTScanner
+
+MCP_INSTRUCTIONS = (
+    "LUNA-HARNESS deterministic governance and verification control plane. "
+    "Use these 7 tools for 6-dimension B0 Intake scoring, session inspection, "
+    "PlanTask DAG/evidence tracking, CR/BUG ticket lifecycle, static SAST scanning, "
+    "and SHA-256 test integrity checks. Type-1 CR approval requires a human via CLI."
+)
+
+
+def _import_fastmcp() -> Any:
+    """Lazily imports FastMCP so core Luna works cleanly without optional `[mcp]` extra."""
+    try:
+        from mcp.server.fastmcp import FastMCP
+    except ImportError as exc:
+        raise RuntimeError(
+            "Fail-Closed: Optional dependency 'mcp' is not installed. "
+            'Install it with: pip install "luna-harness[mcp]"'
+        ) from exc
+    return FastMCP
+
+
+class LunaMCPService:
+    """Headless implementation of Luna's 7 MCP Governance & Verification tools."""
+
+    def __init__(
+        self,
+        workspace_root: Path | str | None = None,
+        *,
+        allow_exec: bool = False,
+        watchdog_timeout: float = 60.0,
+        sessions_dir: Path | None = None,
+        tickets_dir: Path | None = None,
+    ) -> None:
+        self.guard = WorkspaceGuard(workspace_root or Path.cwd())
+        self.allow_exec = bool(allow_exec)
+        self.watchdog = WatchdogTimer(default_timeout_seconds=watchdog_timeout)
+        self.dlp = ZeroTrustDLP()
+        self.event_bus = EventBus()
+
+        resolved_sessions = sessions_dir or (
+            Path(os.environ["LUNA_STORAGE_DIR"])
+            if os.getenv("LUNA_STORAGE_DIR")
+            else self.guard.workspace_root / ".luna" / "sessions"
+        )
+        resolved_tickets = tickets_dir or (
+            Path(os.environ["LUNA_TICKETS_DIR"])
+            if os.getenv("LUNA_TICKETS_DIR")
+            else self.guard.workspace_root / ".luna" / "tickets"
+        )
+        self.session_storage = SessionStorage(storage_dir=resolved_sessions)
+        self.ticket_storage = TicketStorage(tickets_dir=resolved_tickets)
+        self.ticket_manager = TicketManager(
+            storage=self.ticket_storage,
+            event_bus=self.event_bus,
+            session_storage=self.session_storage,
+            dlp=self.dlp,
+        )
+        self.task_tracker = TaskTracker(
+            session_storage=self.session_storage,
+            event_bus=self.event_bus,
+            dlp=self.dlp,
+        )
+
+    def _emit_invocation(self, tool_name: str, session_id: str | None = None, ok: bool = True) -> None:
+        ev = BaseEvent(
+            session_id=session_id or "mcp-server",
+            event_type=EventType.MCP_TOOL_INVOKED,
+            payload={"tool": tool_name, "ok": ok},
+        )
+        self.event_bus.publish_sync(ev)
+        if session_id:
+            try:
+                if self.session_storage.get(session_id) is not None:
+                    self.session_storage.append_event(session_id, ev)
+            except ValueError:
+                pass
+
+    @staticmethod
+    def _parse_enum(enum_cls: type, raw: str, label: str) -> Any:
+        cleaned = raw.strip()
+        for member in enum_cls:
+            if member.value.lower() == cleaned.lower() or member.name.lower() == cleaned.lower():
+                return member
+        allowed = ", ".join(m.value for m in enum_cls)
+        raise ValueError(f"Invalid {label} '{raw}'. Allowed: {allowed}.")
+
+    # ------------------------------------------------------------------
+    # Tool 1: luna_evaluate_intake
+    # ------------------------------------------------------------------
+    def evaluate_intake(
+        self,
+        payload_json: str,
+        *,
+        session_id: str | None = None,
+        threshold: float = 3.5,
+    ) -> str:
+        """Deterministically scores a 6-dimension B0 Intake payload and persists the session."""
+        try:
+            data = json.loads(payload_json)
+            extracted = IntakeAnalysisResult.model_validate(data)
+        except (json.JSONDecodeError, ValidationError) as err:
+            self._emit_invocation("luna_evaluate_intake", session_id, ok=False)
+            return mcp_error(
+                "INVALID_INTAKE_PAYLOAD",
+                f"Intake payload failed schema validation: {err}",
+                hint="Provide valid IntakeAnalysisResult JSON with all 6 canonical dimension keys.",
+                dlp=self.dlp,
+            )
+
+        clean_topic = self.dlp.sanitize(extracted.topic).clean_text or "Untitled Intake"
+        session = SessionState(title=clean_topic)
+        if session_id:
+            session.session_id = session_id
+
+        try:
+            # Validate session_id early before mutating storage
+            self.session_storage.get(session.session_id)
+        except ValueError as err:
+            self._emit_invocation("luna_evaluate_intake", None, ok=False)
+            return mcp_error("INVALID_SESSION_ID", str(err), dlp=self.dlp)
+
+        analyzer = IntakeAnalyzer(event_bus=self.event_bus, threshold=threshold)
+        result = analyzer.evaluate_verdict_sync(extracted, session_id=session.session_id)
+
+        session.status = PipelineStatus.COMPLETED if result.verdict.value == "PASS" else PipelineStatus.RUNNING
+        session.artifacts["intake_analysis"] = sanitize_for_mcp(result.model_dump(), self.dlp)
+        session.gate_results["Readiness_Gate_6Dim"] = {
+            "score": result.weighted_score,
+            "verdict": result.verdict.value,
+            "threshold": threshold,
+        }
+        session.log_action(
+            "MCPAdapter",
+            "B0_EVALUATED_DETERMINISTICALLY",
+            {"verdict": result.verdict.value, "score": result.weighted_score},
+        )
+        self.session_storage.save(session)
+        self._emit_invocation("luna_evaluate_intake", session.session_id, ok=True)
+
+        return mcp_ok(
+            {
+                "session_id": session.session_id,
+                "weighted_score": result.weighted_score,
+                "verdict": result.verdict.value,
+                "threshold": threshold,
+                "result": result.model_dump(mode="json"),
+            },
+            self.dlp,
+        )
+
+    # ------------------------------------------------------------------
+    # Tool 2: luna_session_status
+    # ------------------------------------------------------------------
+    def session_status(self, session_id: str) -> str:
+        """Returns full session state, quality gates, PlanTask progress, and open CR/BUG tickets."""
+        try:
+            session = self.session_storage.get(session_id)
+        except ValueError as err:
+            self._emit_invocation("luna_session_status", None, ok=False)
+            return mcp_error("INVALID_SESSION_ID", str(err), dlp=self.dlp)
+
+        if session is None:
+            self._emit_invocation("luna_session_status", None, ok=False)
+            return mcp_error(
+                "NOT_FOUND",
+                f"Session '{session_id}' not found.",
+                hint="Call luna_list_sessions to inspect available session IDs.",
+                dlp=self.dlp,
+            )
+
+        tracked = [TaskExecutionRecord.model_validate(raw) for raw in session.task_executions.values()]
+        open_tickets = self.ticket_storage.list_open_for_session(session.session_id)
+        self._emit_invocation("luna_session_status", session.session_id, ok=True)
+
+        return mcp_ok(
+            {
+                "session": session.model_dump(mode="json"),
+                "task_summary": {
+                    "total": len(tracked),
+                    "done": sum(1 for t in tracked if t.status == TaskStatus.DONE),
+                    "in_progress": sum(1 for t in tracked if t.status == TaskStatus.IN_PROGRESS),
+                    "blocked": sum(1 for t in tracked if t.status == TaskStatus.BLOCKED),
+                    "pending": sum(1 for t in tracked if t.status == TaskStatus.PENDING),
+                },
+                "open_tickets": [t.model_dump(mode="json") for t in open_tickets],
+            },
+            self.dlp,
+        )
+
+    # ------------------------------------------------------------------
+    # Tool 3: luna_list_sessions
+    # ------------------------------------------------------------------
+    def list_sessions(self, *, limit: int = 20) -> str:
+        """Lists persisted Luna sessions ordered by most recently updated (max 100)."""
+        clamped = max(1, min(int(limit), 100))
+        sessions = self.session_storage.list_sessions()[:clamped]
+        self._emit_invocation("luna_list_sessions", None, ok=True)
+        return mcp_ok({"count": len(sessions), "sessions": sessions}, self.dlp)
+
+    # ------------------------------------------------------------------
+    # Tool 4: luna_task_update
+    # ------------------------------------------------------------------
+    def task_update(
+        self,
+        session_id: str,
+        action: str,
+        *,
+        task_id: str = "",
+        title: str = "",
+        layer: str = "core",
+        dependencies: list[str] | None = None,
+        acceptance_criteria: list[str] | None = None,
+        owner: str = "",
+        evidence: str = "",
+        reason: str = "",
+        ticket_id: str | None = None,
+        overwrite: bool = False,
+    ) -> str:
+        """Manages PlanTask execution records with deterministic DAG and evidence enforcement."""
+        act = action.strip().lower()
+        try:
+            if act == "init":
+                tasks = self.task_tracker.init_from_plan(session_id, overwrite=overwrite, actor="MCPAdapter")
+                self._emit_invocation("luna_task_update", session_id, ok=True)
+                return mcp_ok({"count": len(tasks), "tasks": [t.model_dump(mode="json") for t in tasks]}, self.dlp)
+            if act == "list":
+                summary = self.task_tracker.summary(session_id)
+                self._emit_invocation("luna_task_update", session_id, ok=True)
+                return mcp_ok(summary, self.dlp)
+            if act == "add":
+                rec = self.task_tracker.add_task(
+                    session_id,
+                    task_id=task_id,
+                    title=title,
+                    layer=layer,
+                    dependencies=dependencies,
+                    acceptance_criteria=acceptance_criteria,
+                    actor="MCPAdapter",
+                )
+                self._emit_invocation("luna_task_update", session_id, ok=True)
+                return mcp_ok({"task": rec.model_dump(mode="json")}, self.dlp)
+            if act == "start":
+                rec = self.task_tracker.start_task(session_id, task_id, owner=owner, actor="MCPAdapter")
+                self._emit_invocation("luna_task_update", session_id, ok=True)
+                return mcp_ok({"task": rec.model_dump(mode="json")}, self.dlp)
+            if act == "done":
+                rec = self.task_tracker.complete_task(session_id, task_id, evidence=evidence, actor="MCPAdapter")
+                self._emit_invocation("luna_task_update", session_id, ok=True)
+                return mcp_ok({"task": rec.model_dump(mode="json")}, self.dlp)
+            if act == "block":
+                rec = self.task_tracker.block_task(
+                    session_id,
+                    task_id,
+                    reason=reason,
+                    ticket_id=ticket_id,
+                    actor="MCPAdapter",
+                )
+                self._emit_invocation("luna_task_update", session_id, ok=True)
+                return mcp_ok({"task": rec.model_dump(mode="json")}, self.dlp)
+
+            self._emit_invocation("luna_task_update", session_id, ok=False)
+            return mcp_error(
+                "INVALID_ACTION",
+                f"Unsupported task action '{action}'.",
+                hint="Allowed actions: init, list, add, start, done, block.",
+                dlp=self.dlp,
+            )
+        except ValueError as err:
+            self._emit_invocation("luna_task_update", session_id, ok=False)
+            return mcp_error("TASK_GUARD_BLOCKED", str(err), dlp=self.dlp)
+
+    # ------------------------------------------------------------------
+    # Tool 5: luna_ticket_manage (Type-1 CR approval strictly blocked!)
+    # ------------------------------------------------------------------
+    def ticket_manage(
+        self,
+        ticket_kind: str,
+        action: str,
+        *,
+        ticket_id: str = "",
+        title: str = "",
+        description: str = "",
+        session_id: str | None = None,
+        door_type: str = "type_1",
+        severity: str = "",
+        impact_summary: str = "",
+        affected_task_ids: list[str] | None = None,
+        repro_steps: str = "",
+        root_cause: str = "",
+        evidence: str = "",
+        resolution: str = "",
+        reason: str = "",
+        spec_version: str | None = None,
+    ) -> str:
+        """Manages CR-xxx and BUG-xxx lifecycles; blocks AI self-approval of Type-1 CRs (A-01)."""
+        kind = ticket_kind.strip().lower()
+        act = action.strip().lower()
+
+        try:
+            if kind == "cr":
+                if act == "create":
+                    door = self._parse_enum(DoorType, door_type, "door_type")
+                    cr = self.ticket_manager.create_cr(
+                        title=title,
+                        description=description,
+                        session_id=session_id,
+                        door_type=door,
+                        affected_task_ids=affected_task_ids,
+                        actor="MCPAdapter",
+                    )
+                    self._emit_invocation("luna_ticket_manage", session_id, ok=True)
+                    return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
+                if act == "list":
+                    items = self.ticket_storage.list_tickets(ticket_type=TicketType.CR, session_id=session_id)
+                    self._emit_invocation("luna_ticket_manage", session_id, ok=True)
+                    return mcp_ok({"count": len(items), "tickets": [t.model_dump(mode="json") for t in items]}, self.dlp)
+                if act == "show":
+                    cr = self.ticket_storage.get_cr(ticket_id)
+                    if cr is None:
+                        return mcp_error("NOT_FOUND", f"Change Request '{ticket_id}' not found.", dlp=self.dlp)
+                    self._emit_invocation("luna_ticket_manage", cr.session_id, ok=True)
+                    return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
+                if act == "assess":
+                    door = self._parse_enum(DoorType, door_type, "door_type") if door_type else None
+                    cr = self.ticket_manager.assess_cr(
+                        ticket_id,
+                        impact_summary=impact_summary,
+                        door_type=door,
+                        affected_task_ids=affected_task_ids,
+                        actor="MCPAdapter",
+                    )
+                    self._emit_invocation("luna_ticket_manage", cr.session_id, ok=True)
+                    return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
+                if act == "approve":
+                    # CRITICAL SECURITY GUARD (R1 / A-01): allow_type1_approval MUST remain False on MCP!
+                    cr = self.ticket_manager.approve_cr(
+                        ticket_id,
+                        reason=reason,
+                        actor="MCPAdapter",
+                        allow_type1_approval=False,
+                    )
+                    self._emit_invocation("luna_ticket_manage", cr.session_id, ok=True)
+                    return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
+                if act == "reject":
+                    cr = self.ticket_manager.reject_cr(ticket_id, reason=reason, actor="MCPAdapter")
+                    self._emit_invocation("luna_ticket_manage", cr.session_id, ok=True)
+                    return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
+                if act == "apply":
+                    cr = self.ticket_manager.apply_cr(ticket_id, spec_version=spec_version, actor="MCPAdapter")
+                    self._emit_invocation("luna_ticket_manage", cr.session_id, ok=True)
+                    return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
+
+                return mcp_error(
+                    "INVALID_ACTION",
+                    f"Unsupported CR action '{action}'.",
+                    hint="Allowed CR actions: create, list, show, assess, approve (Type-2 only), reject, apply.",
+                    dlp=self.dlp,
+                )
+
+            if kind == "bug":
+                if act == "create":
+                    sev = self._parse_enum(BugSeverity, severity, "severity") if severity.strip() else BugSeverity.MEDIUM
+                    bug = self.ticket_manager.create_bug(
+                        title=title,
+                        description=description,
+                        severity=sev,
+                        session_id=session_id,
+                        repro_steps=repro_steps,
+                        actor="MCPAdapter",
+                    )
+                    self._emit_invocation("luna_ticket_manage", session_id, ok=True)
+                    return mcp_ok({"ticket": bug.model_dump(mode="json")}, self.dlp)
+                if act == "list":
+                    sev = self._parse_enum(BugSeverity, severity, "severity") if severity.strip() else None
+                    items = self.ticket_storage.list_tickets(
+                        ticket_type=TicketType.BUG,
+                        session_id=session_id,
+                        severity=sev,
+                    )
+                    self._emit_invocation("luna_ticket_manage", session_id, ok=True)
+                    return mcp_ok({"count": len(items), "tickets": [t.model_dump(mode="json") for t in items]}, self.dlp)
+                if act == "show":
+                    bug = self.ticket_storage.get_bug(ticket_id)
+                    if bug is None:
+                        return mcp_error("NOT_FOUND", f"Bug Ticket '{ticket_id}' not found.", dlp=self.dlp)
+                    self._emit_invocation("luna_ticket_manage", bug.session_id, ok=True)
+                    return mcp_ok({"ticket": bug.model_dump(mode="json")}, self.dlp)
+                if act == "triage":
+                    sev = self._parse_enum(BugSeverity, severity, "severity") if severity else None
+                    bug = self.ticket_manager.triage_bug(
+                        ticket_id, severity=sev, root_cause=root_cause, actor="MCPAdapter"
+                    )
+                    self._emit_invocation("luna_ticket_manage", bug.session_id, ok=True)
+                    return mcp_ok({"ticket": bug.model_dump(mode="json")}, self.dlp)
+                if act == "start":
+                    bug = self.ticket_manager.start_bug(ticket_id, actor="MCPAdapter")
+                    self._emit_invocation("luna_ticket_manage", bug.session_id, ok=True)
+                    return mcp_ok({"ticket": bug.model_dump(mode="json")}, self.dlp)
+                if act == "verify":
+                    bug = self.ticket_manager.verify_bug(
+                        ticket_id, evidence=evidence, resolution=resolution, actor="MCPAdapter"
+                    )
+                    self._emit_invocation("luna_ticket_manage", bug.session_id, ok=True)
+                    return mcp_ok({"ticket": bug.model_dump(mode="json")}, self.dlp)
+                if act == "close":
+                    bug = self.ticket_manager.close_bug(ticket_id, actor="MCPAdapter")
+                    self._emit_invocation("luna_ticket_manage", bug.session_id, ok=True)
+                    return mcp_ok({"ticket": bug.model_dump(mode="json")}, self.dlp)
+
+                return mcp_error(
+                    "INVALID_ACTION",
+                    f"Unsupported BUG action '{action}'.",
+                    hint="Allowed BUG actions: create, list, show, triage, start, verify, close.",
+                    dlp=self.dlp,
+                )
+
+            return mcp_error(
+                "INVALID_TICKET_KIND",
+                f"Unsupported ticket_kind '{ticket_kind}'.",
+                hint="Use 'cr' or 'bug'.",
+                dlp=self.dlp,
+            )
+        except PermissionError as err:
+            self._emit_invocation("luna_ticket_manage", session_id, ok=False)
+            return mcp_error(
+                "HUMAN_APPROVAL_REQUIRED",
+                str(err),
+                hint=f'Have the Owner approve manually via CLI: luna cr approve {ticket_id} --reason "<reason>"',
+                dlp=self.dlp,
+            )
+        except ValueError as err:
+            self._emit_invocation("luna_ticket_manage", session_id, ok=False)
+            return mcp_error("TICKET_GUARD_BLOCKED", str(err), dlp=self.dlp)
+
+    # ------------------------------------------------------------------
+    # Tool 6: luna_sast_scan (workspace_root confined, .py only)
+    # ------------------------------------------------------------------
+    def sast_scan(
+        self,
+        file_path: str,
+        *,
+        threshold: float = 3.5,
+        session_id: str | None = None,
+    ) -> str:
+        """Runs deterministic SASTScanner on a Python file strictly inside workspace_root."""
+        try:
+            target = self.guard.resolve_path(file_path, must_exist=True, allowed_suffixes=(".py",))
+        except ValueError as err:
+            self._emit_invocation("luna_sast_scan", session_id, ok=False)
+            return mcp_error("WORKSPACE_ACCESS_DENIED", str(err), dlp=self.dlp)
+
+        target_session: SessionState | None = None
+        if session_id:
+            try:
+                target_session = self.session_storage.get(session_id)
+            except ValueError as err:
+                self._emit_invocation("luna_sast_scan", None, ok=False)
+                return mcp_error("INVALID_SESSION_ID", str(err), dlp=self.dlp)
+            if target_session is None:
+                self._emit_invocation("luna_sast_scan", None, ok=False)
+                return mcp_error("NOT_FOUND", f"Fail-Closed: Session '{session_id}' does not exist.", dlp=self.dlp)
+
+        findings = SASTScanner.scan_file(target)
+        score, verdict, critical_count, high_count, _ = SASTScanner.calculate_robustness_score(
+            findings, threshold=threshold
+        )
+        report = BreakerReport(
+            target_name=target.stem,
+            fuzz_cases_total=0,
+            fuzz_cases_passed=0,
+            fuzz_cases_failed=0,
+            sast_findings=findings,
+            sast_critical_count=critical_count,
+            sast_high_count=high_count,
+            robustness_score=score,
+            verdict=verdict,
+            summary=f"SAST found {len(findings)} finding(s) ({critical_count} Critical, {high_count} High).",
+        )
+
+        if target_session is not None:
+            target_session.artifacts["breaker_report"] = sanitize_for_mcp(report.model_dump(), self.dlp)
+            target_session.gate_results["Adversarial_Breaker_Gate"] = {
+                "score": report.robustness_score,
+                "verdict": report.verdict,
+                "threshold": threshold,
+                "target": target.name,
+            }
+            target_session.log_action(
+                "MCPAdapter",
+                "BREAKER_REPORT_ATTACHED",
+                {"target": target.name, "score": report.robustness_score, "verdict": report.verdict},
+            )
+            self.session_storage.save(target_session)
+
+        self._emit_invocation("luna_sast_scan", session_id, ok=(verdict != "FAIL"))
+        return mcp_ok(
+            {
+                "file": str(target.relative_to(self.guard.workspace_root).as_posix()),
+                "robustness_score": score,
+                "verdict": verdict,
+                "threshold": threshold,
+                "critical_count": critical_count,
+                "high_count": high_count,
+                "findings": [f.model_dump(mode="json") for f in findings],
+            },
+            self.dlp,
+        )
+
+    # ------------------------------------------------------------------
+    # Tool 7: luna_verify_tests (SHA-256 read-only, workspace_root confined)
+    # ------------------------------------------------------------------
+    def verify_tests(
+        self,
+        action: str,
+        test_dir: str,
+        *,
+        session_id: str | None = None,
+        expected_hash: str | None = None,
+    ) -> str:
+        """Snapshots or verifies SHA-256 integrity of a test directory inside workspace_root (Q-07)."""
+        act = action.strip().lower()
+        if act not in ("snapshot", "verify"):
+            self._emit_invocation("luna_verify_tests", session_id, ok=False)
+            return mcp_error(
+                "INVALID_ACTION",
+                f"Unsupported verify_tests action '{action}'.",
+                hint="Use 'snapshot' or 'verify'.",
+                dlp=self.dlp,
+            )
+
+        try:
+            target_dir = self.guard.resolve_path(test_dir, must_exist=True, expect_dir=True)
+        except ValueError as err:
+            self._emit_invocation("luna_verify_tests", session_id, ok=False)
+            return mcp_error("WORKSPACE_ACCESS_DENIED", str(err), dlp=self.dlp)
+
+        target_session: SessionState | None = None
+        if session_id:
+            try:
+                target_session = self.session_storage.get(session_id)
+            except ValueError as err:
+                return mcp_error("INVALID_SESSION_ID", str(err), dlp=self.dlp)
+            if target_session is None:
+                return mcp_error("NOT_FOUND", f"Fail-Closed: Session '{session_id}' does not exist.", dlp=self.dlp)
+
+        if act == "snapshot":
+            suite_hash = TestIntegrityGuard.compute_suite_hash(target_dir)
+            file_map = TestIntegrityGuard.get_test_files_map(target_dir)
+            if target_session is not None:
+                target_session.artifacts["baseline_test_suite_hash"] = suite_hash
+                target_session.artifacts["baseline_test_files_map"] = file_map
+                target_session.log_action(
+                    "MCPAdapter",
+                    "TEST_INTEGRITY_SNAPSHOT_CAPTURED",
+                    {"test_dir": test_dir, "suite_hash": suite_hash, "file_count": len(file_map)},
+                )
+                self.session_storage.save(target_session)
+            self._emit_invocation("luna_verify_tests", session_id, ok=True)
+            return mcp_ok(
+                {
+                    "action": "snapshot",
+                    "test_dir": str(target_dir.relative_to(self.guard.workspace_root).as_posix()),
+                    "suite_hash": suite_hash,
+                    "file_count": len(file_map),
+                },
+                self.dlp,
+            )
+
+        # verify action
+        resolved_hash = expected_hash
+        expected_map: dict[str, str] | None = None
+        if not resolved_hash and target_session is not None:
+            resolved_hash = target_session.artifacts.get("baseline_test_suite_hash")
+            expected_map = target_session.artifacts.get("baseline_test_files_map")
+
+        if not resolved_hash:
+            self._emit_invocation("luna_verify_tests", session_id, ok=False)
+            return mcp_error(
+                "MISSING_BASELINE_HASH",
+                "No baseline SHA-256 hash provided or found in session.",
+                hint="Pass expected_hash or capture a snapshot first with action='snapshot'.",
+                dlp=self.dlp,
+            )
+
+        check = TestIntegrityGuard.verify(target_dir, resolved_hash, expected_file_map=expected_map)
+        if target_session is not None:
+            target_session.gate_results["Test_Integrity_Gate"] = {
+                "passed": check.is_valid,
+                "expected_hash": check.expected_hash,
+                "actual_hash": check.actual_hash,
+                "tampered_files": check.tampered_files,
+            }
+            target_session.log_action(
+                "MCPAdapter",
+                "TEST_INTEGRITY_VERIFIED",
+                {"is_valid": check.is_valid, "tampered_count": len(check.tampered_files)},
+            )
+            self.session_storage.save(target_session)
+
+        self._emit_invocation("luna_verify_tests", session_id, ok=check.is_valid)
+        return mcp_ok(check.model_dump(mode="json"), self.dlp)
+
+
+def create_mcp_server(
+    workspace_root: Path | str | None = None,
+    *,
+    allow_exec: bool = False,
+    watchdog_timeout: float = 60.0,
+    sessions_dir: Path | None = None,
+    tickets_dir: Path | None = None,
+) -> Any:
+    """Creates a configured FastMCP server exposing exactly 7 Luna Governance/Verification tools."""
+    FastMCP = _import_fastmcp()
+    service = LunaMCPService(
+        workspace_root=workspace_root,
+        allow_exec=allow_exec,
+        watchdog_timeout=watchdog_timeout,
+        sessions_dir=sessions_dir,
+        tickets_dir=tickets_dir,
+    )
+
+    mcp = FastMCP(
+        name="luna-harness",
+        instructions=MCP_INSTRUCTIONS,
+        log_level="WARNING",
+    )
+
+    async def _guarded(tool_name: str, fn: Any, *args: Any, **kwargs: Any) -> str:
+        try:
+            return await service.watchdog.run_with_timeout(
+                asyncio.to_thread(fn, *args, **kwargs),
+                task_name=f"MCP-{tool_name}",
+            )
+        except Exception as exc:  # noqa: BLE001 — fail-closed structured envelope
+            return mcp_error("TOOL_EXECUTION_ERROR", str(exc), dlp=service.dlp)
+
+    @mcp.tool(
+        name="luna_evaluate_intake",
+        description="Deterministically score a 6-dimension B0 Intake JSON payload and persist session.",
+    )
+    async def luna_evaluate_intake(
+        payload_json: str,
+        session_id: str | None = None,
+        threshold: float = 3.5,
+    ) -> str:
+        return await _guarded(
+            "luna_evaluate_intake",
+            service.evaluate_intake,
+            payload_json,
+            session_id=session_id,
+            threshold=threshold,
+        )
+
+    @mcp.tool(
+        name="luna_session_status",
+        description="Read Luna session status, quality gates, PlanTask summary, and open CR/BUG tickets.",
+    )
+    async def luna_session_status(session_id: str) -> str:
+        return await _guarded("luna_session_status", service.session_status, session_id)
+
+    @mcp.tool(
+        name="luna_list_sessions",
+        description="List stored Luna sessions sorted by recent update (max 100).",
+    )
+    async def luna_list_sessions(limit: int = 20) -> str:
+        return await _guarded("luna_list_sessions", service.list_sessions, limit=limit)
+
+    @mcp.tool(
+        name="luna_task_update",
+        description="Manage PlanTask execution records (init/list/add/start/done/block) with DAG & evidence gates.",
+    )
+    async def luna_task_update(
+        session_id: str,
+        action: str,
+        task_id: str = "",
+        title: str = "",
+        layer: str = "core",
+        dependencies: list[str] | None = None,
+        acceptance_criteria: list[str] | None = None,
+        owner: str = "",
+        evidence: str = "",
+        reason: str = "",
+        ticket_id: str | None = None,
+        overwrite: bool = False,
+    ) -> str:
+        return await _guarded(
+            "luna_task_update",
+            service.task_update,
+            session_id,
+            action,
+            task_id=task_id,
+            title=title,
+            layer=layer,
+            dependencies=dependencies,
+            acceptance_criteria=acceptance_criteria,
+            owner=owner,
+            evidence=evidence,
+            reason=reason,
+            ticket_id=ticket_id,
+            overwrite=overwrite,
+        )
+
+    @mcp.tool(
+        name="luna_ticket_manage",
+        description="Manage CR-xxx and BUG-xxx tickets. Type-1 CR approval is forbidden on MCP and requires CLI human sign-off.",
+    )
+    async def luna_ticket_manage(
+        ticket_kind: str,
+        action: str,
+        ticket_id: str = "",
+        title: str = "",
+        description: str = "",
+        session_id: str | None = None,
+        door_type: str = "type_1",
+        severity: str = "",
+        impact_summary: str = "",
+        affected_task_ids: list[str] | None = None,
+        repro_steps: str = "",
+        root_cause: str = "",
+        evidence: str = "",
+        resolution: str = "",
+        reason: str = "",
+        spec_version: str | None = None,
+    ) -> str:
+        return await _guarded(
+            "luna_ticket_manage",
+            service.ticket_manage,
+            ticket_kind,
+            action,
+            ticket_id=ticket_id,
+            title=title,
+            description=description,
+            session_id=session_id,
+            door_type=door_type,
+            severity=severity,
+            impact_summary=impact_summary,
+            affected_task_ids=affected_task_ids,
+            repro_steps=repro_steps,
+            root_cause=root_cause,
+            evidence=evidence,
+            resolution=resolution,
+            reason=reason,
+            spec_version=spec_version,
+        )
+
+    @mcp.tool(
+        name="luna_sast_scan",
+        description="Run static SAST security scan on a Python file strictly inside workspace_root.",
+    )
+    async def luna_sast_scan(
+        file_path: str,
+        threshold: float = 3.5,
+        session_id: str | None = None,
+    ) -> str:
+        return await _guarded(
+            "luna_sast_scan",
+            service.sast_scan,
+            file_path,
+            threshold=threshold,
+            session_id=session_id,
+        )
+
+    @mcp.tool(
+        name="luna_verify_tests",
+        description="Snapshot or verify SHA-256 integrity of a test directory inside workspace_root (no code execution).",
+    )
+    async def luna_verify_tests(
+        action: str,
+        test_dir: str,
+        session_id: str | None = None,
+        expected_hash: str | None = None,
+    ) -> str:
+        return await _guarded(
+            "luna_verify_tests",
+            service.verify_tests,
+            action,
+            test_dir,
+            session_id=session_id,
+            expected_hash=expected_hash,
+        )
+
+    return mcp
+
+
+def run_stdio_server(
+    workspace_root: Path | str | None = None,
+    *,
+    allow_exec: bool = False,
+    watchdog_timeout: float = 60.0,
+) -> None:
+    """Starts the Luna MCP Server on stdio transport (logs strictly to stderr, zero stdout noise)."""
+    logging.basicConfig(stream=sys.stderr, level=logging.WARNING, force=True)
+    server = create_mcp_server(
+        workspace_root=workspace_root,
+        allow_exec=allow_exec,
+        watchdog_timeout=watchdog_timeout,
+    )
+    server.run(transport="stdio")

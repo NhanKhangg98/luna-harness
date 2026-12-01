@@ -53,7 +53,14 @@
 
 ---
 
-### 📌 Hạng Mục Xác Minh Thực Tế Để Lại Sau & Backlog v0.3
+### 📌 Giai Đoạn 6 (`v0.3.0`): Governance Control Plane Mở Rộng & MCP Adapter `[ĐÃ HOÀN THÀNH ✅]`
+* [x] **CR / Bug Ticket Lifecycle (`luna/core/tickets.py`, `luna cr`, `luna bug`):** Tách `.luna/tickets/` ghi nguyên tử (`filelock`), máy trạng thái tất định, Type-1 CR bắt buộc `HITL_PENDING`, đóng BUG bắt buộc có `--evidence` (`R-03`, `R-05`, `L-04`).
+* [x] **`PlanTask` Execution Tracker (`luna/core/tasks.py`, `luna task`):** Cưỡng chế DAG (phát hiện chu trình & dependency thiếu) + bắt buộc `--evidence` trước khi `DONE` (`Q-06`, `Q-09`), tích hợp `luna show` & `--json` (`T-05`).
+* [x] **M-06 Nhẹ:** Gia cố `CapabilityRegistry` chống path traversal `capability_id`, thêm `luna register-capability` (bắt buộc `LicenseAuditor` + `SecurityScanner`) và `luna sessions --delete [--force]` (`A-01`).
+* [x] **MCP Server Wrapper (`luna mcp serve`, extra `[mcp]`):** Giao thức `stdio` local qua SDK `mcp` (`FastMCP`), 7 tool tối giản (`T-01`), khóa cứng `workspace_root` (`T-03`), cấm AI tự duyệt Type-1 CR (`A-01`), zero stdout pollution.
+
+### 📌 Hạng Mục Xác Minh Thực Tế & Backlog `v0.3.1 / v0.4`
 * [ ] **`DOCKER-LIVE-01`:** Chạy thực tế `luna test-live examples/vietqr_service.py --sandbox docker` khi bật Docker Desktop / CI Linux.
 * [ ] **`GEMINI4-PAID-LIVE-01`:** Chạy kiểm chứng live `gemini-4-neon`, `argon`, `carbon` khi Google Cloud Project bật Paid Billing Tier 1.
-* [ ] **v0.3 (Chu kỳ B0 Intake riêng):** Cơ chế CR / Bug Ticket (`CR-xxx` / `BUG-xxx`), `PlanTask` Execution Tracker, MCP Server wrapper, và Benchmark thực thi ngoài repo.
+* [ ] **`BUG-001`:** Bổ sung `stdin=subprocess.DEVNULL` trong `HardenedLocalRuntime.start()` (`runtime.py:159`) để tránh lỗi `WinError 6` trong môi trường Windows bị giới hạn `stdin` handle.
+* [ ] **`v0.3.1 / v0.4` (Chu kỳ B0 Intake riêng):** Benchmark thực thi ngoài repo (so sánh A/B theo P0), tự động nối `TaskProfileRouter`, chạy song song `asyncio.gather` cho QA/RedTeam/SAST, và MCP HTTP/SSE cho team.
