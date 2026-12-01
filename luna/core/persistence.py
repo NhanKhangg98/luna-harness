@@ -9,15 +9,49 @@ Architectural Layer:
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
+from filelock import FileLock
 from pydantic import ValidationError
 
 from luna.core.events import BaseEvent
 from luna.core.state import SessionState
 
 SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def atomic_write_text(path: Path, content: str, *, lock_timeout: float = 10.0) -> None:
+    """Atomically writes UTF-8 text to disk under an inter-process file lock (M-03).
+
+    Prevents partial/corrupted JSON files when CLI and MCP or multiple agents write concurrently.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.parent / f".{path.name}.lock"
+    with FileLock(str(lock_path), timeout=lock_timeout):
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                tmp.write(content)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp_path, path)
+        except Exception:
+            if tmp_path is not None and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+            raise
 
 
 def validate_session_id(session_id: str) -> str:
@@ -56,9 +90,9 @@ class SessionStorage:
         return self._safe_path(session_id, ".events.jsonl")
 
     def save(self, session: SessionState) -> Path:
-        """Saves session state snapshot as JSON."""
+        """Saves session state snapshot atomically as JSON."""
         target_path = self._session_file(session.session_id)
-        target_path.write_text(session.model_dump_json(indent=2), encoding="utf-8")
+        atomic_write_text(target_path, session.model_dump_json(indent=2))
         return target_path
 
     def get(self, session_id: str) -> SessionState | None:
@@ -104,13 +138,22 @@ class SessionStorage:
         if events_file.is_file():
             events_file.unlink()
             deleted = True
+        for sidecar in (
+            session_file.parent / f".{session_file.name}.lock",
+            events_file.parent / f".{events_file.name}.lock",
+        ):
+            try:
+                sidecar.unlink(missing_ok=True)
+            except OSError:
+                pass
 
         return deleted
 
     def append_event(self, session_id: str, event: BaseEvent) -> None:
-        """Appends a typed event to the session audit trail."""
+        """Appends a typed event to the session audit trail under a file lock."""
         events_file = self._events_file(session_id)
-        with open(events_file, "a", encoding="utf-8") as f:
+        lock_path = events_file.parent / f".{events_file.name}.lock"
+        with FileLock(str(lock_path), timeout=10.0), open(events_file, "a", encoding="utf-8") as f:
             f.write(event.model_dump_json() + "\n")
 
     def get_events(self, session_id: str) -> list[dict[str, Any]]:

@@ -42,6 +42,8 @@ class SessionState(BaseModel):
     rework_history: list[dict[str, Any]] = Field(default_factory=list)
     pending_checkpoint: dict[str, Any] | None = None
     human_feedback_history: list[dict[str, Any]] = Field(default_factory=list)
+    spec_version: str = "1.0"
+    task_executions: dict[str, dict[str, Any]] = Field(default_factory=dict)
     audit_log: list[dict[str, Any]] = Field(default_factory=list)
 
     def mark_phase_completed(self, phase: PhaseName | str) -> None:

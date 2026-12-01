@@ -129,3 +129,87 @@ def display_planning_result(spec: Any) -> None:
         console.print(api_table)
 
 
+def display_tasks_table(tasks: list[Any], title: str = "📋 TIẾN ĐỘ THỰC THI PLANTASK") -> None:
+    """Renders tracked PlanTask execution status table."""
+    if not tasks:
+        console.print("[dim]Chưa có PlanTask nào được theo dõi trong phiên này.[/dim]")
+        return
+
+    table = Table(title=title, border_style="cyan")
+    table.add_column("Task ID", style="bold cyan", width=12)
+    table.add_column("Tiêu Đề", style="white", width=32)
+    table.add_column("Tầng", style="magenta", width=10)
+    table.add_column("Trạng Thái", justify="center", width=14)
+    table.add_column("Phụ Thuộc", style="yellow", width=16)
+    table.add_column("Bằng Chứng / Ghi Chú", style="dim", width=30)
+
+    status_styles = {
+        "DONE": "green",
+        "IN_PROGRESS": "cyan",
+        "BLOCKED": "red",
+        "PENDING": "yellow",
+    }
+
+    for t in tasks:
+        status_val = t.status.value if hasattr(t.status, "value") else str(t.status)
+        color = status_styles.get(status_val, "white")
+        deps = ", ".join(t.dependencies) if t.dependencies else "-"
+        if status_val == "BLOCKED" and getattr(t, "blocked_reason", ""):
+            note = f"⛔ {t.blocked_reason}"
+        elif getattr(t, "evidence_refs", None):
+            note = f"✅ {t.evidence_refs[-1]}"
+        else:
+            note = "-"
+        table.add_row(
+            t.task_id,
+            t.title,
+            str(t.layer).upper(),
+            f"[{color}]{status_val}[/{color}]",
+            deps,
+            note,
+        )
+
+    console.print(table)
+
+
+def display_tickets_table(tickets: list[Any], title: str = "🎫 DANH SÁCH CR / BUG TICKETS") -> None:
+    """Renders a summary table of Change Requests and Bug Tickets."""
+    if not tickets:
+        console.print("[dim]Không có ticket nào khớp điều kiện lọc.[/dim]")
+        return
+
+    table = Table(title=title, border_style="yellow")
+    table.add_column("Ticket ID", style="bold cyan", width=11)
+    table.add_column("Loại", style="magenta", width=6)
+    table.add_column("Tiêu Đề", style="white", width=34)
+    table.add_column("Trạng Thái", justify="center", width=16)
+    table.add_column("Mức / Door", justify="center", width=12)
+    table.add_column("Session", style="dim", width=20)
+
+    for tk in tickets:
+        ttype = tk.ticket_type.value.upper() if hasattr(tk.ticket_type, "value") else str(tk.ticket_type).upper()
+        status_val = tk.status.value if hasattr(tk.status, "value") else str(tk.status)
+        if status_val in ("APPLIED", "CLOSED", "APPROVED", "VERIFIED"):
+            scolor = "green"
+        elif status_val in ("HITL_PENDING", "BLOCKED", "REJECTED"):
+            scolor = "red"
+        else:
+            scolor = "yellow"
+        qualifier = (
+            tk.door_type.value.upper()
+            if hasattr(tk, "door_type")
+            else (tk.severity.value if hasattr(tk, "severity") else "-")
+        )
+        table.add_row(
+            tk.ticket_id,
+            ttype,
+            tk.title,
+            f"[{scolor}]{status_val}[/{scolor}]",
+            qualifier,
+            tk.session_id or "-",
+        )
+
+    console.print(table)
+
+
+

@@ -17,8 +17,11 @@ from luna.adapters.cli.console import (
     display_intake_result,
     display_planning_result,
     display_sessions_list,
+    display_tasks_table,
+    display_tickets_table,
     print_banner,
 )
+from luna.adapters.cli.governance_commands import bug_app, cr_app, task_app
 from luna.adapters.llm.antigravity import AntigravityNativeProvider
 from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.gemini import GeminiProvider
@@ -37,6 +40,8 @@ from luna.core.rework import HITLAction, ReworkCircuitBreaker, ReworkRoundRecord
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.security.test_integrity import TestIntegrityGuard
 from luna.core.state import PipelineStatus, SessionState
+from luna.core.tasks import TaskExecutionRecord
+from luna.core.tickets import TicketStorage
 from luna.core.watchdog import WatchdogTimer
 from luna.execution import (
     APIEndpointSpec,
@@ -64,6 +69,9 @@ app = typer.Typer(
     help="🌙 LUNA-HARNESS: Lukas Native AI Delivery & Control Engine",
     add_completion=False,
 )
+app.add_typer(task_app, name="task")
+app.add_typer(cr_app, name="cr")
+app.add_typer(bug_app, name="bug")
 
 
 @app.command()
@@ -465,23 +473,55 @@ def _format_telemetry_line(summary: dict) -> str:
 def show(
     session_id: str = typer.Argument(..., help="Session ID cần xem chi tiết"),
     debate: bool = typer.Option(False, "--debate", "-d", help="Hiển thị chi tiết biên bản phản biện và các vòng rework"),
+    json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
-    """Xem chi tiết trạng thái, biên bản phản biện và lịch sử audit của một phiên làm việc."""
-    print_banner()
+    """Xem chi tiết trạng thái, tiến độ PlanTask, CR/BUG mở và lịch sử audit của một phiên làm việc."""
+    if not json_output:
+        print_banner()
     storage = SessionStorage()
     try:
         session = storage.get(session_id)
     except ValueError as err:
-        console.print(f"[red]❌ {err}[/red]")
+        if json_output:
+            typer.echo(json.dumps({"ok": False, "error": {"code": "INVALID_SESSION_ID", "message": str(err)}}, ensure_ascii=False))
+        else:
+            console.print(f"[red]❌ {err}[/red]")
         raise typer.Exit(code=1)
 
     if not session:
-        console.print(f"[red]❌ Không tìm thấy phiên làm việc với ID: [bold]{session_id}[/bold][/red]")
+        if json_output:
+            typer.echo(json.dumps({"ok": False, "error": {"code": "NOT_FOUND", "message": f"Session '{session_id}' not found."}}, ensure_ascii=False))
+        else:
+            console.print(f"[red]❌ Không tìm thấy phiên làm việc với ID: [bold]{session_id}[/bold][/red]")
         raise typer.Exit(code=1)
+
+    events = storage.get_events(session_id)
+    tel_summary = _aggregate_session_telemetry(events)
+    tracked_tasks = [TaskExecutionRecord.model_validate(raw) for raw in session.task_executions.values()]
+    open_tickets = TicketStorage().list_open_for_session(session.session_id)
+
+    if json_output:
+        done_count = sum(1 for t in tracked_tasks if t.status.value == "DONE")
+        payload = {
+            "ok": True,
+            "session": session.model_dump(mode="json"),
+            "task_summary": {
+                "total": len(tracked_tasks),
+                "done": done_count,
+                "in_progress": sum(1 for t in tracked_tasks if t.status.value == "IN_PROGRESS"),
+                "blocked": sum(1 for t in tracked_tasks if t.status.value == "BLOCKED"),
+                "pending": sum(1 for t in tracked_tasks if t.status.value == "PENDING"),
+            },
+            "open_tickets": [t.model_dump(mode="json") for t in open_tickets],
+            "telemetry": tel_summary,
+            "event_count": len(events),
+        }
+        typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+        return
 
     console.print(f"[bold cyan]🔍 Chi tiết phiên: {session.session_id}[/bold cyan]")
     console.print(f"  • Tiêu đề: [bold white]{session.title}[/bold white]")
-    console.print(f"  • Trạng thái: [green]{session.status.value}[/green]")
+    console.print(f"  • Trạng thái: [green]{session.status.value}[/green] | Spec Version: [bold]{session.spec_version}[/bold]")
     console.print(f"  • Phase hiện tại: [blue]{session.current_phase.value}[/blue] (Đã hoàn tất: {', '.join(session.completed_phases) or 'chưa có'})")
     if session.is_synthetic or session.artifacts.get("synthetic"):
         console.print("  • Nhãn dữ liệu: [bold yellow]SYNTHETIC / OFFLINE DEMO[/bold yellow]")
@@ -495,13 +535,24 @@ def show(
     if session.pending_checkpoint and session.status == PipelineStatus.HITL_PENDING:
         _display_hitl_checkpoint(session)
 
+    if tracked_tasks:
+        done_count = sum(1 for t in tracked_tasks if t.status.value == "DONE")
+        blocked_count = sum(1 for t in tracked_tasks if t.status.value == "BLOCKED")
+        console.print(
+            f"\n[bold cyan]📋 Tiến độ PlanTask:[/bold cyan] {done_count}/{len(tracked_tasks)} DONE"
+            + (f" ([bold red]{blocked_count} BLOCKED[/bold red])" if blocked_count else "")
+        )
+        display_tasks_table(tracked_tasks, title=f"📋 PLANTASK — {session.session_id}")
+
+    if open_tickets:
+        console.print(f"\n[bold yellow]⚠️ Phiên đang có {len(open_tickets)} CR / BUG ticket chưa đóng:[/bold yellow]")
+        display_tickets_table(open_tickets, title=f"🎫 OPEN CR / BUG — {session.session_id}")
+
     if debate and session.rework_history:
         console.print("\n[bold magenta]🗣️ BIÊN BẢN PHẢN BIỆN & REWORK HISTORY:[/bold magenta]")
         rounds = [ReworkRoundRecord.model_validate(r) for r in session.rework_history]
         console.print(ReworkCircuitBreaker.summarize_debate(rounds))
 
-    events = storage.get_events(session_id)
-    tel_summary = _aggregate_session_telemetry(events)
     if tel_summary:
         console.print("\n[bold cyan]📊 Telemetry (Token Usage & Estimated Cost):[/bold cyan]")
         console.print(f"  • {_format_telemetry_line(tel_summary)}")

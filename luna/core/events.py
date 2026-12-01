@@ -23,6 +23,10 @@ class EventType(str, Enum):
     TASK_COMPLETED = "task_completed"
     TASK_FAILED = "task_failed"
     TELEMETRY_RECORDED = "telemetry_recorded"
+    TASK_TRACKER_UPDATED = "task_tracker_updated"
+    TICKET_CREATED = "ticket_created"
+    TICKET_TRANSITIONED = "ticket_transitioned"
+    MCP_TOOL_INVOKED = "mcp_tool_invoked"
 
 
 class BaseEvent(BaseModel):
