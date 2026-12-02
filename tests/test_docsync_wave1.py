@@ -235,7 +235,9 @@ def test_symlink_escape_rejected(tmp_path):
 
         made = subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(ws / "link"), str(outside)],
-            capture_output=True, text=True,
+            check=False,
+            capture_output=True,
+            text=True,
         )
         if made.returncode != 0:
             pytest.skip(f"neither symlink nor junction could be created: {exc}; {made.stdout}{made.stderr}")

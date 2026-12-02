@@ -21,6 +21,7 @@ from luna.adapters.cli.console import (
     display_tickets_table,
     print_banner,
 )
+from luna.adapters.cli.docs_commands import docs_app
 from luna.adapters.cli.governance_commands import bug_app, cr_app, task_app
 from luna.adapters.llm.antigravity import AntigravityNativeProvider
 from luna.adapters.llm.base import BaseLLMProvider
@@ -79,6 +80,7 @@ app.add_typer(task_app, name="task")
 app.add_typer(cr_app, name="cr")
 app.add_typer(bug_app, name="bug")
 app.add_typer(mcp_app, name="mcp")
+app.add_typer(docs_app, name="docs")
 
 
 @mcp_app.command("serve")

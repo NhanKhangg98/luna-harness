@@ -81,3 +81,18 @@ Mọi hành động trong Harness đều phát sự kiện kiểu mạnh (Pydant
 - Hỗ trợ 2 profile: `LUNA_TIER_PROFILE=paid` (`hydrogen` → `neon` → `argon` → `carbon`) và `LUNA_TIER_PROFILE=free` (`gemini-4-hydrogen`).
 - Tự động phát hiện và ghi cảnh báo `Q-05` (self-preference bias) vào Gate khi Producer và Reviewer dùng chung model.
 - Tương lai chuyển sang server nội bộ (vLLM / Ollama on-premise) chỉ bằng đổi biến môi trường sang `OpenAICompatibleProvider` mà không sửa code nghiệp vụ.
+
+
+### 2.4. Sự Thật Mã Nguồn Đồng Bộ Tự Động (Doc-Sync)
+- **Phiên bản:**
+<!-- LUNA:SYNC:START id=version -->
+`v0.3.0`
+<!-- LUNA:SYNC:END id=version -->
+- **Danh sách `EventType` (`luna/core/events.py`):**
+<!-- LUNA:SYNC:START id=event-types -->
+`gate_evaluated`, `hitl_requested`, `hitl_resolved`, `mcp_tool_invoked`, `phase_completed`, `phase_started`, `task_completed`, `task_failed`, `task_started`, `task_tracker_updated`, `telemetry_recorded`, `ticket_created`, `ticket_transitioned`
+<!-- LUNA:SYNC:END id=event-types -->
+- **Modules (`luna/`):**
+<!-- LUNA:SYNC:START id=modules -->
+`luna/adapters`, `luna/agents`, `luna/capability`, `luna/core`, `luna/execution`, `luna/flywheel`, `luna/phases`
+<!-- LUNA:SYNC:END id=modules -->

@@ -73,3 +73,21 @@ python -m luna.cli verify-tests verify tests --session-id demo-01
 python -m ruff check luna tests
 python -m pytest --cov=luna
 ```
+
+
+---
+
+## 📄 Thông Số Đồng Bộ Tự Động (Doc-Sync)
+
+- **Phiên bản hiện tại:**
+<!-- LUNA:SYNC:START id=version -->
+`v0.3.0`
+<!-- LUNA:SYNC:END id=version -->
+- **MCP Tools (`luna mcp serve`):**
+<!-- LUNA:SYNC:START id=mcp-tools -->
+7 tools: `luna_evaluate_intake`, `luna_list_sessions`, `luna_sast_scan`, `luna_session_status`, `luna_task_update`, `luna_ticket_manage`, `luna_verify_tests`
+<!-- LUNA:SYNC:END id=mcp-tools -->
+- **Modules (`luna/`):**
+<!-- LUNA:SYNC:START id=modules -->
+`luna/adapters`, `luna/agents`, `luna/capability`, `luna/core`, `luna/execution`, `luna/flywheel`, `luna/phases`
+<!-- LUNA:SYNC:END id=modules -->

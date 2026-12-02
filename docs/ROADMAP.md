@@ -66,3 +66,60 @@
 * [ ] **`v0.3.1 / v0.4` (Chu kỳ B0 Intake riêng):** Benchmark thực thi ngoài repo (so sánh A/B theo P0), tự động nối `TaskProfileRouter`, chạy song song `asyncio.gather` cho QA/RedTeam/SAST, và MCP HTTP/SSE cho team.
 
 * [ ] **`CR-001-EXT` (Backlog, chu kỳ B0 Intake riêng):** Doc-Sync cho các dự án ngoài mà Luna join: port `FactProvider` + provider chung (version `pyproject.toml`/`package.json`, OpenAPI, route/script), cấu hình `.luna/docsync.toml` theo từng dự án, đọc tĩnh tuyệt đối (không import/chạy code khách), `sync` mặc định dry-run. Cần chốt trước: stack ưu tiên, loại docs cần đồng bộ, nơi giữ file cấu hình, quyền ghi vào repo khách. CR-001 v1 chỉ phục vụ chính repo Luna.
+
+
+---
+
+### 📄 Chỉ Mục Lệnh CLI Đồng Bộ Tự Động (Doc-Sync)
+- **Phiên bản:**
+<!-- LUNA:SYNC:START id=version -->
+`v0.3.0`
+<!-- LUNA:SYNC:END id=version -->
+
+<!-- LUNA:SYNC:START id=cli-commands -->
+- `luna approve`
+- `luna audit-code`
+- `luna benchmark`
+- `luna break`
+- `luna bug close`
+- `luna bug create`
+- `luna bug list`
+- `luna bug show`
+- `luna bug start`
+- `luna bug triage`
+- `luna bug verify`
+- `luna cr apply`
+- `luna cr approve`
+- `luna cr assess`
+- `luna cr create`
+- `luna cr list`
+- `luna cr reject`
+- `luna cr show`
+- `luna docs check`
+- `luna docs manifest`
+- `luna docs sync`
+- `luna doctor`
+- `luna evaluate`
+- `luna export-dataset`
+- `luna feedback`
+- `luna harvest`
+- `luna harvest-golden`
+- `luna intake`
+- `luna mcp serve`
+- `luna register-capability`
+- `luna registry-list`
+- `luna reject`
+- `luna resume`
+- `luna run`
+- `luna sessions`
+- `luna show`
+- `luna task add`
+- `luna task block`
+- `luna task done`
+- `luna task init`
+- `luna task list`
+- `luna task start`
+- `luna test-live`
+- `luna verify-tests`
+- `luna version`
+<!-- LUNA:SYNC:END id=cli-commands -->
