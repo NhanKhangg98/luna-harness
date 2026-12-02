@@ -23,6 +23,7 @@ from luna.adapters.cli.console import (
 )
 from luna.adapters.cli.docs_commands import docs_app
 from luna.adapters.cli.governance_commands import bug_app, cr_app, task_app
+from luna.adapters.cli.kb_commands import kb_app
 from luna.adapters.llm.antigravity import AntigravityNativeProvider
 from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.gemini import GeminiProvider
@@ -81,6 +82,7 @@ app.add_typer(cr_app, name="cr")
 app.add_typer(bug_app, name="bug")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(docs_app, name="docs")
+app.add_typer(kb_app, name="kb")
 
 
 @mcp_app.command("serve")

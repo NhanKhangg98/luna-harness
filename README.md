@@ -85,7 +85,7 @@ python -m pytest --cov=luna
 <!-- LUNA:SYNC:END id=version -->
 - **MCP Tools (`luna mcp serve`):**
 <!-- LUNA:SYNC:START id=mcp-tools -->
-7 tools: `luna_evaluate_intake`, `luna_list_sessions`, `luna_sast_scan`, `luna_session_status`, `luna_task_update`, `luna_ticket_manage`, `luna_verify_tests`
+8 tools: `luna_evaluate_intake`, `luna_kb_search`, `luna_list_sessions`, `luna_sast_scan`, `luna_session_status`, `luna_task_update`, `luna_ticket_manage`, `luna_verify_tests`
 <!-- LUNA:SYNC:END id=mcp-tools -->
 - **Modules (`luna/`):**
 <!-- LUNA:SYNC:START id=modules -->

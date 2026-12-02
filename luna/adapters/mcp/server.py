@@ -22,6 +22,7 @@ from pydantic import ValidationError
 
 from luna.adapters.mcp.security import WorkspaceGuard, mcp_error, mcp_ok, sanitize_for_mcp
 from luna.core.events import BaseEvent, EventBus, EventType
+from luna.core.kb import KBSearchRequest, SQLiteKBStore, build_context_pack
 from luna.core.persistence import SessionStorage
 from luna.core.rework import HITLCheckpoint
 from luna.core.security.dlp import ZeroTrustDLP
@@ -42,9 +43,10 @@ from luna.phases.b5_breaker import BreakerReport, SASTScanner
 
 MCP_INSTRUCTIONS = (
     "LUNA-HARNESS deterministic governance and verification control plane. "
-    "Use these 7 tools for 6-dimension B0 Intake scoring, session inspection, "
+    "Use these 8 tools for 6-dimension B0 Intake scoring, session inspection, "
     "PlanTask DAG/evidence tracking, CR/BUG ticket lifecycle, static SAST scanning, "
-    "and SHA-256 test integrity checks. Type-1 CR approval requires a human via CLI."
+    "SHA-256 test integrity checks, and read-only 4-Tier System Judgment KB search. "
+    "Type-1 CR approval requires a human via CLI; KB writes are forbidden over MCP."
 )
 
 
@@ -71,6 +73,7 @@ class LunaMCPService:
         watchdog_timeout: float = 60.0,
         sessions_dir: Path | None = None,
         tickets_dir: Path | None = None,
+        kb_path: Path | None = None,
     ) -> None:
         self.guard = WorkspaceGuard(workspace_root or Path.cwd())
         self.allow_exec = bool(allow_exec)
@@ -87,6 +90,11 @@ class LunaMCPService:
             Path(os.environ["LUNA_TICKETS_DIR"])
             if os.getenv("LUNA_TICKETS_DIR")
             else self.guard.workspace_root / ".luna" / "tickets"
+        )
+        self.kb_path = (
+            self.guard.resolve_path(str(kb_path), must_exist=False)
+            if kb_path is not None
+            else self.guard.resolve_path(".luna/kb/kb.sqlite", must_exist=False)
         )
         self.session_storage = SessionStorage(storage_dir=resolved_sessions)
         self.ticket_storage = TicketStorage(tickets_dir=resolved_tickets)
@@ -674,6 +682,63 @@ class LunaMCPService:
         self._emit_invocation("luna_verify_tests", session_id, ok=check.is_valid)
         return mcp_ok(check.model_dump(mode="json"), self.dlp)
 
+    # ------------------------------------------------------------------
+    # Tool 8: luna_kb_search (strictly read-only 4-Tier System Judgment KB)
+    # ------------------------------------------------------------------
+
+    def kb_search(
+        self,
+        query: str,
+        *,
+        domain: str | None = None,
+        tiers: list[int] | None = None,
+        top_k: int = 8,
+        include_stale: bool = False,
+        max_tokens: int = 1800,
+    ) -> dict[str, Any]:
+        """Read-only search over `.luna/kb/kb.sqlite` inside workspace_root."""
+        try:
+            confined_kb = self.guard.resolve_path(str(self.kb_path), must_exist=False)
+        except ValueError as exc:
+            self._emit_invocation("luna_kb_search", ok=False)
+            return mcp_error("WORKSPACE_CONFINEMENT_ERROR", str(exc), dlp=self.dlp)
+
+        clean_query = self.dlp.sanitize(query or "").clean_text
+        if not confined_kb.is_file():
+            self._emit_invocation("luna_kb_search", ok=True)
+            return mcp_ok(
+                {
+                    "query": clean_query,
+                    "active_principles": [],
+                    "system_reality": [],
+                    "inferred_notes": [],
+                    "external_references": {"untrusted_reference": True, "items": []},
+                    "revisit_alerts": [],
+                    "stale_warnings": [],
+                    "estimated_tokens": 0,
+                    "kb_initialized": False,
+                },
+                self.dlp,
+            )
+
+        try:
+            req = KBSearchRequest(
+                query=clean_query,
+                domain=domain,
+                tiers=tiers,
+                top_k=top_k,
+                include_stale=include_stale,
+                max_tokens=max_tokens,
+            )
+            with SQLiteKBStore(confined_kb, dlp=self.dlp) as store:
+                pack = build_context_pack(store, req, dlp=self.dlp)
+        except Exception as exc:  # noqa: BLE001 — fail-closed on corrupt/unreadable KB
+            self._emit_invocation("luna_kb_search", ok=False)
+            return mcp_error("KB_SEARCH_ERROR", str(exc), dlp=self.dlp)
+
+        self._emit_invocation("luna_kb_search", ok=True)
+        return mcp_ok(pack.model_dump(mode="json"), self.dlp)
+
 
 def create_mcp_server(
     workspace_root: Path | str | None = None,
@@ -682,8 +747,9 @@ def create_mcp_server(
     watchdog_timeout: float = 60.0,
     sessions_dir: Path | None = None,
     tickets_dir: Path | None = None,
+    kb_path: Path | None = None,
 ) -> Any:
-    """Creates a configured FastMCP server exposing exactly 7 Luna Governance/Verification tools."""
+    """Creates a configured FastMCP server exposing exactly 8 Luna Governance/Verification tools."""
     FastMCP = _import_fastmcp()
     service = LunaMCPService(
         workspace_root=workspace_root,
@@ -691,6 +757,7 @@ def create_mcp_server(
         watchdog_timeout=watchdog_timeout,
         sessions_dir=sessions_dir,
         tickets_dir=tickets_dir,
+        kb_path=kb_path,
     )
 
     mcp = FastMCP(
@@ -851,6 +918,33 @@ def create_mcp_server(
             test_dir,
             session_id=session_id,
             expected_hash=expected_hash,
+        )
+
+    @mcp.tool(
+        name="luna_kb_search",
+        description=(
+            "Read-only search over Luna's 4-Tier System Judgment KB "
+            "(Owner Principles, System Reality/ADR, Inferred Notes, External References). "
+            "Never writes or modifies KB."
+        ),
+    )
+    async def luna_kb_search(
+        query: str,
+        domain: str | None = None,
+        tiers: list[int] | None = None,
+        top_k: int = 8,
+        include_stale: bool = False,
+        max_tokens: int = 1800,
+    ) -> str:
+        return await _guarded(
+            "luna_kb_search",
+            service.kb_search,
+            query,
+            domain=domain,
+            tiers=tiers,
+            top_k=top_k,
+            include_stale=include_stale,
+            max_tokens=max_tokens,
         )
 
     return mcp

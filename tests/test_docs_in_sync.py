@@ -47,7 +47,7 @@ def test_public_manifest_schema_and_hash() -> None:
     facts = extract_facts(REPO)
     assert manifest.schema_version == "1"
     assert manifest.facts_hash == compute_facts_hash(facts)
-    assert len(manifest.mcp_tools) == 7
+    assert len(manifest.mcp_tools) == 8
 
 
 def test_docs_gate_detects_tampered_marker_value(tmp_path: Path) -> None:

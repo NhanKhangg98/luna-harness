@@ -71,6 +71,7 @@ async def test_fastmcp_registers_exact_seven_tools_with_zero_stdout(
         "luna_ticket_manage",
         "luna_sast_scan",
         "luna_verify_tests",
+        "luna_kb_search",
     }
     # Zero stdout pollution guaranteed for stdio JSON-RPC framing (R2 / T-05)
     assert capsys.readouterr().out == ""

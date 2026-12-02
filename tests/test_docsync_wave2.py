@@ -218,5 +218,5 @@ def test_real_repo_docs_and_manifest_are_in_sync():
     outcome = run_check(REPO)
     assert outcome.status == "clean", f"Real repo docs drifted: {outcome.drifts}"
     facts = extract_facts(REPO)
-    assert len(facts.mcp_tools) == 7
+    assert len(facts.mcp_tools) == 8
     assert {"docs check", "docs manifest", "docs sync"} <= set(facts.cli_commands)

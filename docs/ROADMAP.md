@@ -106,6 +106,15 @@
 - `luna harvest`
 - `luna harvest-golden`
 - `luna intake`
+- `luna kb accept`
+- `luna kb add-decision`
+- `luna kb add-ref`
+- `luna kb compact`
+- `luna kb dismiss`
+- `luna kb inbox`
+- `luna kb search`
+- `luna kb status`
+- `luna kb sync`
 - `luna mcp serve`
 - `luna register-capability`
 - `luna registry-list`

@@ -47,8 +47,9 @@ def _mini_project(tmp_path: Path, *, tool_name: str = '"t_one"', init_version: s
 def test_real_repo_facts():
     facts = extract_facts(REPO)
     assert facts.luna_version == "0.3.0"
-    assert len(facts.mcp_tools) == 7
+    assert len(facts.mcp_tools) == 8
     assert "luna_verify_tests" in facts.mcp_tools
+    assert "luna_kb_search" in facts.mcp_tools
     assert {"intake", "evaluate", "task add", "cr approve", "bug close", "mcp serve"} <= set(facts.cli_commands)
 
 

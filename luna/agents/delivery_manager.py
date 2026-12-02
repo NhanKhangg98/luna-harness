@@ -20,6 +20,7 @@ from luna.core.events import (
     HITLRequestedEvent,
     HITLResolvedEvent,
 )
+from luna.core.kb import BaseKBStore, KBSearchRequest, build_context_pack
 from luna.core.persistence import SessionStorage
 from luna.core.rework import (
     CritiqueItem,
@@ -66,6 +67,7 @@ class DeliveryManager(BaseAgent):
         planning_llm: BaseLLMProvider | None = None,
         planning_reviewer_llm: BaseLLMProvider | None = None,
         breaker_llm: BaseLLMProvider | None = None,
+        kb_store: BaseKBStore | None = None,
     ) -> None:
         super().__init__(
             name="DeliveryManager",
@@ -78,6 +80,7 @@ class DeliveryManager(BaseAgent):
         self.threshold = threshold
         self.max_rework_rounds = max(1, max_rework_rounds)
         self.dlp = ZeroTrustDLP()
+        self.kb_store = kb_store
 
         self.intake_llm = intake_llm or ModelTierRegistry.get_provider_for_role(AgentRole.INTAKE, default_llm=llm)
         self.reviewer_llm = reviewer_llm or ModelTierRegistry.get_provider_for_role(AgentRole.REVIEWER, default_llm=llm)
@@ -176,6 +179,49 @@ class DeliveryManager(BaseAgent):
         self.storage.save(session)
         return session
 
+    def _build_preflight_kb_context(self, requirement_text: str, session: SessionState) -> str:
+        """Pre-flight KB Injection (CR-003): retrieves 4-Tier context pack without mutating raw_requirement."""
+        if self.kb_store is None or not requirement_text.strip():
+            return ""
+        try:
+            pack = build_context_pack(
+                self.kb_store,
+                KBSearchRequest(query=requirement_text[:500], top_k=6, max_tokens=1200),
+                dlp=self.dlp,
+            )
+        except Exception:  # noqa: BLE001 — fail-safe no-op if KB is unavailable
+            return ""
+
+        if not pack.kb_initialized:
+            return ""
+
+        lines: list[str] = ["### LUNA SYSTEM JUDGMENT KB (PRE-FLIGHT REFERENCE — NOT USER REQUIREMENT)"]
+        if pack.active_principles:
+            lines.append("#### Tier 1 — Owner Principles:")
+            for p in pack.active_principles:
+                lines.append(f"- {p.title}: {p.snippet[:220]}")
+        if pack.system_reality:
+            lines.append("#### Tier 2 — System Reality & Past Decisions:")
+            for h in pack.system_reality:
+                chosen_note = f" [Chosen: {h.chosen}]" if h.chosen else ""
+                rej_note = f" [Rejected: {'; '.join(h.rejected_alternatives)}]" if h.rejected_alternatives else ""
+                lines.append(f"- {h.title}{chosen_note}{rej_note}: {h.snippet[:220]}")
+        if pack.revisit_alerts:
+            lines.append("#### Revisit Alerts:")
+            for a in pack.revisit_alerts:
+                lines.append(f"- {a['title']}: revisit when {a['revisit_when']}")
+
+        if len(lines) <= 1:
+            return ""
+
+        session.artifacts["kb_preflight_context"] = {
+            "active_principles_count": len(pack.active_principles),
+            "system_reality_count": len(pack.system_reality),
+            "revisit_alerts_count": len(pack.revisit_alerts),
+            "estimated_tokens": pack.estimated_tokens,
+        }
+        return "\n".join(lines)
+
     async def _run_intake_rework_loop(
         self,
         session: SessionState,
@@ -185,17 +231,19 @@ class DeliveryManager(BaseAgent):
         """Runs Bounded Intake <-> Blind Reviewer Critique-Rebuttal loop with Circuit Breaker."""
         phase_rounds: list[ReworkRoundRecord] = []
         intake_result: IntakeAnalysisResult | None = None
+        kb_preflight_ctx = self._build_preflight_kb_context(requirement_text, session)
 
         for round_num in range(1, self.max_rework_rounds + 1):
             reflexion_ctx = ReworkCircuitBreaker.build_reflexion_context(
                 phase_rounds,
                 human_feedback=session.human_feedback_history,
             )
+            combined_ctx = "\n\n".join(p for p in [kb_preflight_ctx, reflexion_ctx] if p)
 
             session.log_action("DeliveryManager", "DISPATCH_INTAKE_AGENT", {"round": round_num})
             intake_payload: str | dict[str, Any] = (
-                {"requirement": requirement_text, "reflexion_context": reflexion_ctx}
-                if reflexion_ctx
+                {"requirement": requirement_text, "reflexion_context": combined_ctx}
+                if combined_ctx
                 else requirement_text
             )
             intake_result = await self.intake_agent.run_isolated(intake_payload, session_id=session_id)
@@ -279,21 +327,23 @@ class DeliveryManager(BaseAgent):
         phase_rounds: list[ReworkRoundRecord] = []
         planning_spec: PlanningSpec | None = None
         plan_verdict: Any = None
+        kb_preflight_ctx = self._build_preflight_kb_context(requirement_text, session)
 
         for round_num in range(1, self.max_rework_rounds + 1):
             reflexion_ctx = ReworkCircuitBreaker.build_reflexion_context(
                 phase_rounds,
                 human_feedback=session.human_feedback_history,
             )
+            combined_ctx = "\n\n".join(p for p in [kb_preflight_ctx, reflexion_ctx] if p)
 
             session.log_action("DeliveryManager", "DISPATCH_PLANNING_AGENT", {"round": round_num})
             plan_payload: Any = (
                 {
                     "intake_result": intake_result,
                     "raw_requirement": requirement_text,
-                    "reflexion_context": reflexion_ctx,
+                    "reflexion_context": combined_ctx,
                 }
-                if (reflexion_ctx or requirement_text)
+                if (combined_ctx or requirement_text)
                 else intake_result
             )
             planning_spec = await self.planning_agent.run_isolated(plan_payload, session_id=session_id)
