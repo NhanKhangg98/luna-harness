@@ -235,6 +235,7 @@ def test_symlink_escape_rejected(tmp_path):
 
         made = subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(ws / "link"), str(outside)],
+            stdin=subprocess.DEVNULL,
             check=False,
             capture_output=True,
             text=True,
