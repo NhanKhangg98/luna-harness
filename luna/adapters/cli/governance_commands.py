@@ -309,6 +309,8 @@ def cr_show(
     else:
         console.print(f"[bold cyan]🔀 {cr.ticket_id}: {cr.title}[/bold cyan]")
         console.print(f"  • Trạng thái: [bold]{cr.status.value}[/bold] | Door: {cr.door_type.value.upper()} | Session: {cr.session_id or '-'}")
+        if cr.session_history:
+            console.print(f"  • Session Lineage: [cyan]{' -> '.join(cr.session_history)}[/cyan]")
         console.print(f"  • Mô tả: {cr.description}")
         if cr.impact_summary:
             console.print(f"  • Đánh giá tác động: {cr.impact_summary}")

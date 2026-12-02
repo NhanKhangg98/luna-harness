@@ -44,7 +44,7 @@ from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.security.test_integrity import TestIntegrityGuard
 from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.tasks import TaskExecutionRecord
-from luna.core.tickets import TicketStorage
+from luna.core.tickets import TicketManager, TicketStorage
 from luna.core.watchdog import WatchdogTimer
 from luna.execution import (
     APIEndpointSpec,
@@ -386,6 +386,21 @@ def evaluate(
         "--session-id",
         help="ID phiên làm việc",
     ),
+    ticket: str | None = typer.Option(
+        None,
+        "--ticket",
+        help="Liên kết chặt phiên với Change Request (ví dụ: CR-002) để cưỡng chế session lineage",
+    ),
+    supersede: str | None = typer.Option(
+        None,
+        "--supersede",
+        help="Session ID cũ của cùng ticket cần thay thế hợp lệ (bảo toàn lịch sử phiên cũ)",
+    ),
+    supersede_reason: str = typer.Option(
+        "",
+        "--supersede-reason",
+        help="Lý do bắt buộc khi thay thế phiên cũ của cùng ticket",
+    ),
     save_to: Path | None = typer.Option(
         None,
         "--save-to",
@@ -417,6 +432,24 @@ def evaluate(
     session = SessionState(title=clean_topic)
     if session_id:
         session.session_id = session_id
+
+    ticket_manager: TicketManager | None = None
+    if ticket:
+        ticket_manager = TicketManager(storage=TicketStorage(), session_storage=storage)
+        try:
+            bound_cr = ticket_manager.bind_session(
+                ticket,
+                session.session_id,
+                supersede_session_id=supersede,
+                reason=supersede_reason,
+                actor="NativeScaffold",
+            )
+            session.ticket_id = bound_cr.ticket_id
+            if supersede:
+                session.parent_session_id = supersede.strip()
+        except ValueError as err:
+            console.print(f"[bold red]🛑 {err}[/bold red]")
+            raise typer.Exit(code=1) from None
 
     event_bus = EventBus()
     event_bus.subscribe(console_event_listener)
@@ -762,6 +795,21 @@ def run(
     threshold: float = typer.Option(3.5, "--threshold", "-t", help="Ngưỡng điểm chất lượng (Quality Gate Threshold)"),
     max_rework: int = typer.Option(2, "--max-rework", help="Số vòng phản biện/rework tối đa cho mỗi pha (chống A-02)"),
     session_id: str | None = typer.Option(None, "--session-id", help="ID phiên làm việc"),
+    ticket: str | None = typer.Option(
+        None,
+        "--ticket",
+        help="Liên kết chặt phiên với Change Request (ví dụ: CR-002) để cưỡng chế session lineage",
+    ),
+    supersede: str | None = typer.Option(
+        None,
+        "--supersede",
+        help="Session ID cũ của cùng ticket cần thay thế hợp lệ (bảo toàn lịch sử phiên cũ)",
+    ),
+    supersede_reason: str = typer.Option(
+        "",
+        "--supersede-reason",
+        help="Lý do bắt buộc khi thay thế phiên cũ của cùng ticket",
+    ),
     save_plan: Path | None = typer.Option(None, "--save-plan", help="Đường dẫn lưu file markdown kế hoạch kỹ thuật"),
     provider: str = typer.Option("auto", "--provider", "-p", help="Nhà cung cấp LLM: 'gemini', 'native', hoặc 'auto'"),
     offline_demo: bool = typer.Option(False, "--offline-demo", help="Chạy mô phỏng offline không cần API key (gắn nhãn synthetic)"),
@@ -782,6 +830,16 @@ def run(
         storage = SessionStorage()
         target_session_id = session_id or f"luna-{os.urandom(4).hex()}"
 
+        if ticket:
+            tm = TicketManager(storage=TicketStorage(), session_storage=storage)
+            tm.bind_session(
+                ticket,
+                target_session_id,
+                supersede_session_id=supersede,
+                reason=supersede_reason,
+                actor="DeliveryManager",
+            )
+
         event_bus = EventBus()
         event_bus.subscribe(console_event_listener)
         event_bus.subscribe(lambda ev: storage.append_event(target_session_id, ev))
@@ -799,6 +857,12 @@ def run(
                 {"requirement": content, "title": content[:50].strip()},
                 session_id=target_session_id,
             )
+
+        if ticket:
+            sess.ticket_id = ticket.strip()
+            if supersede:
+                sess.parent_session_id = supersede.strip()
+            storage.save(sess)
 
         while interactive and sess.status == PipelineStatus.HITL_PENDING:
             _display_hitl_checkpoint(sess)

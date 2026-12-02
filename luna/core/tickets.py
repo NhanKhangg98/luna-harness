@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field, ValidationError
 from luna.core.events import BaseEvent, EventBus, EventType, HITLRequestedEvent
 from luna.core.persistence import SessionStorage, atomic_write_text, validate_session_id
 from luna.core.security.dlp import ZeroTrustDLP
+from luna.core.state import PipelineStatus, SessionTrustLevel
 
 CR_ID_PATTERN = re.compile(r"^CR-\d{3,6}$")
 BUG_ID_PATTERN = re.compile(r"^BUG-\d{3,6}$")
@@ -114,11 +115,14 @@ class ChangeRequest(BaseModel):
     status: CRStatus = CRStatus.OPEN
     door_type: DoorType = DoorType.TYPE_1
     session_id: str | None = None
+    session_history: list[str] = Field(default_factory=list)
     affected_task_ids: list[str] = Field(default_factory=list)
     impact_summary: str = ""
     spec_version: str | None = None
     decision_actor: str = ""
     decision_reason: str = ""
+    approval_channel: str = ""
+    human_signoff_ref: str = ""
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     history: list[dict[str, Any]] = Field(default_factory=list)
@@ -355,6 +359,7 @@ class TicketManager:
                 description=clean_desc,
                 door_type=door_type,
                 session_id=clean_sid,
+                session_history=[clean_sid] if clean_sid else [],
                 affected_task_ids=clean_tasks,
             )
             cr.record_history(actor, "CR_CREATED", {"door_type": door_type.value})
@@ -362,8 +367,149 @@ class TicketManager:
 
         created = self.storage.allocate_and_save("CR", _build)
         assert isinstance(created, ChangeRequest)
+        if clean_sid and self.session_storage is not None:
+            linked_sess = self.session_storage.get(clean_sid)
+            if linked_sess is not None and linked_sess.ticket_id != created.ticket_id:
+                linked_sess.ticket_id = created.ticket_id
+                self.session_storage.save(linked_sess)
         self._emit(EventType.TICKET_CREATED, created, {"status": created.status.value, "door_type": created.door_type.value})
         return created
+
+    def bind_session(
+        self,
+        ticket_id: str,
+        session_id: str,
+        *,
+        supersede_session_id: str | None = None,
+        reason: str = "",
+        actor: str = "User",
+    ) -> ChangeRequest:
+        """Enforces per-ticket session binding & lineage (CR-002).
+
+        - Independent tickets may run parallel sessions freely.
+        - A ticket already bound to a session CANNOT switch to a floating new session
+          unless `supersede_session_id` matches the current bound session AND a non-empty
+          `reason` is provided. The old session is preserved as SUPERSEDED (never wiped).
+        """
+        cr = self.storage.get_cr(ticket_id)
+        if cr is None:
+            raise ValueError(f"Change Request '{ticket_id}' not found.")
+
+        clean_sid = validate_session_id(session_id)
+        if cr.session_id and cr.session_id not in cr.session_history:
+            cr.session_history.append(cr.session_id)
+
+        # Case 1: Idempotent resume of the already-bound session
+        if cr.session_id == clean_sid:
+            if self.session_storage is not None:
+                sess = self.session_storage.get(clean_sid)
+                if sess is not None and sess.ticket_id != cr.ticket_id:
+                    sess.ticket_id = cr.ticket_id
+                    self.session_storage.save(sess)
+            self.storage.save(cr)
+            return cr
+
+        # Case 2: First session binding for this ticket
+        if cr.session_id is None:
+            cr.session_id = clean_sid
+            if clean_sid not in cr.session_history:
+                cr.session_history.append(clean_sid)
+            cr.record_history(actor, "CR_SESSION_BOUND", {"session_id": clean_sid})
+            self.storage.save(cr)
+            if self.session_storage is not None:
+                sess = self.session_storage.get(clean_sid)
+                if sess is not None:
+                    sess.ticket_id = cr.ticket_id
+                    self.session_storage.save(sess)
+            self._emit(EventType.TICKET_TRANSITIONED, cr, {"action": "CR_SESSION_BOUND", "session_id": clean_sid})
+            return cr
+
+        # Case 3: Ticket already bound to a DIFFERENT session -> require explicit supersede + reason
+        old_sid = cr.session_id
+        clean_reason = self._clean(reason)
+        if not supersede_session_id or supersede_session_id.strip() != old_sid or not clean_reason:
+            raise ValueError(
+                f"SESSION_LINEAGE_VIOLATION: CR '{ticket_id}' is already bound to session '{old_sid}'. "
+                f"Resume '{old_sid}' or pass --supersede {old_sid} --supersede-reason \"<reason>\" "
+                "to create a linked replacement without erasing history."
+            )
+
+        if self.session_storage is not None:
+            old_sess = self.session_storage.get(old_sid)
+            if old_sess is not None:
+                old_sess.status = PipelineStatus.SUPERSEDED
+                old_sess.superseded_by = clean_sid
+                old_sess.supersede_reason = clean_reason
+                old_sess.log_action(
+                    actor,
+                    "SESSION_SUPERSEDED",
+                    {"ticket_id": cr.ticket_id, "superseded_by": clean_sid, "reason": clean_reason},
+                )
+                self.session_storage.save(old_sess)
+
+            new_sess = self.session_storage.get(clean_sid)
+            if new_sess is not None:
+                new_sess.ticket_id = cr.ticket_id
+                new_sess.parent_session_id = old_sid
+                new_sess.log_action(
+                    actor,
+                    "SESSION_SUPERSEDED_FROM",
+                    {"ticket_id": cr.ticket_id, "parent_session_id": old_sid, "reason": clean_reason},
+                )
+                self.session_storage.save(new_sess)
+
+        cr.session_id = clean_sid
+        if clean_sid not in cr.session_history:
+            cr.session_history.append(clean_sid)
+        cr.record_history(
+            actor,
+            "CR_SESSION_SUPERSEDED",
+            {"from_session_id": old_sid, "to_session_id": clean_sid, "reason": clean_reason},
+        )
+        self.storage.save(cr)
+        self._emit(
+            EventType.TICKET_TRANSITIONED,
+            cr,
+            {"action": "CR_SESSION_SUPERSEDED", "from_session_id": old_sid, "to_session_id": clean_sid},
+        )
+        return cr
+
+    def _enforce_cr_cross_locks(self, cr: ChangeRequest, *, action: str) -> None:
+        """Cross-checks linked DeliveryManager Session health and open CRITICAL BUGs (CR-002)."""
+        if cr.session_id and self.session_storage is not None:
+            sess = self.session_storage.get(cr.session_id)
+            if sess is None:
+                raise ValueError(
+                    f"CR_SESSION_BLOCKED: Linked session '{cr.session_id}' for CR '{cr.ticket_id}' does not exist."
+                )
+            if sess.status in (PipelineStatus.FAILED, PipelineStatus.CANCELLED, PipelineStatus.SUPERSEDED):
+                raise ValueError(
+                    f"CR_SESSION_BLOCKED: Cannot {action} CR '{cr.ticket_id}' while linked session "
+                    f"'{cr.session_id}' is in status '{sess.status.value}'."
+                )
+            if sess.trust_level == SessionTrustLevel.SELF_EVALUATED:
+                raise ValueError(
+                    f"CR_SESSION_BLOCKED: Cannot {action} CR '{cr.ticket_id}' while linked session "
+                    f"'{cr.session_id}' is SELF_EVALUATED (unverified). Confirm via `luna approve` "
+                    "or run independent Blind Reviewer first."
+                )
+
+        related_sids = set(cr.session_history)
+        if cr.session_id:
+            related_sids.add(cr.session_id)
+
+        blocking_bugs: list[str] = []
+        for sid in sorted(related_sids):
+            for item in self.storage.list_open_for_session(sid):
+                if isinstance(item, BugTicket) and item.severity == BugSeverity.CRITICAL:
+                    if item.ticket_id not in blocking_bugs:
+                        blocking_bugs.append(item.ticket_id)
+
+        if blocking_bugs:
+            raise ValueError(
+                f"CR_BLOCKED_BY_CRITICAL_BUG: Cannot {action} CR '{cr.ticket_id}' while open "
+                f"CRITICAL bug(s) exist: {', '.join(blocking_bugs)}."
+            )
 
     def assess_cr(
         self,
@@ -447,6 +593,8 @@ class TicketManager:
                 f"Cannot approve CR '{ticket_id}' from status '{cr.status.value}'. Run assess first."
             )
 
+        self._enforce_cr_cross_locks(cr, action="approve")
+
         prev_status = cr.status
         cr.status = CRStatus.APPROVED
         cr.decision_actor = self._clean(actor) or "Lead"
@@ -508,6 +656,8 @@ class TicketManager:
             raise ValueError(
                 f"Cannot apply CR '{ticket_id}' from status '{cr.status.value}'. CR must be APPROVED first."
             )
+
+        self._enforce_cr_cross_locks(cr, action="apply")
 
         prev_status = cr.status
         resolved_version = spec_version.strip() if spec_version else None
