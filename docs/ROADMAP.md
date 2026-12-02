@@ -66,6 +66,7 @@
 * [ ] **`v0.3.1 / v0.4` (Chu kỳ B0 Intake riêng):** Benchmark thực thi ngoài repo (so sánh A/B theo P0), tự động nối `TaskProfileRouter`, chạy song song `asyncio.gather` cho QA/RedTeam/SAST, và MCP HTTP/SSE cho team.
 
 * [ ] **`CR-001-EXT` (Backlog, chu kỳ B0 Intake riêng):** Doc-Sync cho các dự án ngoài mà Luna join: port `FactProvider` + provider chung (version `pyproject.toml`/`package.json`, OpenAPI, route/script), cấu hình `.luna/docsync.toml` theo từng dự án, đọc tĩnh tuyệt đối (không import/chạy code khách), `sync` mặc định dry-run. Cần chốt trước: stack ưu tiên, loại docs cần đồng bộ, nơi giữ file cấu hình, quyền ghi vào repo khách. CR-001 v1 chỉ phục vụ chính repo Luna.
+* [ ] **`b3_design` Phase Split (Backlog, chu kỳ B0 Intake riêng):** Tách pha `b3_design` độc lập khỏi `b0_planning` theo chuẩn HELIX (`B0 Planning` chỉ chốt Scope/Stories/Estimate → `B3 Design` chấm Design Gate ≥ 7/10 + RTM + Component-Existence → `B5 Decompose` rã `PlanTask` DAG từ Design đã duyệt).
 
 
 ---

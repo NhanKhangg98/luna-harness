@@ -569,6 +569,8 @@ class TicketManager:
         *,
         actor: str = "Lead",
         allow_type1_approval: bool = True,
+        approval_channel: str = "",
+        human_signoff_ref: str = "",
     ) -> ChangeRequest:
         cr = self.storage.get_cr(ticket_id)
         if cr is None:
@@ -599,12 +601,24 @@ class TicketManager:
         cr.status = CRStatus.APPROVED
         cr.decision_actor = self._clean(actor) or "Lead"
         cr.decision_reason = clean_reason
-        cr.record_history(cr.decision_actor, "CR_APPROVED", {"reason": clean_reason})
+        cr.approval_channel = self._clean(approval_channel) if approval_channel else ""
+        cr.human_signoff_ref = self._clean(human_signoff_ref) if human_signoff_ref else ""
+        history_details: dict[str, Any] = {"reason": clean_reason}
+        if cr.approval_channel:
+            history_details["approval_channel"] = cr.approval_channel
+        if cr.human_signoff_ref:
+            history_details["human_signoff_ref"] = cr.human_signoff_ref
+        cr.record_history(cr.decision_actor, "CR_APPROVED", history_details)
         self.storage.save(cr)
         self._emit(
             EventType.TICKET_TRANSITIONED,
             cr,
-            {"from_status": prev_status.value, "to_status": cr.status.value, "actor": cr.decision_actor},
+            {
+                "from_status": prev_status.value,
+                "to_status": cr.status.value,
+                "actor": cr.decision_actor,
+                "approval_channel": cr.approval_channel,
+            },
         )
         return cr
 

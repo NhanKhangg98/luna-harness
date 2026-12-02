@@ -411,6 +411,7 @@ class LunaMCPService:
                         reason=reason,
                         actor="MCPAdapter",
                         allow_type1_approval=False,
+                        approval_channel="mcp",
                     )
                     self._emit_invocation("luna_ticket_manage", cr.session_id, ok=True)
                     return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
