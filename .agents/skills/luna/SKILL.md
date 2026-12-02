@@ -89,6 +89,7 @@ Any AI / IDE Agent operating under LUNA-HARNESS **MUST STRICTLY OBEY** this orde
 4. **Gate 4 — Wave-Based Build & Adversarial Verification:**
    - Execute **one Wave at a time**.
    - **Anti-Green-Bar-Illusion Rule (Q-06):** Never write happy-path mock-only tests. Every Wave MUST include **Negative & Adversarial Tests** (path traversal, missing keys / fail-closed, secret redaction, invalid inputs, boundary/stagnation cases) AND run `luna break` (SAST) on modified Python files.
+   - **Deterministic Doc-Sync Gate (C-06 / C-08 / O-05):** At the end of every Wave, run `python -m luna.cli docs check --json` (read-only) and record the exact result in **"Đã chạy thật"**. If drift is reported on managed docs (`README.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/luna-manifest.json`), run `python -m luna.cli docs sync --write` and include the diff for Owner review. Governance/rule files (`AGENTS.md`, `GEMINI.md`, `SKILL.md`) are **read-only** for Doc-Sync and MUST NEVER be modified via `--write`.
    - **Zero-Silent-Skip & Escalation Rule (Q-09 / O-05):**
      - NEVER filter out or silently skip any test file when reporting verification results — always run the FULL test suite and report every pass, fail, or skip verbatim.
      - Every Gate report MUST include two explicit sections: **"Đã chạy thật"** and **"Bị chặn / Chưa chạy được"**.
