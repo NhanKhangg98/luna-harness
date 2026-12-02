@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import sys
 from pathlib import Path
 
 import typer
@@ -67,6 +68,25 @@ from luna.phases.b0_planning.models import PlanningSpec
 from luna.phases.b5_breaker import BreakerReport, SASTScanner
 
 load_dotenv()
+
+
+def _ensure_utf8_console_streams() -> None:
+    """Prevents `UnicodeEncodeError` on legacy Windows consoles (cp1252) for emoji/Vietnamese help text.
+
+    Only the text layer of stdout/stderr is reconfigured; `luna mcp serve` is unaffected because the
+    MCP SDK wraps `sys.stdout.buffer` with its own UTF-8 writer.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        encoding = (getattr(stream, "encoding", None) or "").replace("-", "").lower()
+        if encoding == "utf8" or not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):  # closed/detached stream — leave as is
+            pass
+
+
+_ensure_utf8_console_streams()
 
 app = typer.Typer(
     name="luna",

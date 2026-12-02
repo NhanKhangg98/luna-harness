@@ -39,7 +39,9 @@ class ZeroTrustDLP:
         "GEMINI_API_KEY": re.compile(r"\b(?:AIza[0-9A-Za-z-_]{35}|AQ\.[0-9A-Za-z-_]{40,})\b"),
         "OPENAI_API_KEY": re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
         "GITHUB_TOKEN": re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{36,}\b"),
-        "AWS_KEY_ID": re.compile(r"\b(AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}\b"),
+        # Non-capturing group: `sanitize()` redacts group(1) when present, so a capturing
+        # prefix group here would leave the remaining 16 characters of the key in clear text.
+        "AWS_KEY_ID": re.compile(r"\b(?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}\b"),
         "BEARER_TOKEN": re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*"),
         "URL_SECRET_PARAM": re.compile(r"(?i)([?&](?:key|api_key|apikey|token|access_token)=)([^&\s'\"]+)"),
         "PRIVATE_KEY": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |)PRIVATE KEY-----"),
