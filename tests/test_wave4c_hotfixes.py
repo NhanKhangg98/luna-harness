@@ -76,7 +76,7 @@ def test_bug02_cli_evaluate_dlp_sanitizes_session_title(tmp_path: Path, monkeypa
 
     runner = CliRunner()
     res = runner.invoke(app, ["evaluate", str(payload_file), "--session-id", "eval-dlp-01"])
-    assert res.exit_code == 0
+    assert res.exit_code == 2  # CR-002: PASS via luna evaluate stops at HITL_PENDING (exit 2)
 
     saved = SessionStorage(storage_dir=storage_dir).get("eval-dlp-01")
     assert saved is not None

@@ -15,6 +15,15 @@ class PipelineStatus(str, Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    SUPERSEDED = "superseded"
+
+
+class SessionTrustLevel(str, Enum):
+    """Distinguishes unverified AI self-evaluation from human or blind-reviewed gates (CR-002)."""
+    UNVERIFIED = "unverified"
+    SELF_EVALUATED = "self_evaluated"
+    HUMAN_VERIFIED = "human_verified"
+    BLIND_REVIEWED = "blind_reviewed"
 
 
 class PhaseName(str, Enum):
@@ -33,6 +42,11 @@ class SessionState(BaseModel):
     title: str
     status: PipelineStatus = PipelineStatus.INITIALIZED
     current_phase: PhaseName = PhaseName.INTAKE
+    trust_level: SessionTrustLevel = SessionTrustLevel.UNVERIFIED
+    ticket_id: str | None = None
+    parent_session_id: str | None = None
+    superseded_by: str | None = None
+    supersede_reason: str = ""
     is_synthetic: bool = False
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

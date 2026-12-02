@@ -39,10 +39,10 @@ from luna.capability import (
 )
 from luna.core.events import EventBus
 from luna.core.persistence import SessionStorage
-from luna.core.rework import HITLAction, ReworkCircuitBreaker, ReworkRoundRecord
+from luna.core.rework import HITLAction, HITLCheckpoint, ReworkCircuitBreaker, ReworkRoundRecord
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.security.test_integrity import TestIntegrityGuard
-from luna.core.state import PipelineStatus, SessionState
+from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.tasks import TaskExecutionRecord
 from luna.core.tickets import TicketStorage
 from luna.core.watchdog import WatchdogTimer
@@ -433,22 +433,62 @@ def evaluate(
 
     display_intake_result(result)
 
-    # Update and persist session
-    session.status = PipelineStatus.COMPLETED if result.verdict.value == "PASS" else PipelineStatus.RUNNING
+    # Update and persist session with explicit SELF_EVALUATED trust label (CR-002)
+    session.trust_level = SessionTrustLevel.SELF_EVALUATED
     session.artifacts["intake_analysis"] = result.model_dump()
     session.gate_results["Readiness_Gate_6Dim"] = {
         "score": result.weighted_score,
         "verdict": result.verdict.value,
         "threshold": threshold,
+        "trust_level": SessionTrustLevel.SELF_EVALUATED.value,
+        "verified": False,
     }
-    session.log_action("NativeScaffold", "B0_EVALUATED_DETERMINISTICALLY", {"verdict": result.verdict.value, "score": result.weighted_score})
+    if result.verdict.value == "PASS":
+        checkpoint = HITLCheckpoint(
+            checkpoint_id=f"intake-self-eval-{session.session_id}",
+            phase=PhaseName.INTAKE.value,
+            gate_type="intake_self_evaluated",
+            title="B0 Intake Self-Evaluated (Unverified) — Chờ Owner Xác Nhận",
+            description=(
+                f"Phiên '{session.session_id}' đạt {result.weighted_score:.2f}/{threshold:.2f} qua `luna evaluate` "
+                "(chưa qua Blind Reviewer độc lập). Dừng tại HITL_PENDING — chỉ mở khóa Gate 2 sau khi Owner xác nhận "
+                "hoặc chạy `luna run` qua Blind Reviewer."
+            ),
+        )
+        session.status = PipelineStatus.HITL_PENDING
+        session.pending_checkpoint = checkpoint.model_dump()
+    elif result.verdict.value == "FAIL":
+        session.status = PipelineStatus.FAILED
+        session.pending_checkpoint = None
+    else:
+        session.status = PipelineStatus.RUNNING
+        session.pending_checkpoint = None
+
+    session.log_action(
+        "NativeScaffold",
+        "B0_EVALUATED_DETERMINISTICALLY",
+        {
+            "verdict": result.verdict.value,
+            "score": result.weighted_score,
+            "trust_level": session.trust_level.value,
+            "verified": False,
+        },
+    )
     saved_path = storage.save(session)
     console.print(f"[dim]📁 Đã lưu trạng thái phiên: {session.session_id} ([bold]{saved_path}[/bold])[/dim]")
+    console.print(
+        "[bold yellow]⚠️ Nhãn tin cậy: SELF-EVALUATED / UNVERIFIED "
+        "(không ngang hàng Blind Reviewer của DeliveryManager).[/bold yellow]"
+    )
 
     if save_to:
         save_to.parent.mkdir(parents=True, exist_ok=True)
         save_to.write_text(result.to_markdown(), encoding="utf-8")
         console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_to.resolve()}[/bold][/green]")
+
+    if result.verdict.value == "PASS":
+        _display_hitl_checkpoint(session)
+        raise typer.Exit(code=2)
 
     if result.verdict.value == "FAIL":
         raise typer.Exit(code=1)
@@ -626,6 +666,21 @@ def show(
     console.print(f"[bold cyan]🔍 Chi tiết phiên: {session.session_id}[/bold cyan]")
     console.print(f"  • Tiêu đề: [bold white]{session.title}[/bold white]")
     console.print(f"  • Trạng thái: [green]{session.status.value}[/green] | Spec Version: [bold]{session.spec_version}[/bold]")
+    trust_color = (
+        "green"
+        if session.trust_level in (SessionTrustLevel.HUMAN_VERIFIED, SessionTrustLevel.BLIND_REVIEWED)
+        else "yellow"
+    )
+    console.print(f"  • Mức tin cậy: [{trust_color}]{session.trust_level.value.upper()}[/{trust_color}]")
+    if session.ticket_id or session.parent_session_id or session.superseded_by:
+        lineage_parts: list[str] = []
+        if session.ticket_id:
+            lineage_parts.append(f"Ticket={session.ticket_id}")
+        if session.parent_session_id:
+            lineage_parts.append(f"Parent={session.parent_session_id}")
+        if session.superseded_by:
+            lineage_parts.append(f"SupersededBy={session.superseded_by}")
+        console.print(f"  • Lineage: [cyan]{' | '.join(lineage_parts)}[/cyan]")
     console.print(f"  • Phase hiện tại: [blue]{session.current_phase.value}[/blue] (Đã hoàn tất: {', '.join(session.completed_phases) or 'chưa có'})")
     if session.is_synthetic or session.artifacts.get("synthetic"):
         console.print("  • Nhãn dữ liệu: [bold yellow]SYNTHETIC / OFFLINE DEMO[/bold yellow]")
@@ -791,13 +846,15 @@ def approve_command(
     event_bus.subscribe(console_event_listener)
     event_bus.subscribe(lambda ev: storage.append_event(session_id, ev))
 
+    cp_gate_type = (existing.pending_checkpoint or {}).get("gate_type", "")
+    effective_no_resume = no_resume or (cp_gate_type == "intake_self_evaluated")
     use_demo = offline_demo or existing.is_synthetic
-    llm = AntigravityNativeProvider(allow_demo_fallback=True) if no_resume else _resolve_cli_provider(provider, offline_demo=use_demo)
+    llm = AntigravityNativeProvider(allow_demo_fallback=True) if effective_no_resume else _resolve_cli_provider(provider, offline_demo=use_demo)
     manager = DeliveryManager(llm=llm, event_bus=event_bus, storage=storage)
 
     try:
         session = asyncio.run(
-            manager.resolve_hitl(session_id, HITLAction.APPROVE, reason=reason, actor=actor, resume=not no_resume)
+            manager.resolve_hitl(session_id, HITLAction.APPROVE, reason=reason, actor=actor, resume=not effective_no_resume)
         )
     except Exception as exc:  # noqa: BLE001 — CLI boundary
         console.print(f"[bold red]❌ Không thể phê duyệt phiên {session_id}:[/bold red] {exc}")

@@ -32,7 +32,7 @@ from luna.core.rework import (
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.security.registry_audit import DependencyRegistryAudit
 from luna.core.security.test_integrity import TestIntegrityGuard
-from luna.core.state import PhaseName, PipelineStatus, SessionState
+from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.watchdog import WatchdogTimer
 from luna.phases.b0_intake.models import IntakeAnalysisResult
 from luna.phases.b0_planning.models import PlanningSpec
@@ -464,8 +464,9 @@ class DeliveryManager(BaseAgent):
                         },
                     )
 
+                session.trust_level = SessionTrustLevel.BLIND_REVIEWED
                 session.mark_phase_completed(PhaseName.INTAKE)
-                session.log_action("DeliveryManager", "INTAKE_GATE_PASSED", {"next_phase": PhaseName.PLANNING.value})
+                session.log_action("DeliveryManager", "INTAKE_GATE_PASSED", {"next_phase": PhaseName.PLANNING.value, "trust_level": session.trust_level.value})
                 self.storage.save(session)
             else:
                 intake_result = IntakeAnalysisResult.model_validate(session.artifacts["intake_analysis"])
@@ -688,7 +689,12 @@ class DeliveryManager(BaseAgent):
             return session
 
         if resolved_action == HITLAction.APPROVE:
-            if checkpoint.gate_type == "intake_gate":
+            if checkpoint.gate_type in ("intake_gate", "intake_self_evaluated"):
+                if session.trust_level != SessionTrustLevel.BLIND_REVIEWED:
+                    session.trust_level = SessionTrustLevel.HUMAN_VERIFIED
+                if "Readiness_Gate_6Dim" in session.gate_results and isinstance(session.gate_results["Readiness_Gate_6Dim"], dict):
+                    session.gate_results["Readiness_Gate_6Dim"]["trust_level"] = session.trust_level.value
+                    session.gate_results["Readiness_Gate_6Dim"]["verified"] = True
                 session.mark_phase_completed(PhaseName.INTAKE)
             elif checkpoint.gate_type in ("type1_door", "dependency_audit", "planning_gate"):
                 session.artifacts["type1_door_approved"] = True

@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.persistence import SessionStorage
 from luna.core.security.dlp import ZeroTrustDLP
-from luna.core.state import SessionState
+from luna.core.state import PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.tickets import validate_ticket_id
 
 TASK_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{2,32}$")
@@ -152,6 +152,24 @@ class TaskTracker:
     ) -> list[TaskExecutionRecord]:
         """Initializes tracked tasks from session.artifacts['planning_spec']['tasks_breakdown']."""
         session = self._load_session(session_id)
+
+        # Fail-Closed Gate Guard (CR-002): block task decomposition on unverified/pending/failed sessions
+        if session.trust_level == SessionTrustLevel.SELF_EVALUATED:
+            raise ValueError(
+                f"Fail-Closed (Gate Guard): Session '{session_id}' is SELF_EVALUATED (unverified). "
+                "Confirm via `luna approve` or run independent Blind Reviewer before initializing PlanTasks."
+            )
+        if session.status == PipelineStatus.HITL_PENDING:
+            raise ValueError(
+                f"Fail-Closed (Gate Guard): Session '{session_id}' is HITL_PENDING. "
+                "Wait for Owner approval before decomposing PlanTasks."
+            )
+        if session.status in (PipelineStatus.FAILED, PipelineStatus.CANCELLED, PipelineStatus.SUPERSEDED):
+            raise ValueError(
+                f"Fail-Closed (Gate Guard): Cannot initialize PlanTasks for session '{session_id}' "
+                f"in terminal status '{session.status.value}'."
+            )
+
         if session.task_executions and not overwrite:
             raise ValueError(
                 f"Session '{session_id}' already has {len(session.task_executions)} tracked task(s). "

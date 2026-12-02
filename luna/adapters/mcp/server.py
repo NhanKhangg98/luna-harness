@@ -23,9 +23,10 @@ from pydantic import ValidationError
 from luna.adapters.mcp.security import WorkspaceGuard, mcp_error, mcp_ok, sanitize_for_mcp
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.persistence import SessionStorage
+from luna.core.rework import HITLCheckpoint
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.security.test_integrity import TestIntegrityGuard
-from luna.core.state import PipelineStatus, SessionState
+from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.tasks import TaskExecutionRecord, TaskStatus, TaskTracker
 from luna.core.tickets import (
     BugSeverity,
@@ -162,17 +163,45 @@ class LunaMCPService:
         analyzer = IntakeAnalyzer(event_bus=self.event_bus, threshold=threshold)
         result = analyzer.evaluate_verdict_sync(extracted, session_id=session.session_id)
 
-        session.status = PipelineStatus.COMPLETED if result.verdict.value == "PASS" else PipelineStatus.RUNNING
+        session.trust_level = SessionTrustLevel.SELF_EVALUATED
         session.artifacts["intake_analysis"] = sanitize_for_mcp(result.model_dump(), self.dlp)
         session.gate_results["Readiness_Gate_6Dim"] = {
             "score": result.weighted_score,
             "verdict": result.verdict.value,
             "threshold": threshold,
+            "trust_level": SessionTrustLevel.SELF_EVALUATED.value,
+            "verified": False,
         }
+        if result.verdict.value == "PASS":
+            checkpoint = HITLCheckpoint(
+                checkpoint_id=f"intake-self-eval-{session.session_id}",
+                phase=PhaseName.INTAKE.value,
+                gate_type="intake_self_evaluated",
+                title="B0 Intake Self-Evaluated (Unverified) — Human Sign-off Required",
+                description=(
+                    f"Session '{session.session_id}' scored {result.weighted_score:.2f}/{threshold:.2f} "
+                    "via self-evaluation without an independent Blind Reviewer. "
+                    "Requires Owner sign-off (`luna approve`) or `luna run` before Gate 2."
+                ),
+            )
+            session.status = PipelineStatus.HITL_PENDING
+            session.pending_checkpoint = checkpoint.model_dump()
+        elif result.verdict.value == "FAIL":
+            session.status = PipelineStatus.FAILED
+            session.pending_checkpoint = None
+        else:
+            session.status = PipelineStatus.RUNNING
+            session.pending_checkpoint = None
+
         session.log_action(
             "MCPAdapter",
             "B0_EVALUATED_DETERMINISTICALLY",
-            {"verdict": result.verdict.value, "score": result.weighted_score},
+            {
+                "verdict": result.verdict.value,
+                "score": result.weighted_score,
+                "trust_level": session.trust_level.value,
+                "verified": False,
+            },
         )
         self.session_storage.save(session)
         self._emit_invocation("luna_evaluate_intake", session.session_id, ok=True)
@@ -180,6 +209,10 @@ class LunaMCPService:
         return mcp_ok(
             {
                 "session_id": session.session_id,
+                "status": session.status.value,
+                "trust_level": session.trust_level.value,
+                "verified": False,
+                "next_action": "HUMAN_SIGN_OFF_REQUIRED" if result.verdict.value == "PASS" else "CLARIFY_AND_RETRY",
                 "weighted_score": result.weighted_score,
                 "verdict": result.verdict.value,
                 "threshold": threshold,
