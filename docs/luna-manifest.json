@@ -70,6 +70,7 @@
     "mcp_tool_invoked",
     "phase_completed",
     "phase_started",
+    "session_state_changed",
     "task_completed",
     "task_failed",
     "task_started",
@@ -78,7 +79,7 @@
     "ticket_created",
     "ticket_transitioned"
   ],
-  "facts_hash": "ea81b1d538dbc0e3380cd28b72b3854427ecf93c7823274f356531821784453c",
+  "facts_hash": "c6348f8033bbe44e3eba6bf0da291ee1f51af1554ba38ed0310f3d78493b4587",
   "luna_version": "0.3.0",
   "mcp_tools": [
     "luna_evaluate_intake",

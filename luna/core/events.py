@@ -31,6 +31,7 @@ class EventType(str, Enum):
     KB_PROPOSAL_CREATED = "kb_proposal_created"
     KB_DRIFT_DETECTED = "kb_drift_detected"
     APPROVAL_DENIED = "approval_denied"
+    SESSION_STATE_CHANGED = "session_state_changed"
 
 
 class BaseEvent(BaseModel):

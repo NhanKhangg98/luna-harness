@@ -18,7 +18,7 @@ from filelock import FileLock
 from pydantic import ValidationError
 
 from luna.core.errors import ConcurrentModificationError, EventLogWriteError
-from luna.core.events import BaseEvent
+from luna.core.events import BaseEvent, EventType
 from luna.core.security.dlp import sanitize_data
 from luna.core.state import SessionState
 
@@ -82,16 +82,27 @@ def atomic_write_text(path: Path, content: str, *, lock_timeout: float = 10.0) -
         _write_atomic_unlocked(path, content)
 
 
-def _revision_on_disk(path: Path) -> int:
-    """`revision` stored in a session file; 0 when the file or the field is missing (6.4)."""
+def _read_disk_snapshot(path: Path) -> dict[str, Any]:
+    """Raw JSON of a session file, `{}` when missing or unreadable."""
     if not path.is_file():
-        return 0
+        return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return 0
-    value = data.get("revision", 0) if isinstance(data, dict) else 0
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _revision_of(snapshot: dict[str, Any]) -> int:
+    """`revision` of a session snapshot; 0 when the field is missing (6.4)."""
+    value = snapshot.get("revision", 0)
     return value if isinstance(value, int) else 0
+
+
+def _changed_keys(before: Any, after: Any) -> list[str]:
+    old = before if isinstance(before, dict) else {}
+    new = after if isinstance(after, dict) else {}
+    return sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
 
 
 def validate_session_id(session_id: str) -> str:
@@ -137,11 +148,17 @@ class SessionStorage:
         Reads the on-disk `revision`; if it differs from `session.revision` the write is refused
         with ConcurrentModificationError and the file is left untouched. Otherwise the file is
         written atomically with `revision + 1`, and only then is the in-memory object updated.
+
+        Every successful save then appends a SESSION_STATE_CHANGED event naming the artifacts
+        and gates that differ from the on-disk copy (Requirement 11.1, 11.3, D17). This is a
+        mandatory sink, not a bus subscriber: a failure raises EVENT_LOG_WRITE_FAILED after the
+        session file has been written.
         """
         target_path = self._session_file(session.session_id)
         target_path.parent.mkdir(parents=True, exist_ok=True)
         with FileLock(str(_lock_path(target_path)), timeout=10.0):
-            on_disk = _revision_on_disk(target_path)
+            snapshot = _read_disk_snapshot(target_path)
+            on_disk = _revision_of(snapshot)
             if on_disk != session.revision:
                 raise ConcurrentModificationError(
                     f"CONCURRENT_MODIFICATION: session '{session.session_id}' was modified by another writer "
@@ -156,6 +173,30 @@ class SessionStorage:
             payload = session.model_copy(update={"revision": new_revision}).model_dump_json(indent=2)
             _write_atomic_unlocked(target_path, payload)
             session.revision = new_revision
+            written = json.loads(payload)
+            gate_results = written.get("gate_results") or {}
+            changed_gates = [
+                {
+                    "gate": name,
+                    "verdict": (gate_results.get(name) or {}).get("verdict")
+                    if isinstance(gate_results.get(name), dict)
+                    else None,
+                }
+                for name in _changed_keys(snapshot.get("gate_results"), gate_results)
+            ]
+            self.append_event(
+                session.session_id,
+                BaseEvent(
+                    session_id=session.session_id,
+                    event_type=EventType.SESSION_STATE_CHANGED,
+                    payload={
+                        "revision": new_revision,
+                        "changed_artifacts": _changed_keys(snapshot.get("artifacts"), written.get("artifacts")),
+                        "changed_gates": changed_gates,
+                        "status": written.get("status"),
+                    },
+                ),
+            )
         return target_path
 
     def get(self, session_id: str) -> SessionState | None:

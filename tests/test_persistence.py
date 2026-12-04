@@ -49,9 +49,12 @@ def test_session_storage_lifecycle(tmp_path: Path):
     )
     storage.append_event("test-session-001", event)
     events = storage.get_events("test-session-001")
-    assert len(events) == 1
-    assert events[0]["gate_name"] == "TestGate"
-    assert events[0]["passed"] is True
+    # cũ -> mới (task 8.2): cũ chỉ có 1 dòng event (event vừa append); mới save() tự ghi thêm một
+    # event session_state_changed trước đó, nên có 2 dòng và event gate là dòng cuối.
+    assert len(events) == 2
+    assert events[0]["event_type"] == "session_state_changed"
+    assert events[-1]["gate_name"] == "TestGate"
+    assert events[-1]["passed"] is True
 
     # 5. Delete session
     assert storage.delete("test-session-001") is True

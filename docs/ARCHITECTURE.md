@@ -90,7 +90,7 @@ Mọi hành động trong Harness đều phát sự kiện kiểu mạnh (Pydant
 <!-- LUNA:SYNC:END id=version -->
 - **Danh sách `EventType` (`luna/core/events.py`):**
 <!-- LUNA:SYNC:START id=event-types -->
-`approval_denied`, `gate_evaluated`, `hitl_requested`, `hitl_resolved`, `kb_drift_detected`, `kb_proposal_created`, `kb_unit_upserted`, `mcp_tool_invoked`, `phase_completed`, `phase_started`, `task_completed`, `task_failed`, `task_started`, `task_tracker_updated`, `telemetry_recorded`, `ticket_created`, `ticket_transitioned`
+`approval_denied`, `gate_evaluated`, `hitl_requested`, `hitl_resolved`, `kb_drift_detected`, `kb_proposal_created`, `kb_unit_upserted`, `mcp_tool_invoked`, `phase_completed`, `phase_started`, `session_state_changed`, `task_completed`, `task_failed`, `task_started`, `task_tracker_updated`, `telemetry_recorded`, `ticket_created`, `ticket_transitioned`
 <!-- LUNA:SYNC:END id=event-types -->
 - **Modules (`luna/`):**
 <!-- LUNA:SYNC:START id=modules -->

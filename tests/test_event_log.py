@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -44,7 +45,9 @@ def test_event_payload_is_dlp_filtered_before_write(tmp_path: Path, name: str, t
 
 def _break_event_log(tmp_path: Path, sid: str) -> None:
     # A directory where the .events.jsonl file should be: every append fails with an OSError.
-    (tmp_path / "sessions" / f"{sid}.events.jsonl").mkdir(parents=True)
+    events_file = tmp_path / "sessions" / f"{sid}.events.jsonl"
+    events_file.unlink(missing_ok=True)  # the setup save already wrote session_state_changed
+    events_file.mkdir(parents=True)
 
 
 def test_event_log_write_failure_surfaces_error_code_cli(tmp_path: Path, monkeypatch) -> None:
@@ -100,3 +103,198 @@ def test_legacy_event_lines_without_entry_point_are_readable(tmp_path: Path) -> 
     assert "entry_point" not in events[0]
     assert events[1]["entry_point"] == "cli"
     BaseEvent.model_validate(events[0])  # legacy line still parses into the model
+
+
+# --- Property 13: every state-changing command leaves an event (task 8.2) ---------------
+
+INTAKE_OK = {
+    "topic": "Event log",
+    "dimensions": [
+        {"dimension_key": k, "dimension_name": k, "score": 4.2, "captured": ["x"], "gaps": []}
+        for k in ("scope_context", "business_flow", "data_validation", "integration_api", "security_nfr", "ui_behavior")
+    ],
+    "weighted_score": 1.0,
+    "verdict": "FAIL",
+    "follow_up_questions": [],
+    "next_steps": ["n"],
+}
+PLAN = {"tasks_breakdown": [{"task_id": "TASK-01", "title": "Core", "layer": "core", "acceptance_criteria": ["ok"]}]}
+
+
+def _seed(sid: str, **fields) -> None:
+    SessionStorage().save(SessionState(session_id=sid, title="seed", **fields))
+
+
+def _hitl(sid: str, gate: str = "intake_self_evaluated") -> None:
+    from luna.core.state import PipelineStatus
+
+    _seed(sid, status=PipelineStatus.HITL_PENDING, artifacts={"requirement": "Xây API"},
+          pending_checkpoint={"checkpoint_id": f"cp-{sid}", "phase": "b0_intake", "gate_type": gate, "title": "t", "description": "d"})
+
+
+def _cli(*args: str, input: str | None = None) -> None:
+    CliRunner().invoke(app, list(args), input=input)
+
+
+def _py_file(tmp: Path) -> str:
+    target = tmp / "svc.py"
+    target.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    return str(target)
+
+
+def _tests_dir(tmp: Path) -> str:
+    d = tmp / "suite"
+    d.mkdir(exist_ok=True)
+    (d / "test_a.py").write_text("def test_a():\n    assert True\n", encoding="utf-8")
+    return str(d)
+
+
+def _with_task(sid: str) -> None:
+    _seed(sid)
+    _cli("task", "add", sid, "--id", "TASK-01", "--title", "Core", "--json")
+
+
+def _approved_t2_cr(sid: str) -> str:
+    from luna.core.tickets import DoorType, TicketManager, TicketStorage
+
+    _seed(sid)
+    tm = TicketManager(storage=TicketStorage(), session_storage=SessionStorage())
+    cr = tm.create_cr("T2", "d", session_id=sid, door_type=DoorType.TYPE_2)
+    tm.assess_cr(cr.ticket_id, impact_summary="none")
+    tm.approve_cr(cr.ticket_id, reason="ok")
+    return cr.ticket_id
+
+
+def _case_cli(name: str, tmp: Path, monkeypatch) -> tuple[str, Callable[[], object]]:
+    sid = "p13-" + name.replace(" ", "-")
+    payload = tmp / "intake.json"
+    payload.write_text(json.dumps(INTAKE_OK), encoding="utf-8")
+    if name == "approve":
+        _hitl(sid)
+        return sid, lambda: _cli("approve", sid, "--reason", "ok")
+    if name == "break":
+        _seed(sid)
+        return sid, lambda: _cli("break", _py_file(tmp), "--session-id", sid)
+    if name == "cr apply":
+        cr_id = _approved_t2_cr(sid)
+        return sid, lambda: _cli("cr", "apply", cr_id)
+    if name == "cr create":
+        _seed(sid)
+        return sid, lambda: _cli("cr", "create", "--title", "x", "--desc", "y", "--session-id", sid, "--json")
+    if name == "evaluate":
+        return sid, lambda: _cli("evaluate", str(payload), "--session-id", sid)
+    if name == "feedback":
+        _hitl(sid, "intake_gate")
+        return sid, lambda: _cli("feedback", sid, "thêm chi tiết", "--offline-demo")
+    if name == "intake":
+        return sid, lambda: _cli("intake", "Xây API thanh toán", "--session-id", sid, "--offline-demo")
+    if name == "reject":
+        _hitl(sid)
+        return sid, lambda: _cli("reject", sid, "--reason", "no")
+    if name == "resume":
+        _seed(sid, artifacts={"requirement": "Xây API thanh toán"})
+        return sid, lambda: _cli("resume", sid, "--offline-demo")
+    if name == "run":
+        return sid, lambda: _cli("run", "Demo VietQR", "--offline-demo", "--session-id", sid)
+    if name == "task add":
+        _seed(sid)
+        return sid, lambda: _cli("task", "add", sid, "--id", "TASK-01", "--title", "Core", "--json")
+    if name == "task init":
+        _seed(sid, artifacts={"planning_spec": PLAN})
+        return sid, lambda: _cli("task", "init", sid, "--json")
+    if name == "task start":
+        _with_task(sid)
+        return sid, lambda: _cli("task", "start", sid, "TASK-01", "--json")
+    if name == "task done":
+        _with_task(sid)
+        _cli("task", "start", sid, "TASK-01", "--json")
+        return sid, lambda: _cli("task", "done", sid, "TASK-01", "--evidence", "pytest ok", "--json")
+    if name == "task block":
+        _with_task(sid)
+        return sid, lambda: _cli("task", "block", sid, "TASK-01", "--reason", "waiting", "--json")
+    if name == "test-live":
+        from tests.cli_fakes import patch_test_live
+
+        _seed(sid)
+        patch_test_live(monkeypatch)
+        return sid, lambda: _cli("test-live", _py_file(tmp), "--session-id", sid)
+    if name == "verify-tests":
+        from tests.cli_fakes import patch_verify_tests_signer
+
+        _seed(sid)
+        patch_verify_tests_signer(monkeypatch, tmp)
+        return sid, lambda: _cli("verify-tests", "snapshot", _tests_dir(tmp), "--session-id", sid)
+    raise AssertionError(name)
+
+
+CLI_STATE_CHANGING = [
+    "approve", "break", "cr apply", "cr create", "evaluate", "feedback", "intake", "reject", "resume", "run",
+    "task add", "task block", "task done", "task init", "task start", "test-live", "verify-tests",
+]
+CLI_NO_SESSION_CHANGE = {
+    "approver keygen", "approver presign", "approver register", "approver show", "audit-code", "benchmark",
+    "bug close", "bug create", "bug list", "bug show", "bug start", "bug triage", "bug verify",
+    "cr approve", "cr assess", "cr list", "cr reject", "cr show",  # ticket-only writes; events via _emit
+    "docs check", "docs manifest", "docs sync", "doctor", "export-dataset", "harvest", "harvest-golden",
+    "kb accept", "kb add-decision", "kb add-ref", "kb compact", "kb dismiss", "kb inbox", "kb search", "kb status",
+    "kb sync", "mcp serve", "register-capability", "registry-list", "sessions", "show", "task list", "version",
+}
+MCP_STATE_CHANGING = ["luna_evaluate_intake", "luna_sast_scan", "luna_task_update", "luna_ticket_manage", "luna_verify_tests"]
+MCP_NO_SESSION_CHANGE = {"luna_kb_search", "luna_list_sessions", "luna_session_status"}
+
+
+def _case_mcp(name: str, tmp: Path, monkeypatch) -> tuple[str, Callable[[], object]]:
+    sid = "p13-" + name
+    service = LunaMCPService(workspace_root=tmp)
+    if name == "luna_evaluate_intake":
+        return sid, lambda: service.evaluate_intake(json.dumps(INTAKE_OK), session_id=sid)
+    _seed(sid)
+    if name == "luna_sast_scan":
+        return sid, lambda: service.sast_scan(_py_file(tmp), session_id=sid)
+    if name == "luna_task_update":
+        return sid, lambda: service.task_update(sid, "add", task_id="TASK-01", title="Core")
+    if name == "luna_ticket_manage":
+        return sid, lambda: service.ticket_manage("cr", "create", title="x", description="y", session_id=sid)
+    if name == "luna_verify_tests":
+        _tests_dir(tmp)
+        return sid, lambda: service.verify_tests("snapshot", "suite", session_id=sid)
+    raise AssertionError(name)
+
+
+@pytest.fixture
+def p13_env(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setenv("LUNA_TICKETS_DIR", str(tmp_path / "tickets"))
+    monkeypatch.setenv("LUNA_WATCHDOG_TIMEOUT", "300")
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    ("surface", "name"),
+    [("cli", n) for n in CLI_STATE_CHANGING] + [("mcp", n) for n in MCP_STATE_CHANGING],
+)
+def test_property13_every_state_changing_command_appends_event(surface: str, name: str, p13_env: Path, monkeypatch) -> None:
+    sid, run = (_case_cli if surface == "cli" else _case_mcp)(name, p13_env, monkeypatch)
+    storage = SessionStorage()
+    before_events = len(storage.get_events(sid))
+    before_rev = storage.get(sid).revision if storage.get(sid) else 0
+    run()
+    after = storage.get(sid)
+    assert after is not None and after.revision > before_rev, f"{name} did not change the session"
+    assert len(storage.get_events(sid)) > before_events
+    assert any(e["event_type"] == "session_state_changed" for e in storage.get_events(sid))
+
+
+def test_command_table_covers_all_cli_commands_and_mcp_tools() -> None:
+    from luna.core.docsync.facts import extract_cli_commands, extract_mcp_tools
+
+    repo = Path(__file__).resolve().parent.parent
+    cli = set(extract_cli_commands(repo))
+    mcp = set(extract_mcp_tools(repo))
+    assert not set(CLI_STATE_CHANGING) & CLI_NO_SESSION_CHANGE
+    assert cli == set(CLI_STATE_CHANGING) | CLI_NO_SESSION_CHANGE, (
+        f"unclassified: {sorted(cli - set(CLI_STATE_CHANGING) - CLI_NO_SESSION_CHANGE)}; "
+        f"stale: {sorted((set(CLI_STATE_CHANGING) | CLI_NO_SESSION_CHANGE) - cli)}"
+    )
+    assert mcp == set(MCP_STATE_CHANGING) | MCP_NO_SESSION_CHANGE
