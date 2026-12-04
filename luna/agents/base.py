@@ -7,10 +7,13 @@ from abc import ABC, abstractmethod
 from typing import Any
 from uuid import uuid4
 
+from pydantic import BaseModel
+
 from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.gemini import GeminiProvider
 from luna.core.events import BaseEvent, EventBus, EventType
-from luna.core.security.dlp import ZeroTrustDLP
+from luna.core.security.dlp import ZeroTrustDLP, sanitize_model
+from luna.core.state import SessionState
 from luna.core.watchdog import WatchdogTimer
 
 
@@ -72,6 +75,11 @@ class BaseAgent(ABC):
                 task_name=f"{self.name}:{self.role}",
                 timeout_seconds=timeout_seconds,
             )
+
+            # Requirement 8.1 / 8.3 (D14): structured LLM output is DLP-filtered here, at the single
+            # point every agent goes through, before any caller can write it into Session_State.
+            if isinstance(result, BaseModel) and not isinstance(result, SessionState):
+                result = sanitize_model(result)
 
             # Publish Task Completed
             completed_event = BaseEvent(

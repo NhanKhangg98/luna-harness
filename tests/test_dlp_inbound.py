@@ -2,11 +2,18 @@
 from __future__ import annotations
 
 import itertools
+import json
+from pathlib import Path
 
 import pytest
 from pydantic import BaseModel
 
+from luna.adapters.llm.base import BaseLLMProvider
+from luna.agents.planning_reviewer_agent import PlanningReviewVerdict
+from luna.agents.reviewer_agent import ReviewVerdict
 from luna.core.security.dlp import ZeroTrustDLP, sanitize_data, sanitize_model
+from luna.phases.b0_intake.models import DimensionScore, IntakeAnalysisResult, IntakeVerdict
+from luna.phases.b0_planning.models import APIContract, PlanningSpec, PlanTask
 from tests.dlp_samples import DLP_SAMPLES, SAMPLE_IDS
 
 # ---- 11.1 -------------------------------------------------------------------------------
@@ -70,3 +77,128 @@ def test_legacy_helpers_delegate_to_core(monkeypatch) -> None:
     assert cli._dlp_sanitize_data({"x": "y"}, ZeroTrustDLP()) == "CLEANED"
     assert mcp_security.sanitize_for_mcp(["y"], ZeroTrustDLP()) == "CLEANED"
     assert calls == ["core", "core"]
+
+
+# ---- 11.2: Property 11 ------------------------------------------------------------------
+
+
+
+AGENT_TARGETS = ["IntakeAgent", "ReviewerAgent", "PlanningAgent", "PlanningReviewerAgent"]
+DIM_KEYS = ("scope_context", "business_flow", "data_validation", "integration_api", "security_nfr", "ui_behavior")
+
+
+class SecretLLM(BaseLLMProvider):
+    """Returns passing structured outputs; the target agent's output carries `secret` in every string field."""
+
+    def __init__(self, target: str, secret: str) -> None:
+        self.target = target
+        self.secret = secret
+
+    def _s(self, agent: str, text: str) -> str:
+        return f"{text} {self.secret}" if agent == self.target else text
+
+    async def generate(self, prompt, system_prompt=None, temperature=0.2, max_tokens=4096) -> str:
+        return "ok"
+
+    async def generate_structured(self, prompt, schema, system_prompt=None, temperature=0.1):
+        s = self._s
+        if schema == IntakeAnalysisResult:
+            a = "IntakeAgent"
+            return IntakeAnalysisResult(
+                topic=s(a, "Refund"),
+                dimensions=[
+                    DimensionScore(dimension_key=k, dimension_name=s(a, k), score=4.4, captured=[s(a, "ok")], gaps=[s(a, "g")])
+                    for k in DIM_KEYS
+                ],
+                weighted_score=1.0,
+                verdict=IntakeVerdict.FAIL,
+                follow_up_questions=[],
+                next_steps=[s(a, "n")],
+            )
+        if schema == ReviewVerdict:
+            a = "ReviewerAgent"
+            return ReviewVerdict(reviewer=s(a, "QA"), target_artifact=s(a, "Intake"), approved=True, score=4.5,
+                                 critical_findings=[s(a, "none")], recommendations=[s(a, "r")])
+        if schema == PlanningSpec:
+            a = "PlanningAgent"
+            return PlanningSpec(
+                feature_name=s(a, "Refund"),
+                architecture_overview=s(a, "Hexagonal"),
+                api_contracts=[APIContract(method="POST", endpoint="/api/v1/refund", description=s(a, "d"),
+                                           request_fields=[s(a, "id")], response_fields=[s(a, "ok")], error_codes=["400"])],
+                data_model_changes=[s(a, "none")],
+                tasks_breakdown=[PlanTask(task_id="T1", title=s(a, "Core"), layer="core", dependencies=[],
+                                          acceptance_criteria=[s(a, "tests pass")])],
+                edge_cases=[s(a, "dup")],
+                definition_of_done=[s(a, "green")],
+            )
+        if schema == PlanningReviewVerdict:
+            a = "PlanningReviewerAgent"
+            return PlanningReviewVerdict(approved=True, score=4.6, architectural_risks=[s(a, "none")],
+                                         missing_edge_cases=[s(a, "none")], recommendations=[s(a, "LGTM")])
+        raise ValueError(schema)
+
+
+def _secret_of(name: str) -> str:
+    return next(s for n, _, s in DLP_SAMPLES if n == name)
+
+
+def _text_of(name: str) -> str:
+    return next(t for n, t, _ in DLP_SAMPLES if n == name)
+
+
+@pytest.mark.parametrize("target", AGENT_TARGETS)
+@pytest.mark.parametrize("sample", SAMPLE_IDS)
+def test_property11_llm_secret_never_reaches_session_file(target: str, sample: str, tmp_path: Path) -> None:
+    import asyncio
+
+    from luna.agents.delivery_manager import DeliveryManager
+    from luna.core.persistence import SessionStorage
+    from luna.core.watchdog import WatchdogTimer
+
+    storage = SessionStorage(tmp_path / "sessions")
+    dm = DeliveryManager(
+        llm=SecretLLM(target, _text_of(sample)),
+        storage=storage,
+        watchdog=WatchdogTimer(default_timeout_seconds=0, allow_disable=True),
+    )
+    asyncio.run(dm.run_isolated({"requirement": "Xây API hoàn tiền"}, session_id="p11"))
+    raw = (tmp_path / "sessions" / "p11.json").read_text(encoding="utf-8")
+    assert _secret_of(sample) not in raw
+    assert "intake_analysis" in raw  # the agent output did reach the session (filtered)
+
+
+@pytest.mark.parametrize("sample", SAMPLE_IDS)
+def test_property11_direct_analyzer_paths_never_store_secret(sample: str, tmp_path: Path, monkeypatch) -> None:
+    from typer.testing import CliRunner
+
+    import luna.cli as cli
+    from luna.adapters.mcp.server import LunaMCPService
+
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
+    text, secret = _text_of(sample), _secret_of(sample)
+    # 1. luna intake (LLM via provider)
+    monkeypatch.setattr(cli, "_resolve_cli_provider", lambda *a, **k: SecretLLM("IntakeAgent", text))
+    CliRunner().invoke(cli.app, ["intake", "Xây API", "--session-id", "p11-intake"])
+    # 2. luna evaluate (structured payload from an external agent)
+    payload = {
+        "topic": f"Topic {text}",
+        "dimensions": [
+            {"dimension_key": k, "dimension_name": k, "score": 4.2, "captured": [f"c {text}"], "gaps": [f"g {text}"]}
+            for k in DIM_KEYS
+        ],
+        "weighted_score": 1.0,
+        "verdict": "FAIL",
+        "follow_up_questions": [],
+        "next_steps": [f"n {text}"],
+    }
+    pfile = tmp_path / "intake.json"
+    pfile.write_text(json.dumps(payload), encoding="utf-8")
+    CliRunner().invoke(cli.app, ["evaluate", str(pfile), "--session-id", "p11-eval"])
+    # 3. MCP luna_evaluate_intake
+    LunaMCPService(workspace_root=tmp_path, sessions_dir=tmp_path / "sessions").evaluate_intake(
+        json.dumps(payload), session_id="p11-mcp"
+    )
+    for sid in ("p11-intake", "p11-eval", "p11-mcp"):
+        raw = (tmp_path / "sessions" / f"{sid}.json").read_text(encoding="utf-8")
+        assert secret not in raw, sid

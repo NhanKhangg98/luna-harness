@@ -389,7 +389,7 @@ def intake(
         if getattr(llm_provider, "is_synthetic", False):
             session.is_synthetic = True
             session.artifacts["synthetic"] = True
-        session.artifacts["intake_analysis"] = result.model_dump()
+        session.artifacts["intake_analysis"] = sanitize_data(result.model_dump())  # 8.1: DLP before storing
         session.gate_results["Readiness_Gate_6Dim"] = {
             "score": result.weighted_score,
             "verdict": result.verdict.value,
@@ -515,7 +515,7 @@ def evaluate(
 
     # Update and persist session with explicit SELF_EVALUATED trust label (CR-002)
     session.trust_level = SessionTrustLevel.SELF_EVALUATED
-    session.artifacts["intake_analysis"] = result.model_dump()
+    session.artifacts["intake_analysis"] = sanitize_data(result.model_dump())  # 8.1: DLP before storing
     session.gate_results["Readiness_Gate_6Dim"] = {
         "score": result.weighted_score,
         "verdict": result.verdict.value,
