@@ -87,3 +87,12 @@ def test_ci_runs_complexity_ratchet():
     text = _text()
     assert 'scripts/complexity_ratchet.py' in text
     assert _pos("ruff check luna tests") < _pos("scripts/complexity_ratchet.py") < _pos("mypy luna")
+
+def test_job_level_env_does_not_use_runner_context():
+    """The `runner` context exists only inside steps; at job level GitHub rejects the whole file
+    ("Unrecognized named-value: 'runner'"), as seen on run 47305806729 of ci/github-actions."""
+    text = _text()
+    job_block = text.split("    steps:")[0].split("jobs:")[1]
+    env_block = job_block.split("    env:")[1]
+    assert "runner." not in env_block
+    assert "matrix.os == 'windows-latest'" in env_block
