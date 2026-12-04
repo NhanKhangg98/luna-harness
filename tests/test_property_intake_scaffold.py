@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -116,15 +115,6 @@ def test_missing_dimension_counts_as_1(dims: list[DimensionScore], drop: int) ->
 
 
 # ---- 16.9: monotonic in each dimension -----------------------------------------------------
-def _pair_strategy():
-    return st.tuples(
-        full_results(),
-        st.integers(min_value=0, max_value=len(KEYS) - 1),
-        scores,
-        scores,
-    )
-
-
 def _lower_never_raises(dims: list[DimensionScore], index: int, a: float, b: float) -> None:
     low, high = sorted((a, b))
     keep = dims[index]
@@ -135,19 +125,8 @@ def _lower_never_raises(dims: list[DimensionScore], index: int, a: float, b: flo
     assert low_result.weighted_score <= high_result.weighted_score, (low, high, keep.captured, keep.gaps)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BL-11: the caps make the score drop at 3.5 (empty captured) and 4.0 (3+ gaps): a claim of "
-    "3.5 scores 2.0, below an honest 3.4. Whether that is intended is the Owner's call.",
-)
-@settings(max_examples=MAX_EXAMPLES, deadline=None)
-@given(pair=_pair_strategy())
-def test_lower_dimension_score_never_raises_weighted_score(pair) -> None:
-    _lower_never_raises(*pair)
-
-
 def test_cap_cliff_counterexample_is_real() -> None:
-    """Pins the counterexample of BL-11 so the xfail above cannot pass for the wrong reason."""
+    """BL-11: outside the no-cap domain a lower claim can score higher. Intended, see requirement 16.9."""
     base = [_dimension(k, 4.0, ["x"], []) for k in KEYS]
     honest = [_dimension(KEYS[0], 3.4, [], []), *base[1:]]
     claimed = [_dimension(KEYS[0], 3.5, [], []), *base[1:]]
@@ -163,9 +142,10 @@ def test_cap_cliff_counterexample_is_real() -> None:
     a=scores,
     b=scores,
 )
-def test_lower_dimension_score_never_raises_weighted_score_where_no_cap_applies(
+def test_lower_dimension_score_never_raises_weighted_score(
     dims: list[DimensionScore], index: int, a: float, b: float
 ) -> None:
-    """The same property on the part of the domain with no cliff: evidence present, no gaps."""
+    """16.9 as the Owner reworded it (BL-11): only where no cap applies to the dimension that differs,
+    i.e. it has evidence (`captured`) and no gaps. Elsewhere the caps drop the score on purpose."""
     dims[index] = _dimension(KEYS[index], 1.0, ["evidence"], [])
     _lower_never_raises(dims, index, a, b)
