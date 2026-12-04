@@ -94,12 +94,25 @@ class EventBus:
 
     def __init__(self, max_history: int = 1000) -> None:
         self._subscribers: list[Callable[[BaseEvent], Any]] = []
+        self._sinks: list[Callable[[BaseEvent], None]] = []
         self._history: list[BaseEvent] = []
         self._max_history = max_history
 
     def subscribe(self, callback: Callable[[BaseEvent], Any]) -> None:
         """Register a sync or async event listener."""
         self._subscribers.append(callback)
+
+    def add_sink(self, sink: Callable[[BaseEvent], None]) -> None:
+        """Register a mandatory synchronous sink (e.g. the Event_Log writer, D17).
+
+        Unlike subscribers, a sink's exception is not swallowed: it propagates to the publisher.
+        Sinks run before subscribers.
+        """
+        self._sinks.append(sink)
+
+    def _run_sinks(self, event: BaseEvent) -> None:
+        for sink in self._sinks:
+            sink(event)
 
     def _record(self, event: BaseEvent) -> None:
         self._history.append(event)
@@ -109,6 +122,7 @@ class EventBus:
     def publish_sync(self, event: BaseEvent) -> None:
         """Publish an event synchronously to listeners."""
         self._record(event)
+        self._run_sinks(event)
         for subscriber in self._subscribers:
             try:
                 res = subscriber(event)
@@ -128,6 +142,7 @@ class EventBus:
     async def publish(self, event: BaseEvent) -> None:
         """Publish an event to all registered listeners."""
         self._record(event)
+        self._run_sinks(event)
         tasks = []
         for subscriber in self._subscribers:
             try:

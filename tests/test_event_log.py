@@ -347,3 +347,42 @@ def test_gate_commands_with_session_id_log_gate_event(surface, name, gate, p13_e
     verdict = SessionStorage().get(sid).gate_results[gate]["verdict"]
     assert last["evidence"]["verdict"] == verdict == last["payload"]["verdict"]
     assert verdict in ("PASS", "WARN", "FAIL")
+
+# --- 8.4: one shared bus factory -------------------------------------------------------
+
+
+def test_cli_has_no_manual_event_log_subscription() -> None:
+    import re
+
+    src = (Path(__file__).resolve().parent.parent / "luna" / "cli.py").read_text(encoding="utf-8")
+    calls = re.findall(r"subscribe\((.*)\)", src)
+    assert calls, "expected console subscriptions to remain"
+    assert not [c for c in calls if "append_event" in c or "_storage_event_listener" in c]
+    assert src.count("create_session_event_bus(") >= 7
+
+
+def test_shared_bus_factory_persists_published_events(tmp_path: Path) -> None:
+    import asyncio
+
+    from luna.core.persistence import create_session_event_bus
+
+    storage = SessionStorage(tmp_path / "sessions")
+    bus = create_session_event_bus(storage, "bus-1")
+    bus.subscribe(lambda ev: (_ for _ in ()).throw(RuntimeError("faulty subscriber is isolated")))
+    bus.publish_sync(BaseEvent(session_id="bus-1", event_type=EventType.PHASE_STARTED))
+    asyncio.run(bus.publish(BaseEvent(session_id="bus-1", event_type=EventType.PHASE_COMPLETED)))
+    types = [e["event_type"] for e in storage.get_events("bus-1")]
+    assert types == ["phase_started", "phase_completed"]
+
+    later = {"sid": "pending"}
+    late_bus = create_session_event_bus(storage, lambda: later["sid"])
+    later["sid"] = "bus-2"
+    late_bus.publish_sync(BaseEvent(session_id="bus-2", event_type=EventType.PHASE_STARTED))
+    assert len(storage.get_events("bus-2")) == 1
+
+    _break_event_log(tmp_path, "bus-3")
+    broken = create_session_event_bus(storage, "bus-3")
+    with pytest.raises(EventLogWriteError):
+        broken.publish_sync(BaseEvent(session_id="bus-3", event_type=EventType.PHASE_STARTED))
+    with pytest.raises(EventLogWriteError):
+        asyncio.run(broken.publish(BaseEvent(session_id="bus-3", event_type=EventType.PHASE_STARTED)))

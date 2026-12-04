@@ -11,6 +11,7 @@ import os
 import re
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from filelock import FileLock
 from pydantic import ValidationError
 
 from luna.core.errors import ConcurrentModificationError, EventLogWriteError
-from luna.core.events import BaseEvent, EventType
+from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.security.dlp import sanitize_data
 from luna.core.state import SessionState
 
@@ -289,3 +290,19 @@ class SessionStorage:
                     except json.JSONDecodeError:
                         continue
         return events
+
+
+def create_session_event_bus(storage: SessionStorage, session_id: str | Callable[[], str]) -> EventBus:
+    """An EventBus whose Event_Log writer is a mandatory sink (Requirement 11.1, 11.6, D17).
+
+    `session_id` may be a callable when the id is only known later (e.g. `luna intake`).
+    Write failures surface as EVENT_LOG_WRITE_FAILED instead of being swallowed by the bus.
+    """
+    bus = EventBus()
+
+    def _sink(event: BaseEvent) -> None:
+        sid = session_id() if callable(session_id) else session_id
+        storage.append_event(sid, event)
+
+    bus.add_sink(_sink)
+    return bus

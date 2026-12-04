@@ -50,9 +50,8 @@ from luna.capability import (
     validate_capability_id,
 )
 from luna.core.errors import HumanApprovalRequiredError
-from luna.core.events import EventBus
 from luna.core.gates import record_gate_result
-from luna.core.persistence import SessionStorage
+from luna.core.persistence import SessionStorage, create_session_event_bus
 from luna.core.rework import HITLAction, HITLCheckpoint, ReworkCircuitBreaker, ReworkRoundRecord
 from luna.core.security.approval_requests import session_approval_request, session_is_type1_pending
 from luna.core.security.dlp import ZeroTrustDLP
@@ -353,13 +352,8 @@ def intake(
             if existing is not None:
                 session.revision = existing.revision
 
-        event_bus = EventBus()
+        event_bus = create_session_event_bus(storage, lambda: session.session_id)
         event_bus.subscribe(console_event_listener)
-
-        def _storage_event_listener(event):
-            storage.append_event(session.session_id, event)
-
-        event_bus.subscribe(_storage_event_listener)
 
         if hasattr(llm_provider, "bind_telemetry"):
             llm_provider.bind_telemetry(event_bus, session.session_id)
@@ -497,13 +491,8 @@ def evaluate(
     if existing_session is not None:
         session.revision = existing_session.revision
 
-    event_bus = EventBus()
+    event_bus = create_session_event_bus(storage, lambda: session.session_id)
     event_bus.subscribe(console_event_listener)
-
-    def _storage_event_listener(event):
-        storage.append_event(session.session_id, event)
-
-    event_bus.subscribe(_storage_event_listener)
 
     analyzer = IntakeAnalyzer(event_bus=event_bus, threshold=threshold)
 
@@ -886,9 +875,8 @@ def run(
                 actor="DeliveryManager",
             )
 
-        event_bus = EventBus()
+        event_bus = create_session_event_bus(storage, target_session_id)
         event_bus.subscribe(console_event_listener)
-        event_bus.subscribe(lambda ev: storage.append_event(target_session_id, ev))
 
         approver = wiring.make_approver() if interactive else None
         manager = DeliveryManager(
@@ -981,9 +969,8 @@ def approve_command(
         console.print(f"[red]❌ Không tìm thấy phiên: {session_id}[/red]")
         raise typer.Exit(code=1)
 
-    event_bus = EventBus()
+    event_bus = create_session_event_bus(storage, session_id)
     event_bus.subscribe(console_event_listener)
-    event_bus.subscribe(lambda ev: storage.append_event(session_id, ev))
 
     cp_gate_type = (existing.pending_checkpoint or {}).get("gate_type", "")
     effective_no_resume = no_resume or (cp_gate_type == "intake_self_evaluated")
@@ -1041,9 +1028,8 @@ def feedback_command(
         console.print(f"[red]❌ Không tìm thấy phiên: {session_id}[/red]")
         raise typer.Exit(code=1)
 
-    event_bus = EventBus()
+    event_bus = create_session_event_bus(storage, session_id)
     event_bus.subscribe(console_event_listener)
-    event_bus.subscribe(lambda ev: storage.append_event(session_id, ev))
 
     use_demo = offline_demo or existing.is_synthetic
     llm = _resolve_cli_provider(provider, offline_demo=use_demo)
@@ -1073,8 +1059,7 @@ def reject_command(
     """Từ chối HITL checkpoint và chuyển phiên sang trạng thái CANCELLED."""
     print_banner()
     storage = SessionStorage()
-    event_bus = EventBus()
-    event_bus.subscribe(lambda ev: storage.append_event(session_id, ev))
+    event_bus = create_session_event_bus(storage, session_id)
     manager = DeliveryManager(
         llm=AntigravityNativeProvider(allow_demo_fallback=True),
         event_bus=event_bus,
@@ -1110,9 +1095,8 @@ def resume_command(
         _display_hitl_checkpoint(existing)
         raise typer.Exit(code=2)
 
-    event_bus = EventBus()
+    event_bus = create_session_event_bus(storage, session_id)
     event_bus.subscribe(console_event_listener)
-    event_bus.subscribe(lambda ev: storage.append_event(session_id, ev))
 
     use_demo = offline_demo or existing.is_synthetic
     llm = _resolve_cli_provider(provider, offline_demo=use_demo)
