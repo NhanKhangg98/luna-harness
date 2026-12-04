@@ -6,6 +6,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import typer
 from dotenv import load_dotenv
@@ -18,6 +19,7 @@ from luna.adapters.cli.approval_flow import (
     CredentialAttempt,
     denial_text,
     obtain_credential,
+    print_approval_request,
     warn_if_strict_tty_env,
 )
 from luna.adapters.cli.approver_commands import approver_app
@@ -51,11 +53,21 @@ from luna.capability import (
 )
 from luna.core.errors import HumanApprovalRequiredError
 from luna.core.gates import record_gate_result
-from luna.core.persistence import SessionStorage, create_session_event_bus
+from luna.core.persistence import SessionStorage, atomic_write_text, create_session_event_bus
+from luna.core.ports.approver import ApproverUnavailableError
 from luna.core.rework import HITLAction, HITLCheckpoint, ReworkCircuitBreaker, ReworkRoundRecord
 from luna.core.security.approval_requests import session_approval_request, session_is_type1_pending
 from luna.core.security.dlp import ZeroTrustDLP
-from luna.core.security.test_integrity import TestIntegrityGuard
+from luna.core.security.test_integrity import (
+    APPROVER_KEY_NOT_REGISTERED,
+    BASELINE_OK,
+    TAMPERED_BASELINE,
+    TestIntegrityGuard,
+    baseline_object_id,
+    baseline_request,
+    check_baseline_signature,
+    sign_baseline,
+)
 from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.tasks import TaskExecutionRecord
 from luna.core.tickets import TicketManager, TicketStorage
@@ -1462,29 +1474,42 @@ def break_command(
 
 @app.command("verify-tests")
 def verify_tests_command(
-    action: str = typer.Argument(..., help="Hành động: 'snapshot' (chụp SHA-256 baseline) hoặc 'verify' (đối chiếu chống sửa test Q-07)"),
+    action: str = typer.Argument(..., help="Hành động: 'snapshot' (chụp và ký baseline) hoặc 'verify' (đối chiếu chống sửa test Q-07)"),
     test_dir: Path = typer.Argument(..., help="Đường dẫn thư mục test mục tiêu (ví dụ: tests)"),
     session_id: str | None = typer.Option(
         None,
         "--session-id",
-        help="Lưu hoặc đọc baseline hash từ phiên đã có trong .luna/sessions/ (fail-closed nếu không tồn tại)",
+        help="Lưu hoặc đọc baseline đã ký từ phiên đã có trong .luna/sessions/ (fail-closed nếu không tồn tại)",
     ),
     expected_hash: str | None = typer.Option(
         None,
         "--hash",
-        help="SHA-256 baseline truyền trực tiếp khi chạy 'verify'",
+        hidden=True,
+        help="Đã bỏ: baseline không ký do người gọi tự truyền không còn được chấp nhận",
     ),
     baseline_file: Path = typer.Option(
         Path(".luna/test_baseline.json"),
         "--baseline-file",
-        help="Đường dẫn file JSON lưu baseline khi không dùng --session-id",
+        help="File JSON lưu baseline đã ký khi không dùng --session-id (CI: commit tệp này, chỉ chạy verify)",
     ),
 ) -> None:
-    """Chụp và kiểm chứng tính toàn vẹn mật mã SHA-256 của bộ test (Chống gian lận sửa test Q-07)."""
+    """Chụp, ký và kiểm chứng tính toàn vẹn SHA-256 của bộ test (chống gian lận sửa test Q-07).
+
+    `snapshot` cần người duyệt gõ passphrase để ký Baseline (Baseline_Signature, Yêu cầu 7).
+    `verify` chỉ chấp nhận Baseline có chữ ký hợp lệ của khoá đã đăng ký.
+    """
     print_banner()
     normalized_action = action.strip().lower()
     if normalized_action not in ("snapshot", "verify"):
         console.print("[red]❌ Hành động không hợp lệ. Chỉ chấp nhận 'snapshot' hoặc 'verify'.[/red]")
+        raise typer.Exit(code=1)
+
+    if expected_hash is not None:
+        console.print(
+            "[red]❌ Tùy chọn --hash đã bị bỏ: baseline không ký do người gọi tự truyền không chứng minh được gì. "
+            "Người duyệt chạy `luna verify-tests snapshot <dir> --baseline-file luna-test-baseline.json` (ký bằng "
+            "passphrase), commit tệp đó, rồi CI chạy `luna verify-tests verify <dir> --baseline-file ...`.[/red]"
+        )
         raise typer.Exit(code=1)
 
     if not test_dir.is_dir():
@@ -1496,64 +1521,116 @@ def verify_tests_command(
     if session_id:
         target_storage, target_session = _load_existing_session_or_exit(session_id)
 
+    test_dir_id = baseline_object_id(test_dir)
+
     if normalized_action == "snapshot":
         suite_hash = TestIntegrityGuard.compute_suite_hash(test_dir)
         file_map = TestIntegrityGuard.get_test_files_map(test_dir)
+        print_approval_request(baseline_request(test_dir_id, suite_hash, file_map))
+        try:
+            signature = sign_baseline(wiring.make_approver(), test_dir_id, suite_hash, file_map)
+        except (ApproverUnavailableError, OSError, ValueError) as err:
+            detail = getattr(err, "message", str(err))
+            console.print(
+                f"[red]❌ Không ký được Baseline ({detail}). Không ghi gì; Baseline đang có giữ nguyên. "
+                "Cần người duyệt gõ passphrase trên console; chưa có khoá thì chạy `luna approver keygen` "
+                "rồi `luna approver register`.[/red]",
+                highlight=False,
+            )
+            raise typer.Exit(code=1) from None
+        fingerprint = signature.payload.key_fingerprint
+        signature_data = signature.model_dump(mode="json")
         if target_storage and target_session:
+            target_session.artifacts["baseline_test_dir"] = test_dir_id
             target_session.artifacts["baseline_test_suite_hash"] = suite_hash
             target_session.artifacts["baseline_test_files_map"] = file_map
+            target_session.artifacts["baseline_test_signature"] = signature_data
             target_session.log_action(
                 "TestIntegrityCLI",
-                "TEST_INTEGRITY_SNAPSHOT_CAPTURED",
-                {"test_dir": str(test_dir), "suite_hash": suite_hash, "file_count": len(file_map)},
+                "TEST_INTEGRITY_SNAPSHOT_SIGNED",
+                {"test_dir": test_dir_id, "suite_hash": suite_hash, "file_count": len(file_map), "key_fingerprint": fingerprint},
             )
             saved_path = target_storage.save(target_session)
             console.print(
-                f"[green]🔒 Đã chụp baseline SHA-256 ({len(file_map)} file test) vào phiên {target_session.session_id}:[/green] [bold]{suite_hash}[/bold]\n"
-                f"[dim]   File phiên: {saved_path}[/dim]"
+                f"[green]🔒 Đã ký baseline SHA-256 ({len(file_map)} file test) vào phiên {target_session.session_id}:[/green] [bold]{suite_hash}[/bold]\n"
+                f"[dim]   Key_Fingerprint: {fingerprint} | File phiên: {saved_path}[/dim]"
             )
         else:
-            baseline_file.parent.mkdir(parents=True, exist_ok=True)
             baseline_payload = {
-                "test_dir": str(test_dir.resolve()),
+                "test_dir": test_dir_id,
                 "suite_hash": suite_hash,
                 "files_map": file_map,
+                "signature": signature_data,
+                "audit": {"key_fingerprint": fingerprint, "signed_at": signature.payload.issued_at},
             }
-            baseline_file.write_text(json.dumps(baseline_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+            atomic_write_text(baseline_file, json.dumps(baseline_payload, indent=2, ensure_ascii=False))
             console.print(
-                f"[green]🔒 Đã chụp baseline SHA-256 ({len(file_map)} file test):[/green] [bold]{suite_hash}[/bold]\n"
-                f"[dim]   Lưu tại: {baseline_file.resolve()}[/dim]"
+                f"[green]🔒 Đã ký baseline SHA-256 ({len(file_map)} file test):[/green] [bold]{suite_hash}[/bold]\n"
+                f"[dim]   Key_Fingerprint: {fingerprint} | Lưu tại: {baseline_file.resolve()}[/dim]"
             )
         return
 
-    # Action: verify
-    resolved_hash = expected_hash
-    resolved_file_map: dict[str, str] | None = None
+    # Action: verify — only a signed baseline counts (D10).
+    stored: dict[str, Any] | None = None
+    if target_session:
+        if target_session.artifacts.get("baseline_test_suite_hash"):
+            stored = {
+                "test_dir": target_session.artifacts.get("baseline_test_dir", test_dir_id),
+                "suite_hash": target_session.artifacts.get("baseline_test_suite_hash"),
+                "files_map": target_session.artifacts.get("baseline_test_files_map") or {},
+                "signature": target_session.artifacts.get("baseline_test_signature"),
+            }
+    elif baseline_file.is_file():
+        try:
+            stored = json.loads(baseline_file.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError) as err:
+            console.print(f"[red]❌ Không đọc được file baseline {baseline_file}: {err}[/red]")
+            raise typer.Exit(code=1) from None
 
-    if resolved_hash is None:
-        if target_session:
-            resolved_hash = target_session.artifacts.get("baseline_test_suite_hash")
-            resolved_file_map = target_session.artifacts.get("baseline_test_files_map")
-        elif baseline_file.is_file():
-            try:
-                raw_data = json.loads(baseline_file.read_text(encoding="utf-8"))
-                resolved_hash = raw_data.get("suite_hash")
-                resolved_file_map = raw_data.get("files_map")
-            except (json.JSONDecodeError, OSError) as err:
-                console.print(f"[red]❌ Không đọc được file baseline {baseline_file}: {err}[/red]")
-                raise typer.Exit(code=1) from None
-
-    if not resolved_hash:
+    if not stored or not stored.get("suite_hash"):
         console.print(
-            "[red]❌ Fail-closed: Chưa có baseline hash để đối chiếu. "
-            "Hãy chạy `luna verify-tests snapshot <dir>` trước hoặc truyền `--hash` / `--session-id`.[/red]"
+            "[red]❌ Fail-closed: Chưa có baseline đã ký để đối chiếu. "
+            "Người duyệt chạy `luna verify-tests snapshot <dir>` trước (cần passphrase).[/red]"
         )
+        raise typer.Exit(code=1)
+
+    stored_map = stored.get("files_map") if isinstance(stored.get("files_map"), dict) else {}
+    check = check_baseline_signature(
+        wiring.make_guard(wiring.make_approver()),
+        test_dir_id,
+        str(stored.get("suite_hash")),
+        stored_map,
+        stored.get("signature"),
+    )
+    if check.status != BASELINE_OK:
+        if target_storage and target_session:
+            record_gate_result(
+                target_session,
+                "Test_Integrity_Gate",
+                {"passed": False, "baseline_status": check.status, "denial_reason": check.denial_reason},
+                verdict="FAIL",
+                sink=functools.partial(target_storage.append_event, target_session.session_id),
+            )
+            target_session.log_action(
+                "TestIntegrityCLI", "TEST_INTEGRITY_BASELINE_REJECTED", {"status": check.status, "reason": check.denial_reason}
+            )
+            target_storage.save(target_session)
+        if check.status == APPROVER_KEY_NOT_REGISTERED:
+            console.print(
+                f"[bold red]🛑 {APPROVER_KEY_NOT_REGISTERED}: không có khoá công khai đã đăng ký khớp chữ ký Baseline "
+                f"({check.denial_reason}). Không kiểm được nên không có PASS. Kiểm luna-approvers.json.[/bold red]"
+            )
+        else:
+            console.print(
+                f"[bold red]🛑 {TAMPERED_BASELINE}: Baseline thiếu chữ ký, chữ ký sai hoặc nội dung đã bị sửa "
+                f"({check.denial_reason}).[/bold red]"
+            )
         raise typer.Exit(code=1)
 
     result = TestIntegrityGuard.verify(
         test_dir=test_dir,
-        expected_hash=resolved_hash,
-        expected_file_map=resolved_file_map,
+        expected_hash=str(stored.get("suite_hash")),
+        expected_file_map=stored_map,
     )
 
     if target_storage and target_session:
@@ -1565,6 +1642,7 @@ def verify_tests_command(
                 "expected_hash": result.expected_hash,
                 "actual_hash": result.actual_hash,
                 "tampered_files": result.tampered_files,
+                "key_fingerprint": check.key_fingerprint,
             },
             verdict="PASS" if result.is_valid else "FAIL",
             sink=functools.partial(target_storage.append_event, target_session.session_id),
@@ -1572,13 +1650,13 @@ def verify_tests_command(
         target_session.log_action(
             "TestIntegrityCLI",
             "TEST_INTEGRITY_VERIFIED",
-            {"passed": result.is_valid, "actual_hash": result.actual_hash},
+            {"passed": result.is_valid, "actual_hash": result.actual_hash, "key_fingerprint": check.key_fingerprint},
         )
         target_storage.save(target_session)
 
     if result.is_valid:
         console.print(f"[bold green]{result.message}[/bold green]")
-        console.print(f"  • SHA-256: [cyan]{result.actual_hash}[/cyan]")
+        console.print(f"  • SHA-256: [cyan]{result.actual_hash}[/cyan] | Baseline ký bởi {check.approver_label} ({check.key_fingerprint})")
         return
 
     console.print(f"[bold red]{result.message}[/bold red]")

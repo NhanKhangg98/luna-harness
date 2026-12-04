@@ -8,7 +8,6 @@ Checkpoint Persistence + HITL Pause/Resume.
 
 from datetime import UTC, datetime
 from enum import Enum
-from pathlib import Path
 from typing import Any
 
 from luna.adapters.llm.base import BaseLLMProvider
@@ -44,7 +43,6 @@ from luna.core.security.approval_requests import session_approval_request
 from luna.core.security.content_hash import is_type1_session_checkpoint
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.security.registry_audit import DependencyRegistryAudit
-from luna.core.security.test_integrity import TestIntegrityGuard
 from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.watchdog import WatchdogTimer
 from luna.phases.b0_intake.models import IntakeAnalysisResult
@@ -581,19 +579,18 @@ class DeliveryManager(BaseAgent):
 
                 # Only snapshot test baseline when caller explicitly specifies a target test_dir
                 # (never implicitly hash cwd 'tests/' — use `luna verify-tests` for standalone verification)
+                # Requirement 7 (D10): an unsigned baseline would be rejected by `verify`, and the
+                # pipeline has no human signer, so it no longer writes one. It only records the skip.
                 explicit_test_dir = payload.get("test_dir")
                 if explicit_test_dir:
-                    test_dir = Path(explicit_test_dir)
-                    if test_dir.exists():
-                        suite_hash = TestIntegrityGuard.compute_suite_hash(test_dir)
-                        file_map = TestIntegrityGuard.get_test_files_map(test_dir)
-                        session.artifacts["baseline_test_suite_hash"] = suite_hash
-                        session.artifacts["baseline_test_files_map"] = file_map
-                        session.log_action(
-                            "DeliveryManager",
-                            "TEST_INTEGRITY_SNAPSHOT_CAPTURED",
-                            {"test_dir": str(test_dir), "suite_hash": suite_hash, "file_count": len(file_map)},
-                        )
+                    session.log_action(
+                        "DeliveryManager",
+                        "TEST_INTEGRITY_SNAPSHOT_SKIPPED",
+                        {
+                            "test_dir": str(explicit_test_dir),
+                            "reason": "No human signer in the pipeline; run `luna verify-tests snapshot` to sign a baseline.",
+                        },
+                    )
 
                 if not plan_passed:
                     debate_summary = ReworkCircuitBreaker.summarize_debate(plan_rounds)

@@ -85,3 +85,24 @@ def patch_verify_tests_signer(monkeypatch, tmp) -> object:
         approver.register()
     monkeypatch.setattr(wiring, "make_approver", lambda workspace=None: approver)
     return approver
+
+
+def seed_signed_baseline(storage, session_id: str, test_dir, workspace, approver) -> str:
+    """Stores a Baseline signed by `approver` in a session, as `luna verify-tests snapshot` would."""
+    from luna.core.security.test_integrity import (
+        TestIntegrityGuard,
+        baseline_object_id,
+        sign_baseline,
+    )
+
+    session = storage.get(session_id)
+    test_dir_id = baseline_object_id(test_dir, workspace)
+    suite_hash = TestIntegrityGuard.compute_suite_hash(test_dir)
+    files_map = TestIntegrityGuard.get_test_files_map(test_dir)
+    signature = sign_baseline(approver, test_dir_id, suite_hash, files_map)
+    session.artifacts["baseline_test_dir"] = test_dir_id
+    session.artifacts["baseline_test_suite_hash"] = suite_hash
+    session.artifacts["baseline_test_files_map"] = files_map
+    session.artifacts["baseline_test_signature"] = signature.model_dump(mode="json")
+    storage.save(session)
+    return suite_hash

@@ -104,3 +104,86 @@ class TestIntegrityGuard:
                 f"Bộ test đã bị thay đổi trái phép ({len(tampered_files)} file)!"
             ),
         )
+
+
+# ---------------------------------------------------------------------------------------
+# Signed Baseline (Requirement 7, D10): a Baseline_Signature is an Approval_Credential with
+# purpose "baseline" over the D3 content hash (test_dir, suite_hash, files_map).
+# ---------------------------------------------------------------------------------------
+
+BASELINE_OK = "SIGNATURE_OK"
+TAMPERED_BASELINE = "TAMPERED_BASELINE"
+APPROVER_KEY_NOT_REGISTERED = "APPROVER_KEY_NOT_REGISTERED"
+
+_KEY_PROBLEMS = frozenset({"PUBLIC_KEY_NOT_REGISTERED", "APPROVER_UNAVAILABLE"})
+
+
+class BaselineSignatureCheck(BaseModel):
+    """Outcome of checking a stored Baseline_Signature (never PASS on its own)."""
+
+    status: str  # SIGNATURE_OK | TAMPERED_BASELINE | APPROVER_KEY_NOT_REGISTERED
+    denial_reason: str | None = None
+    key_fingerprint: str = ""
+    approver_label: str = ""
+
+
+def baseline_object_id(test_dir: Path, workspace: Path | None = None) -> str:
+    """D3: posix path of the test directory, relative to the workspace when inside it."""
+    root = (workspace or Path.cwd()).resolve()
+    resolved = Path(test_dir).resolve()
+    try:
+        return resolved.relative_to(root).as_posix() or "."
+    except ValueError:
+        return resolved.as_posix()
+
+
+def baseline_request(test_dir_id: str, suite_hash: str, files_map: dict[str, str]):
+    from luna.core.security.approval_requests import baseline_approval_request
+
+    return baseline_approval_request(test_dir_id, suite_hash, files_map)
+
+
+def sign_baseline(approver, test_dir_id: str, suite_hash: str, files_map: dict[str, str]):
+    """Asks the Approver_Port for a Baseline_Signature (no expiry, 7.10).
+
+    Raises ApproverUnavailableError when no signature can be produced (7.8)."""
+    return approver.issue(baseline_request(test_dir_id, suite_hash, files_map), ttl_seconds=None)
+
+
+def check_baseline_signature(
+    guard,
+    test_dir_id: str,
+    suite_hash: str,
+    files_map: dict[str, str],
+    signature: dict | None,
+    *,
+    entry_point: str = "cli",
+    now=None,
+) -> BaselineSignatureCheck:
+    """Verifies a stored Baseline_Signature through the Approval_Guard (D10).
+
+    Missing, malformed or non-matching signature, or a fingerprint outside the CI pin ->
+    TAMPERED_BASELINE. No registered key (or no approver at all) -> APPROVER_KEY_NOT_REGISTERED.
+    """
+    from pydantic import ValidationError
+
+    from luna.core.ports.approver import ApprovalCredential
+
+    if not signature:
+        return BaselineSignatureCheck(status=TAMPERED_BASELINE, denial_reason="CREDENTIAL_MISSING")
+    try:
+        credential = ApprovalCredential.model_validate(signature)
+    except ValidationError:
+        return BaselineSignatureCheck(status=TAMPERED_BASELINE, denial_reason="SIGNATURE_INVALID")
+    decision = guard.verify_signature(
+        baseline_request(test_dir_id, suite_hash, files_map), credential, entry_point=entry_point, now=now
+    )
+    if decision.accepted:
+        return BaselineSignatureCheck(
+            status=BASELINE_OK,
+            key_fingerprint=decision.audit.key_fingerprint,
+            approver_label=decision.audit.identity,
+        )
+    reason = decision.denial_reason or ""
+    status = APPROVER_KEY_NOT_REGISTERED if reason in _KEY_PROBLEMS else TAMPERED_BASELINE
+    return BaselineSignatureCheck(status=status, denial_reason=reason, key_fingerprint=decision.audit.key_fingerprint)

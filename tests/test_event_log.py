@@ -256,8 +256,11 @@ def _case_mcp(name: str, tmp: Path, monkeypatch) -> tuple[str, Callable[[], obje
     if name == "luna_ticket_manage":
         return sid, lambda: service.ticket_manage("cr", "create", title="x", description="y", session_id=sid)
     if name == "luna_verify_tests":
-        _tests_dir(tmp)
-        return sid, lambda: service.verify_tests("snapshot", "suite", session_id=sid)
+        from tests.cli_fakes import patch_verify_tests_signer, seed_signed_baseline
+
+        signer = patch_verify_tests_signer(monkeypatch, tmp)
+        seed_signed_baseline(SessionStorage(), sid, Path(_tests_dir(tmp)), tmp, signer)
+        return sid, lambda: service.verify_tests("verify", "suite", session_id=sid)
     raise AssertionError(name)
 
 

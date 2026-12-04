@@ -66,6 +66,46 @@ class ApprovalGuard:
         """`credential_source` and `approver_unavailable` only shape the audit record: the
         first names the channel of an accepted credential, the second reports that the
         adapter failed to produce one (no console, timeout, wrong passphrase, no key)."""
+        return self._decide(
+            request,
+            credential,
+            entry_point=entry_point,
+            forbid_mcp=True,
+            claimed_name=claimed_name,
+            claimed_signoff=claimed_signoff,
+            reason=reason,
+            now=now,
+            credential_source=credential_source,
+            approver_unavailable=approver_unavailable,
+        )
+
+    def verify_signature(
+        self,
+        request: ApprovalRequest,
+        credential: ApprovalCredential | None,
+        *,
+        entry_point: EntryPoint,
+        now: datetime | None = None,
+    ) -> ApprovalDecision:
+        """Checks an existing signature (e.g. a Baseline_Signature) with the same rules as
+        `authorize`, except the entry-point rule: verifying a signature a human made earlier
+        is not an approval, so MCP may verify but never sign (Requirement 7, D10)."""
+        return self._decide(request, credential, entry_point=entry_point, forbid_mcp=False, now=now)
+
+    def _decide(
+        self,
+        request: ApprovalRequest,
+        credential: ApprovalCredential | None,
+        *,
+        entry_point: EntryPoint,
+        forbid_mcp: bool,
+        claimed_name: str = "",
+        claimed_signoff: str = "",
+        reason: str = "",
+        now: datetime | None = None,
+        credential_source: CredentialSource = "signed_key",
+        approver_unavailable: bool = False,
+    ) -> ApprovalDecision:
         moment = now or datetime.now(UTC)
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=UTC)
@@ -85,7 +125,7 @@ class ApprovalGuard:
             )
             return ApprovalDecision(accepted=False, denial_reason=code, audit=audit)
 
-        if entry_point == "mcp":
+        if forbid_mcp and entry_point == "mcp":
             return deny("ENTRY_POINT_FORBIDDEN")
         if credential is None:
             return deny("APPROVER_UNAVAILABLE" if approver_unavailable else "CREDENTIAL_MISSING")

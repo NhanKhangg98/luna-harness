@@ -235,15 +235,24 @@ async def test_fastmcp_all_seven_tools_end_to_end(
     assert r_sast["ok"] is True
     assert r_sast["data"]["verdict"] == "PASS"
 
-    # 6. luna_verify_tests: snapshot -> verify PASS -> tamper -> verify detects tampering (Q-07)
+    # 6. luna_verify_tests: cũ -> mới (task 9.3): cũ MCP `snapshot` thành công rồi `verify` PASS;
+    #    mới MCP `snapshot` bị từ chối (HUMAN_APPROVAL_REQUIRED), Baseline đã ký được tạo qua fixture,
+    #    sau đó `verify` PASS và phát hiện sửa tệp như cũ.
     r_snap = _extract_json_from_mcp_result(
         await mcp.call_tool(
             "luna_verify_tests",
             {"action": "snapshot", "test_dir": "tests", "session_id": "mcp-sess-01"},
         )
     )
-    assert r_snap["ok"] is True
-    assert r_snap["data"]["file_count"] == 1
+    assert r_snap["ok"] is False
+    assert r_snap["error"]["code"] == "HUMAN_APPROVAL_REQUIRED"
+    from luna.core.persistence import SessionStorage
+    from tests.cli_fakes import patch_verify_tests_signer, seed_signed_baseline
+
+    signer = patch_verify_tests_signer(monkeypatch, tmp_path / "keyhome")
+    seed_signed_baseline(
+        SessionStorage(tmp_path / ".luna" / "sessions"), "mcp-sess-01", tests_dir, tmp_path, signer
+    )
 
     r_v_ok = _extract_json_from_mcp_result(
         await mcp.call_tool(

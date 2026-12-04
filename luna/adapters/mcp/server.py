@@ -21,6 +21,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from luna.adapters.approval import wiring
 from luna.adapters.mcp.security import WorkspaceGuard, mcp_error, mcp_ok, sanitize_for_mcp
 from luna.core.errors import HumanApprovalRequiredError, LunaError
 from luna.core.events import BaseEvent, EventBus, EventType
@@ -29,7 +30,12 @@ from luna.core.kb import KBSearchRequest, SQLiteKBStore, build_context_pack
 from luna.core.persistence import SessionStorage
 from luna.core.rework import HITLCheckpoint
 from luna.core.security.dlp import ZeroTrustDLP
-from luna.core.security.test_integrity import TestIntegrityGuard
+from luna.core.security.test_integrity import (
+    BASELINE_OK,
+    TestIntegrityGuard,
+    baseline_object_id,
+    check_baseline_signature,
+)
 from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.tasks import TaskExecutionRecord, TaskStatus, TaskTracker
 from luna.core.tickets import (
@@ -616,16 +622,20 @@ class LunaMCPService:
         test_dir: str,
         *,
         session_id: str | None = None,
-        expected_hash: str | None = None,
     ) -> str:
-        """Snapshots or verifies SHA-256 integrity of a test directory inside workspace_root (Q-07)."""
+        """Verifies SHA-256 integrity of a test directory against a SIGNED baseline (Q-07, D10).
+
+        `snapshot` is always refused over MCP: MCP cannot sign, and an unsigned baseline would be
+        rejected by `verify` anyway (Requirement 7.6). The caller-supplied `expected_hash` path is
+        gone (G5): only a Baseline_Signature checked through the Approval_Guard counts.
+        """
         act = action.strip().lower()
         if act not in ("snapshot", "verify"):
             self._emit_invocation("luna_verify_tests", session_id, ok=False)
             return mcp_error(
                 "INVALID_ACTION",
                 f"Unsupported verify_tests action '{action}'.",
-                hint="Use 'snapshot' or 'verify'.",
+                hint="Use 'verify'. 'snapshot' needs a human approver on the CLI.",
                 dlp=self.dlp,
             )
 
@@ -634,6 +644,19 @@ class LunaMCPService:
         except ValueError as err:
             self._emit_invocation("luna_verify_tests", session_id, ok=False)
             return mcp_error("WORKSPACE_ACCESS_DENIED", str(err), dlp=self.dlp)
+
+        if act == "snapshot":
+            self._emit_invocation("luna_verify_tests", session_id, ok=False)
+            return mcp_error(
+                "HUMAN_APPROVAL_REQUIRED",
+                "Creating a test baseline needs a Baseline_Signature from a human approver; MCP cannot sign.",
+                hint=(
+                    "Report to the Owner that a signed test baseline is needed and stop there. "
+                    "Do not run the snapshot command yourself."
+                ),
+                dlp=self.dlp,
+                fields={"required_role": TYPE1_REQUIRED_ROLE},
+            )
 
         target_session: SessionState | None = None
         if session_id:
@@ -644,46 +667,61 @@ class LunaMCPService:
             if target_session is None:
                 return mcp_error("NOT_FOUND", f"Fail-Closed: Session '{session_id}' does not exist.", dlp=self.dlp)
 
-        if act == "snapshot":
-            suite_hash = TestIntegrityGuard.compute_suite_hash(target_dir)
-            file_map = TestIntegrityGuard.get_test_files_map(target_dir)
-            if target_session is not None:
-                target_session.artifacts["baseline_test_suite_hash"] = suite_hash
-                target_session.artifacts["baseline_test_files_map"] = file_map
-                target_session.log_action(
-                    "MCPAdapter",
-                    "TEST_INTEGRITY_SNAPSHOT_CAPTURED",
-                    {"test_dir": test_dir, "suite_hash": suite_hash, "file_count": len(file_map)},
-                )
-                self.session_storage.save(target_session)
-            self._emit_invocation("luna_verify_tests", session_id, ok=True)
-            return mcp_ok(
-                {
-                    "action": "snapshot",
-                    "test_dir": str(target_dir.relative_to(self.guard.workspace_root).as_posix()),
-                    "suite_hash": suite_hash,
-                    "file_count": len(file_map),
-                },
-                self.dlp,
-            )
+        test_dir_id = baseline_object_id(target_dir, self.guard.workspace_root)
+        stored: dict[str, Any] | None = None
+        if target_session is not None:
+            if target_session.artifacts.get("baseline_test_suite_hash"):
+                stored = {
+                    "suite_hash": target_session.artifacts.get("baseline_test_suite_hash"),
+                    "files_map": target_session.artifacts.get("baseline_test_files_map") or {},
+                    "signature": target_session.artifacts.get("baseline_test_signature"),
+                }
+        else:
+            default_file = self.guard.workspace_root / ".luna" / "test_baseline.json"
+            if default_file.is_file():
+                try:
+                    stored = json.loads(default_file.read_text(encoding="utf-8"))
+                except (json.JSONDecodeError, OSError):
+                    stored = {"suite_hash": "", "signature": None}
 
-        # verify action
-        resolved_hash = expected_hash
-        expected_map: dict[str, str] | None = None
-        if not resolved_hash and target_session is not None:
-            resolved_hash = target_session.artifacts.get("baseline_test_suite_hash")
-            expected_map = target_session.artifacts.get("baseline_test_files_map")
-
-        if not resolved_hash:
+        if not stored or not stored.get("suite_hash"):
             self._emit_invocation("luna_verify_tests", session_id, ok=False)
             return mcp_error(
-                "MISSING_BASELINE_HASH",
-                "No baseline SHA-256 hash provided or found in session.",
-                hint="Pass expected_hash or capture a snapshot first with action='snapshot'.",
+                "MISSING_BASELINE",
+                "No signed test baseline found in the session or in .luna/test_baseline.json.",
+                hint="Report to the Owner that a signed baseline is needed (CLI `luna verify-tests snapshot`).",
                 dlp=self.dlp,
             )
 
-        check = TestIntegrityGuard.verify(target_dir, resolved_hash, expected_file_map=expected_map)
+        stored_map = stored.get("files_map") if isinstance(stored.get("files_map"), dict) else {}
+        signature_check = check_baseline_signature(
+            wiring.make_guard(wiring.make_approver(self.guard.workspace_root)),
+            test_dir_id,
+            str(stored.get("suite_hash")),
+            stored_map,
+            stored.get("signature"),
+            entry_point="mcp",
+        )
+        if signature_check.status != BASELINE_OK:
+            if target_session is not None:
+                record_gate_result(
+                    target_session,
+                    "Test_Integrity_Gate",
+                    {"passed": False, "baseline_status": signature_check.status, "denial_reason": signature_check.denial_reason},
+                    verdict="FAIL",
+                    sink=functools.partial(self.session_storage.append_event, target_session.session_id),
+                )
+                self.session_storage.save(target_session)
+            self._emit_invocation("luna_verify_tests", session_id, ok=False)
+            return mcp_error(
+                signature_check.status,
+                f"Test baseline rejected: {signature_check.status} ({signature_check.denial_reason}).",
+                hint="Report to the Owner; only a human approver can re-sign the baseline.",
+                dlp=self.dlp,
+                fields={"denial_reason": signature_check.denial_reason},
+            )
+
+        check = TestIntegrityGuard.verify(target_dir, str(stored.get("suite_hash")), expected_file_map=stored_map)
         if target_session is not None:
             record_gate_result(
                 target_session,
@@ -693,6 +731,7 @@ class LunaMCPService:
                     "expected_hash": check.expected_hash,
                     "actual_hash": check.actual_hash,
                     "tampered_files": check.tampered_files,
+                    "key_fingerprint": signature_check.key_fingerprint,
                 },
                 verdict="PASS" if check.is_valid else "FAIL",
                 sink=functools.partial(self.session_storage.append_event, target_session.session_id),
@@ -930,13 +969,15 @@ def create_mcp_server(
 
     @mcp.tool(
         name="luna_verify_tests",
-        description="Snapshot or verify SHA-256 integrity of a test directory inside workspace_root (no code execution).",
+        description=(
+            "Verify SHA-256 integrity of a test directory inside workspace_root against a baseline signed by "
+            "a human approver (no code execution). action='snapshot' is always refused over MCP."
+        ),
     )
     async def luna_verify_tests(
         action: str,
         test_dir: str,
         session_id: str | None = None,
-        expected_hash: str | None = None,
     ) -> str:
         return await _guarded(
             "luna_verify_tests",
@@ -944,7 +985,6 @@ def create_mcp_server(
             action,
             test_dir,
             session_id=session_id,
-            expected_hash=expected_hash,
         )
 
     @mcp.tool(
