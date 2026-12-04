@@ -1,0 +1,65 @@
+"""Luna domain errors with stable error codes (seeded in Wave A).
+
+Wave A seeds only the root class and the five codes Wave A needs. The full
+Error_Catalog, its documentation and the single CLI catch point belong to
+Requirement 22 (Wave C).
+
+This module imports only the standard library.
+"""
+from __future__ import annotations
+
+from typing import Any, ClassVar
+
+
+class LunaError(Exception):
+    """Root of Luna domain errors. Carries a stable `code`, a `message` and `details`."""
+
+    code: ClassVar[str] = "LUNA_ERROR"
+
+    def __init__(self, message: str = "", *, details: dict[str, Any] | None = None) -> None:
+        self.message = message or self.code
+        self.details: dict[str, Any] = dict(details or {})
+        super().__init__(self.message)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"code": self.code, "message": self.message, "details": dict(self.details)}
+
+
+class HumanApprovalRequiredError(LunaError):
+    """A Type-1 approval was refused by the Approval_Guard (Requirements 1, 2, 4, 7)."""
+
+    code: ClassVar[str] = "HUMAN_APPROVAL_REQUIRED"
+
+
+class ApproverKeyNotRegisteredError(LunaError):
+    """No registered public key matches the credential (Requirement 7.3)."""
+
+    code: ClassVar[str] = "APPROVER_KEY_NOT_REGISTERED"
+
+
+class TamperedBaselineError(LunaError):
+    """The Test_Integrity_Guard baseline is unsigned, mis-signed or altered (Requirement 7)."""
+
+    code: ClassVar[str] = "TAMPERED_BASELINE"
+
+
+class ConcurrentModificationError(LunaError):
+    """A session save started from a stale revision (Requirement 6)."""
+
+    code: ClassVar[str] = "CONCURRENT_MODIFICATION"
+
+
+class EventLogWriteError(LunaError):
+    """Appending to the session Event_Log failed (Requirement 11.6)."""
+
+    code: ClassVar[str] = "EVENT_LOG_WRITE_FAILED"
+
+
+__all__ = [
+    "ApproverKeyNotRegisteredError",
+    "ConcurrentModificationError",
+    "EventLogWriteError",
+    "HumanApprovalRequiredError",
+    "LunaError",
+    "TamperedBaselineError",
+]
