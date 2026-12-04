@@ -188,11 +188,13 @@ def test_approve_credential_without_expiry_is_denied(
 PROPERTY2_MUTATIONS = ["object_id", "content_byte", "purpose", "expiry"]
 
 
-def property2_table(approver: Approver, sign: Callable[[Any], ApprovalCredential]) -> dict[str, bool]:
+def property2_table(
+    approver: Approver, sign: Callable[[Any], ApprovalCredential], fingerprint: str = FAKE_FINGERPRINT
+) -> dict[str, bool]:
     base_req = ApprovalRequest(
         purpose="approve", object_type="cr", object_id="CR-001", content_sha256="a" * 64, summary=""
     )
-    payload = build_payload(base_req, fingerprint=FAKE_FINGERPRINT, ttl_seconds=TTL, issued_at=FIXED_NOW)
+    payload = build_payload(base_req, fingerprint=fingerprint, ttl_seconds=TTL, issued_at=FIXED_NOW)
     cred = sign(payload)
     guard = ApprovalGuard(approver)
     results = {"baseline_ok": guard.authorize(base_req, cred, entry_point="cli", now=FIXED_NOW).accepted}
@@ -250,11 +252,16 @@ class _FakeStdin:
     readline = read
 
 
-def property3_table(approver: Approver, sign: Callable[[Any], ApprovalCredential], monkeypatch) -> dict[tuple, bool]:
+def property3_table(
+    approver: Approver,
+    sign: Callable[[Any], ApprovalCredential],
+    monkeypatch,
+    fingerprint: str = FAKE_FINGERPRINT,
+) -> dict[tuple, bool]:
     import sys
 
     req = ApprovalRequest(purpose="approve", object_type="cr", object_id="CR-001", content_sha256="a" * 64)
-    good = sign(build_payload(req, fingerprint=FAKE_FINGERPRINT, ttl_seconds=TTL, issued_at=FIXED_NOW))
+    good = sign(build_payload(req, fingerprint=fingerprint, ttl_seconds=TTL, issued_at=FIXED_NOW))
     invalid = good.model_copy(update={"signature": base64.b64encode(b"\x09" * 48).decode()})
     guard = ApprovalGuard(approver)
     table: dict[tuple, bool] = {}
@@ -289,3 +296,35 @@ def test_claimed_strings_only_land_in_claimed_fields(
         others = {k: v for k, v in dumped.items() if k not in ("claimed_name", "claimed_signoff")}
         assert not any("Mallory" in str(v) or "SIGNOFF-XYZ" in str(v) for v in others.values())
         assert dumped["identity"] in ("unknown", "fake-owner")
+
+# --- Property 4: rules do not depend on the adapter --------------------------------------
+
+
+def _signing_key_signer(kit) -> Callable[[Any], ApprovalCredential]:
+    from luna.core.ports.approver import signing_message
+
+    def sign(payload: Any) -> ApprovalCredential:
+        private_key, _ = kit.approver._unlock()
+        signature = base64.b64encode(private_key.sign(signing_message(payload))).decode("ascii")
+        return ApprovalCredential(payload=payload, signature=signature)
+
+    return sign
+
+
+def test_property4_rules_identical_across_adapters(signing_kit, monkeypatch) -> None:
+    from tests.approval_fakes import LedgerFakeApprover
+
+    fake1 = HmacFakeApprover()
+    fake2 = LedgerFakeApprover()
+    adapters = {
+        "fake1_hmac": (fake1, fake1.sign_payload, FAKE_FINGERPRINT),
+        "fake2_ledger": (fake2, fake2.sign_payload, FAKE_FINGERPRINT),
+        "signing_key": (signing_kit.approver, _signing_key_signer(signing_kit), signing_kit.fingerprint),
+    }
+    p2 = {name: property2_table(a, s, fp) for name, (a, s, fp) in adapters.items()}
+    p3 = {name: property3_table(a, s, monkeypatch, fp) for name, (a, s, fp) in adapters.items()}
+    assert p2["fake1_hmac"] == p2["fake2_ledger"] == p2["signing_key"]
+    assert p3["fake1_hmac"] == p3["fake2_ledger"] == p3["signing_key"]
+    assert p2["fake1_hmac"]["baseline_ok"] is True
+    assert not any(v for k, v in p2["fake1_hmac"].items() if k != "baseline_ok")
+    assert not any(p3["fake1_hmac"].values())
