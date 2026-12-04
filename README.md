@@ -29,6 +29,8 @@
 | **Golden Data Flywheel & LoRA Fine-Tuning (`harvest-golden`, `export-dataset`, `benchmark`)** | ❄️ **Tạm đóng băng (Experimental)** | Tránh Model Collapse cho tới khi đủ phiên chạy thật có bằng chứng thực thi (`breaker_report`/`live_execution_report`). |
 | **Benchmark ngoài repo (P0 A/B), `TaskProfileRouter` auto-wiring, chạy song song QA/RedTeam/SAST, `b5_build` Agent** | 🚧 **Backlog `v0.3.1 / v0.4`** | Chưa nằm trong pipeline hiện tại (xem [docs/ROADMAP.md](docs/ROADMAP.md)). |
 
+> ⚠️ **Giới hạn hiện tại của cổng duyệt Type-1:** cổng duyệt Type-1 (`luna approve`, `luna cr approve`) hiện dựa trên phát hiện TTY (`sys.stdin.isatty()`), và một agent chạy cùng shell vượt qua được cổng này.
+
 ---
 
 ## 🚀 Cài Đặt & Sử Dụng Nhanh
