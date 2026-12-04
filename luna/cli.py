@@ -979,7 +979,7 @@ def feedback_command(
 
     try:
         session = asyncio.run(
-            manager.resolve_hitl(session_id, HITLAction.FEEDBACK, feedback=message, actor=actor, resume=True)
+            manager.resolve_hitl(session_id, HITLAction.FEEDBACK, feedback=message, claimed_name=actor, resume=True)
         )
     except Exception as exc:  # noqa: BLE001 — CLI boundary
         console.print(f"[bold red]❌ Không thể gửi feedback cho phiên {session_id}:[/bold red] {exc}")
@@ -994,7 +994,9 @@ def feedback_command(
 def reject_command(
     session_id: str = typer.Argument(..., help="Session ID cần từ chối / hủy"),
     reason: str = typer.Option("Từ chối bởi Lead", "--reason", "-r", help="Lý do từ chối"),
-    actor: str = typer.Option("Lead", "--actor", help="Người quyết định"),
+    actor: str | None = typer.Option(
+        None, "--actor", help="Tên tự khai của người quyết định (chỉ ghi vào trường tự khai)"
+    ),
 ) -> None:
     """Từ chối HITL checkpoint và chuyển phiên sang trạng thái CANCELLED."""
     print_banner()
@@ -1009,7 +1011,7 @@ def reject_command(
 
     try:
         session = asyncio.run(
-            manager.resolve_hitl(session_id, HITLAction.REJECT, reason=reason, actor=actor, resume=False)
+            manager.resolve_hitl(session_id, HITLAction.REJECT, reason=reason, claimed_name=actor or "", resume=False)
         )
     except Exception as exc:  # noqa: BLE001 — CLI boundary
         console.print(f"[bold red]❌ Không thể từ chối phiên {session_id}:[/bold red] {exc}")

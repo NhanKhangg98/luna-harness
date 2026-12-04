@@ -13,6 +13,7 @@ from typing import Any
 
 from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.tiering import AgentRole, ModelTierRegistry
+from luna.core.errors import HumanApprovalRequiredError
 from luna.core.events import (
     BaseEvent,
     EventBus,
@@ -22,6 +23,7 @@ from luna.core.events import (
 )
 from luna.core.kb import BaseKBStore, KBSearchRequest, build_context_pack
 from luna.core.persistence import SessionStorage
+from luna.core.ports.approver import ApprovalCredential
 from luna.core.rework import (
     CritiqueItem,
     CritiqueSeverity,
@@ -30,6 +32,16 @@ from luna.core.rework import (
     ReworkCircuitBreaker,
     ReworkRoundRecord,
 )
+from luna.core.security.approval_audit import (
+    ApprovalAuditRecord,
+    CredentialSource,
+    EntryPoint,
+    build_audit_record,
+    write_session_audit,
+)
+from luna.core.security.approval_guard import ApprovalGuard
+from luna.core.security.approval_requests import session_approval_request
+from luna.core.security.content_hash import is_type1_session_checkpoint
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.security.registry_audit import DependencyRegistryAudit
 from luna.core.security.test_integrity import TestIntegrityGuard
@@ -68,6 +80,7 @@ class DeliveryManager(BaseAgent):
         planning_reviewer_llm: BaseLLMProvider | None = None,
         breaker_llm: BaseLLMProvider | None = None,
         kb_store: BaseKBStore | None = None,
+        approval_guard: ApprovalGuard | None = None,
     ) -> None:
         super().__init__(
             name="DeliveryManager",
@@ -81,6 +94,8 @@ class DeliveryManager(BaseAgent):
         self.max_rework_rounds = max(1, max_rework_rounds)
         self.dlp = ZeroTrustDLP()
         self.kb_store = kb_store
+        # Without a guard every Type-1 checkpoint approval is denied (fail-closed).
+        self.approval_guard = approval_guard
 
         self.intake_llm = intake_llm or ModelTierRegistry.get_provider_for_role(AgentRole.INTAKE, default_llm=llm)
         self.reviewer_llm = reviewer_llm or ModelTierRegistry.get_provider_for_role(AgentRole.REVIEWER, default_llm=llm)
@@ -672,16 +687,58 @@ class DeliveryManager(BaseAgent):
             self.storage.save(session)
             raise
 
+    async def _record_denied_session_approval(
+        self,
+        session: SessionState,
+        checkpoint: dict[str, Any],
+        audit: ApprovalAuditRecord,
+        denial_reason: str,
+    ) -> None:
+        """A denied Type-1 approval changes nothing but the audit trail (3.6)."""
+        write_session_audit(
+            session,
+            audit,
+            action="HITL_APPROVAL_DENIED",
+            checkpoint=checkpoint,
+            include_feedback_history=False,
+        )
+        self.storage.save(session)
+        await self.event_bus.publish(
+            BaseEvent(
+                session_id=session.session_id,
+                event_type=EventType.APPROVAL_DENIED,
+                payload={
+                    "checkpoint_id": checkpoint.get("checkpoint_id", ""),
+                    "gate_type": checkpoint.get("gate_type", ""),
+                    "entry_point": audit.entry_point,
+                    "denial_reason": denial_reason,
+                    "status": PipelineStatus.HITL_PENDING.value,
+                },
+            )
+        )
+
     async def resolve_hitl(
         self,
         session_id: str,
         action: HITLAction | str,
         reason: str = "",
         feedback: str = "",
-        actor: str = "Lead",
+        *,
+        credential: ApprovalCredential | None = None,
+        entry_point: EntryPoint = "cli",
+        claimed_name: str = "",
+        claimed_signoff: str = "",
+        credential_source: CredentialSource = "signed_key",
+        approver_unavailable: bool = False,
+        now: datetime | None = None,
         resume: bool = True,
     ) -> SessionState:
-        """Resolves a pending HITL checkpoint using 4 standard actions and optionally resumes execution."""
+        """Resolves a pending HITL checkpoint using 4 standard actions and optionally resumes execution.
+
+        Approving a Type-1 checkpoint (D3) calls the Approval_Guard before any change. A denial
+        keeps HITL_PENDING, records a `denied` entry in `audit_log`, emits APPROVAL_DENIED and
+        raises HumanApprovalRequiredError. `claimed_name` is self-declared and only audited.
+        """
         session = self.storage.get(session_id)
         if not session:
             raise ValueError(f"Không tìm thấy phiên '{session_id}'.")
@@ -692,42 +749,102 @@ class DeliveryManager(BaseAgent):
             )
 
         resolved_action = action if isinstance(action, HITLAction) else HITLAction(str(action).lower())
-        checkpoint = HITLCheckpoint.model_validate(session.pending_checkpoint)
+        checkpoint_data = dict(session.pending_checkpoint)
+        checkpoint = HITLCheckpoint.model_validate(checkpoint_data)
+        clean_reason = self.dlp.sanitize(reason).clean_text if reason else ""
+
+        record: ApprovalAuditRecord | None = None
+        if resolved_action == HITLAction.APPROVE:
+            if is_type1_session_checkpoint(session, checkpoint_data):
+                guard = self.approval_guard or ApprovalGuard(None)
+                decision = guard.authorize(
+                    session_approval_request(session, checkpoint_data),
+                    credential,
+                    entry_point=entry_point,
+                    claimed_name=claimed_name,
+                    claimed_signoff=claimed_signoff,
+                    reason=clean_reason,
+                    now=now,
+                    credential_source=credential_source,
+                    approver_unavailable=approver_unavailable,
+                )
+                if not decision.accepted:
+                    await self._record_denied_session_approval(
+                        session, checkpoint_data, decision.audit, decision.denial_reason or ""
+                    )
+                    raise HumanApprovalRequiredError(
+                        f"Type-1 checkpoint '{checkpoint.checkpoint_id}' approval denied by Approval_Guard: "
+                        f"{decision.denial_reason}.",
+                        details={
+                            "session_id": session_id,
+                            "checkpoint_id": checkpoint.checkpoint_id,
+                            "denial_reason": decision.denial_reason,
+                            "status": PipelineStatus.HITL_PENDING.value,
+                        },
+                    )
+                record = decision.audit
+            else:
+                record = build_audit_record(
+                    outcome="approved",
+                    entry_point=entry_point,
+                    claimed_name=claimed_name,
+                    claimed_signoff=claimed_signoff,
+                    reason=clean_reason,
+                    now=now,
+                )
+        elif resolved_action == HITLAction.REJECT:
+            record = build_audit_record(
+                outcome="rejected", entry_point=entry_point, claimed_name=claimed_name, reason=clean_reason, now=now
+            )
+
+        decided_by = record.identity if record is not None else "unknown"
         checkpoint.pending = False
         checkpoint.resolved_action = resolved_action
-        checkpoint.resolved_by = actor
-        checkpoint.resolved_reason = reason
+        checkpoint.resolved_by = decided_by
+        checkpoint.resolved_reason = clean_reason
         checkpoint.human_feedback = self.dlp.sanitize(feedback).clean_text if feedback else ""
         checkpoint.resolved_at = datetime.now(UTC).isoformat()
 
-        session.human_feedback_history.append(
-            {
-                "checkpoint_id": checkpoint.checkpoint_id,
-                "phase": checkpoint.phase,
-                "action": resolved_action.value,
-                "actor": actor,
-                "reason": reason,
-                "feedback": checkpoint.human_feedback,
-                "timestamp": checkpoint.resolved_at,
-            }
-        )
-        session.log_action(
-            actor,
-            f"HITL_{resolved_action.value.upper()}",
-            {
-                "checkpoint_id": checkpoint.checkpoint_id,
-                "gate_type": checkpoint.gate_type,
-                "reason": reason,
-            },
-        )
+        if record is not None:
+            write_session_audit(
+                session,
+                record,
+                action=f"HITL_{resolved_action.value.upper()}",
+                checkpoint=checkpoint_data,
+                feedback=checkpoint.human_feedback,
+            )
+        else:
+            clean_claimed = self.dlp.sanitize(claimed_name).clean_text.strip() if claimed_name else ""
+            session.human_feedback_history.append(
+                {
+                    "checkpoint_id": checkpoint.checkpoint_id,
+                    "phase": checkpoint.phase,
+                    "action": resolved_action.value,
+                    "actor": decided_by,
+                    "claimed_name": clean_claimed,
+                    "reason": clean_reason,
+                    "feedback": checkpoint.human_feedback,
+                    "timestamp": checkpoint.resolved_at,
+                }
+            )
+            session.log_action(
+                decided_by,
+                f"HITL_{resolved_action.value.upper()}",
+                {
+                    "checkpoint_id": checkpoint.checkpoint_id,
+                    "gate_type": checkpoint.gate_type,
+                    "reason": clean_reason,
+                    "claimed_name": clean_claimed,
+                },
+            )
 
         await self.event_bus.publish(
             HITLResolvedEvent(
                 session_id=session_id,
                 checkpoint_id=checkpoint.checkpoint_id,
                 action=resolved_action.value,
-                actor=actor,
-                reason=reason,
+                actor=decided_by,
+                reason=clean_reason,
                 feedback_text=checkpoint.human_feedback,
             )
         )
@@ -754,10 +871,12 @@ class DeliveryManager(BaseAgent):
             self.storage.save(session)
 
         elif resolved_action in (HITLAction.FEEDBACK, HITLAction.EDIT):
+            clean_label = self.dlp.sanitize(claimed_name).clean_text.strip() if claimed_name else ""
+            feedback_label = clean_label.upper() if clean_label else "NGƯỜI DÙNG"
             if checkpoint.human_feedback:
                 prev_req = str(session.artifacts.get("requirement", ""))
                 session.artifacts["requirement"] = (
-                    f"{prev_req}\n\n[BỔ SUNG TỪ {actor.upper()}]: {checkpoint.human_feedback}"
+                    f"{prev_req}\n\n[BỔ SUNG TỪ {feedback_label}]: {checkpoint.human_feedback}"
                     if prev_req
                     else checkpoint.human_feedback
                 )

@@ -18,6 +18,7 @@ from luna.agents.delivery_manager import DeliveryManager
 from luna.agents.planning_reviewer_agent import PlanningReviewVerdict
 from luna.agents.reviewer_agent import ReviewVerdict
 from luna.cli import app
+from luna.core.errors import HumanApprovalRequiredError
 from luna.core.events import EventBus, HITLResolvedEvent
 from luna.core.persistence import SessionStorage
 from luna.core.rework import (
@@ -27,10 +28,13 @@ from luna.core.rework import (
     ReworkCircuitBreaker,
     ReworkRoundRecord,
 )
+from luna.core.security.approval_guard import ApprovalGuard
+from luna.core.security.approval_requests import session_approval_request
 from luna.core.state import PhaseName, PipelineStatus
 from luna.core.watchdog import WatchdogTimer
 from luna.phases.b0_intake.models import DimensionScore, IntakeAnalysisResult, IntakeVerdict
 from luna.phases.b0_planning.models import APIContract, PlanningSpec, PlanTask
+from tests.approval_fakes import HmacFakeApprover
 
 
 class ReworkLifecycleLLM(BaseLLMProvider):
@@ -193,12 +197,14 @@ async def test_w3_hitl_feedback_approve_and_reject_with_exact_checkpoint_resume(
     bus.subscribe(lambda ev: resolved_events.append(ev) if isinstance(ev, HITLResolvedEvent) else None)
 
     llm = ReworkLifecycleLLM(pass_on_round=99, type1_door=True)
+    fake_approver = HmacFakeApprover()
     dm = DeliveryManager(
         llm=llm,
         event_bus=bus,
         watchdog=WatchdogTimer(default_timeout_seconds=0, allow_disable=True),
         storage=storage,
         max_rework_rounds=2,
+        approval_guard=ApprovalGuard(fake_approver),
     )
 
     # 1. Exhaust 2 rework rounds -> Circuit Breaker pauses at HITL_PENDING (intake_gate)
@@ -215,6 +221,9 @@ async def test_w3_hitl_feedback_approve_and_reject_with_exact_checkpoint_resume(
         "w3-hitl-01",
         HITLAction.FEEDBACK,
         feedback="Dùng idempotency key theo transaction_id với TTL 24h.",
+        # cũ -> mới (task 4.3): resolve_hitl thôi mặc định actor="Lead"; nhãn feedback
+        # "[BỔ SUNG TỪ LEAD]" giờ chỉ có khi người gọi tự khai claimed_name="Lead".
+        claimed_name="Lead",
         resume=True,
     )
     assert sess_fb.status == PipelineStatus.HITL_PENDING
@@ -223,11 +232,19 @@ async def test_w3_hitl_feedback_approve_and_reject_with_exact_checkpoint_resume(
     intake_before = llm.intake_calls
     planning_before = llm.planning_calls
 
-    # 3. Human APPROVES Type-1 Door -> resumes directly to COMPLETED without re-running Intake or Planning!
+    # 3. cũ -> mới (task 4.3): cũ resolve_hitl(APPROVE) trên type1_door không cần gì thì COMPLETED;
+    # mới cần credential từ adapter giả, không có thì HumanApprovalRequiredError và phiên vẫn HITL_PENDING.
+    with pytest.raises(HumanApprovalRequiredError):
+        await dm.resolve_hitl("w3-hitl-01", HITLAction.APPROVE, reason="Agent tự duyệt", resume=True)
+    assert storage.get("w3-hitl-01").status == PipelineStatus.HITL_PENDING
+    credential = fake_approver.issue(session_approval_request(storage.get("w3-hitl-01")), ttl_seconds=300)
+
+    # Human APPROVES Type-1 Door with credential -> resumes directly to COMPLETED without re-running Intake or Planning!
     sess_done = await dm.resolve_hitl(
         "w3-hitl-01",
         HITLAction.APPROVE,
         reason="Tech Lead duyệt API POST /api/v1/refund",
+        credential=credential,
         resume=True,
     )
     assert sess_done.status == PipelineStatus.COMPLETED
