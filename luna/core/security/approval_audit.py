@@ -8,8 +8,9 @@ Addresses Pain Points: O-05 (audit says only what is known), A-01.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -108,9 +109,75 @@ def build_audit_record(
     )
 
 
+def write_cr_audit(cr: Any, record: ApprovalAuditRecord, *, action: str) -> None:
+    """Writes an audit record into a Change Request.
+
+    Every outcome lands in `history`. Only real decisions (`approved`, `rejected`) set
+    `decision_actor` (= verified identity or `unknown`), `decision_claimed_name` and
+    `approval_channel`; a guard denial leaves the decision fields untouched.
+    """
+    details = record.model_dump()
+    cr.history.append(
+        {
+            "timestamp": record.decided_at,
+            "actor": record.identity,
+            "action": action,
+            "details": details,
+        }
+    )
+    if record.outcome in ("approved", "rejected"):
+        cr.decision_actor = record.identity
+        cr.decision_claimed_name = record.claimed_name
+        cr.approval_channel = record.channel
+        cr.human_signoff_ref = record.claimed_signoff
+    cr.updated_at = datetime.now(UTC)
+
+
+def write_session_audit(
+    session: Any,
+    record: ApprovalAuditRecord,
+    *,
+    action: str,
+    checkpoint: Mapping[str, Any],
+    feedback: str = "",
+    include_feedback_history: bool = True,
+) -> None:
+    """Writes an audit record into a session: `audit_log` and, for real decisions,
+    `human_feedback_history`. Same field set as the CR record (Requirement 3.5)."""
+    details = {
+        **record.model_dump(),
+        "checkpoint_id": checkpoint.get("checkpoint_id", ""),
+        "gate_type": checkpoint.get("gate_type", ""),
+    }
+    session.audit_log.append(
+        {"timestamp": record.decided_at, "actor": record.identity, "action": action, "details": details}
+    )
+    if include_feedback_history:
+        session.human_feedback_history.append(
+            {
+                **record.model_dump(),
+                "checkpoint_id": checkpoint.get("checkpoint_id", ""),
+                "phase": checkpoint.get("phase", ""),
+                "action": action_value(action),
+                "actor": record.identity,
+                "feedback": feedback,
+                "timestamp": record.decided_at,
+            }
+        )
+    session.updated_at = datetime.now(UTC)
+
+
+def action_value(action: str) -> str:
+    """`HITL_APPROVE` -> `approve` for human_feedback_history (kept for reflexion readers)."""
+    return action.removeprefix("HITL_").lower()
+
+
 __all__ = [
     "DENIAL_REASONS",
     "UNKNOWN_IDENTITY",
     "ApprovalAuditRecord",
+    "action_value",
     "build_audit_record",
+    "write_cr_audit",
+    "write_session_audit",
 ]
