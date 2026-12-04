@@ -68,6 +68,14 @@ def kb_sync_command(
         f"  ADD: {report.added} | UPDATE: {report.updated} | SUPERSEDE: {report.superseded} | "
         f"NOOP: {report.noop} | DRIFTED: {report.drifted} | SKIPPED_UNVERIFIED: {report.skipped_unverified}"
     )
+    console.print(
+        f"  📥 Proposal đang chờ duyệt: [bold]{report.proposals_pending}[/bold] "
+        f"(mới: {report.proposals_created}) — xem bằng `luna kb inbox`, duyệt bằng `luna kb accept <id>`."
+    )
+    if report.legacy_tier1_staled:
+        console.print(
+            f"  [yellow]⚠️ {report.legacy_tier1_staled} đơn vị Tier 1 cũ từ AGENTS.md đã chuyển stale và được đề xuất lại.[/yellow]"
+        )
     if report.warnings:
         for w in report.warnings:
             console.print(f"  [yellow]⚠️ {w}[/yellow]")
