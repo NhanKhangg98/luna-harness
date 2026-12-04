@@ -235,3 +235,126 @@ async def test_denied_session_approval_changes_nothing_but_audit(tmp_path: Path)
     assert log[-1]["details"]["outcome"] == "denied"
     assert not any(isinstance(e, HITLResolvedEvent) for e in bus.history)
     assert [e.event_type for e in bus.history] == [EventType.APPROVAL_DENIED]
+
+
+# --- Property 1: no approval path bypasses the guard (task 4.6) --------------------------
+
+FP1 = "SHA256:" + "1" * 64
+
+
+class SpyGuard(ApprovalGuard):
+    """Returns a fixed outcome and records the on-disk status at the moment it is asked."""
+
+    def __init__(self, accept: bool, probe) -> None:
+        super().__init__(None)
+        self.accept = accept
+        self.probe = probe
+        self.calls: list[str] = []
+
+    def authorize(self, request, credential, *, entry_point, **kwargs):  # type: ignore[override]
+        from luna.core.security.approval_audit import build_audit_record
+        from luna.core.security.approval_guard import ApprovalDecision
+
+        self.calls.append(self.probe())
+        if self.accept:
+            audit = build_audit_record(
+                outcome="approved", entry_point=entry_point, verified_label="spy", key_fingerprint=FP1,
+                credential_ref="0" * 16,
+            )
+            return ApprovalDecision(accepted=True, denial_reason=None, audit=audit)
+        audit = build_audit_record(outcome="denied", entry_point=entry_point, denial_reason="CREDENTIAL_MISSING")
+        return ApprovalDecision(accepted=False, denial_reason="CREDENTIAL_MISSING", audit=audit)
+
+
+SESSION_KINDS = ["type1_door", "planning_gate", "dependency_audit"]
+ENTRY_CASES = (
+    [("cli_approve", k) for k in SESSION_KINDS]
+    + [("delivery_manager", k) for k in SESSION_KINDS]
+    + [("run_interactive", "type1_door")]
+    + [("cli_cr_approve", "cr"), ("mcp_tool", "cr"), ("ticket_manager", "cr")]
+)
+
+
+def _run_case(entry: str, kind: str, accept: bool, tmp_path: Path, monkeypatch) -> tuple[SpyGuard, str]:
+    import asyncio
+
+    from typer.testing import CliRunner
+
+    from luna.adapters.approval import wiring
+    from luna.adapters.mcp.server import LunaMCPService
+    from luna.cli import app
+
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setenv("LUNA_TICKETS_DIR", str(tmp_path / "tickets"))
+    monkeypatch.setenv("LUNA_WATCHDOG_TIMEOUT", "300")
+    monkeypatch.delenv("LUNA_APPROVAL_TOKEN", raising=False)
+    monkeypatch.setattr(wiring, "make_approver", lambda workspace=None: HmacFakeApprover(unavailable=True))
+    sessions = SessionStorage(tmp_path / "sessions")
+    tickets = TicketStorage(tmp_path / "tickets")
+    runner = CliRunner()
+
+    if kind == "cr":
+        manager = TicketManager(storage=tickets, session_storage=sessions)
+        cr = manager.create_cr("Đổi schema", "Thêm cột", door_type=DoorType.TYPE_1)
+        manager.assess_cr(cr.ticket_id, impact_summary="DB")
+        probe = lambda: tickets.get_cr(cr.ticket_id).status.value
+        spy = SpyGuard(accept, probe)
+        if entry == "cli_cr_approve":
+            monkeypatch.setattr(wiring, "make_guard", lambda approver: spy)
+            runner.invoke(app, ["cr", "approve", cr.ticket_id, "--reason", "x"])
+        elif entry == "mcp_tool":
+            svc = LunaMCPService(workspace_root=tmp_path, sessions_dir=tmp_path / "sessions", tickets_dir=tmp_path / "tickets")
+            svc.ticket_manager.approval_guard = spy
+            svc.ticket_manage("cr", "approve", ticket_id=cr.ticket_id, reason="x")
+        else:
+            manager.approval_guard = spy
+            try:
+                manager.approve_cr(cr.ticket_id, reason="x")
+            except HumanApprovalRequiredError:
+                pass
+        return spy, probe()
+
+    if entry == "run_interactive":
+        sid = "p1-run"
+        probe = lambda: (sessions.get(sid).status.value if sessions.get(sid) else "absent")
+        spy = SpyGuard(accept, probe)
+        monkeypatch.setattr(wiring, "make_guard", lambda approver: spy)
+        runner.invoke(
+            app,
+            ["run", "Demo VietQR", "--offline-demo", "--session-id", sid, "-i"],
+            input="approve\nok\nreject\nhuỷ\n",
+        )
+        return spy, probe()
+
+    _, _, dm, sid = _session_env(tmp_path, kind, "type1", None)
+    probe = lambda: sessions.get(sid).status.value
+    spy = SpyGuard(accept, probe)
+    if entry == "cli_approve":
+        monkeypatch.setattr(wiring, "make_guard", lambda approver: spy)
+        runner.invoke(app, ["approve", sid, "--reason", "x", "--no-resume"])
+    else:
+        dm.approval_guard = spy
+        try:
+            asyncio.run(dm.resolve_hitl(sid, HITLAction.APPROVE, reason="x", resume=False))
+        except HumanApprovalRequiredError:
+            pass
+    return spy, probe()
+
+
+PENDING = {"HITL_PENDING", "hitl_pending"}
+
+
+@pytest.mark.parametrize("accept", [False, True], ids=["denied", "accepted"])
+@pytest.mark.parametrize(("entry", "kind"), ENTRY_CASES)
+def test_property1_no_entry_point_bypasses_guard(entry, kind, accept, tmp_path: Path, monkeypatch) -> None:
+    spy, final_status = _run_case(entry, kind, accept, tmp_path, monkeypatch)
+    assert len(spy.calls) >= 1, "guard was never asked"
+    assert spy.calls[0] in PENDING, "state changed before the guard was asked"
+    if entry != "run_interactive":
+        assert len(spy.calls) == 1
+    if accept:
+        assert final_status not in PENDING
+    elif entry == "run_interactive":
+        assert final_status == "cancelled"  # denied, then the script chose reject
+    else:
+        assert final_status in PENDING

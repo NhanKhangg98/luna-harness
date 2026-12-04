@@ -618,8 +618,10 @@ class TicketManager:
             "credential_source": credential_source,
             "approver_unavailable": approver_unavailable,
         }
+        early_record: ApprovalAuditRecord | None = None
         if cr.door_type == DoorType.TYPE_1 and entry_point == "mcp":
-            self._authorize_type1_cr(cr, **guard_kwargs)  # always raises for MCP
+            # The real guard always denies MCP; the guard is still asked exactly once.
+            early_record = self._authorize_type1_cr(cr, **guard_kwargs)
 
         if not clean_reason:
             raise ValueError("Approval reason cannot be empty.")
@@ -637,7 +639,7 @@ class TicketManager:
         self._enforce_cr_cross_locks(cr, action="approve")
 
         if cr.door_type == DoorType.TYPE_1:
-            record = self._authorize_type1_cr(cr, **guard_kwargs)
+            record = early_record or self._authorize_type1_cr(cr, **guard_kwargs)
         else:
             record = build_audit_record(
                 outcome="approved",
