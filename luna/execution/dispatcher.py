@@ -39,7 +39,7 @@ class LiveHTTPDispatcher:
                     headers=scenario.headers,
                     params=scenario.query_params,
                     json=scenario.body if isinstance(scenario.body, (dict, list)) else None,
-                    data=scenario.body if isinstance(scenario.body, str) else None,
+                    content=scenario.body if isinstance(scenario.body, str) else None,
                 )
             finally:
                 if self._custom_client is None:

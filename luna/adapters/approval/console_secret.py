@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
-from typing import Protocol
+from typing import Protocol, TextIO
 
 from luna.core.ports.approver import ApproverUnavailableError
 
@@ -39,6 +39,7 @@ class _WindowsConsole:
         self.chars_received = 0
         fd = os.open("CONIN$", os.O_RDWR)  # raises OSError when there is no console
         os.close(fd)
+        self._out: TextIO | None
         try:
             self._out = open("CONOUT$", "w", encoding="utf-8")  # noqa: SIM115
         except OSError:
@@ -55,8 +56,8 @@ class _WindowsConsole:
         chars: list[str] = []
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if msvcrt.kbhit():
-                ch = msvcrt.getwch()
+            if msvcrt.kbhit():  # type: ignore[attr-defined]  # win32-only: msvcrt
+                ch = msvcrt.getwch()  # type: ignore[attr-defined]  # win32-only: msvcrt
                 self.chars_received += 1
                 if ch in ("\r", "\n"):
                     self.last_outcome = "read"
@@ -81,7 +82,7 @@ class _WindowsConsole:
 
 class _PosixTty:
     def __init__(self) -> None:
-        self._fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+        self._fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)  # type: ignore[attr-defined]  # POSIX-only: termios, O_NOCTTY
 
     def write(self, text: str) -> None:
         os.write(self._fd, text.encode("utf-8"))
@@ -90,10 +91,10 @@ class _PosixTty:
         import select
         import termios
 
-        old = termios.tcgetattr(self._fd)
-        new = termios.tcgetattr(self._fd)
-        new[3] &= ~termios.ECHO
-        termios.tcsetattr(self._fd, termios.TCSAFLUSH, new)
+        old = termios.tcgetattr(self._fd)  # type: ignore[attr-defined]  # POSIX-only: termios, O_NOCTTY
+        new = termios.tcgetattr(self._fd)  # type: ignore[attr-defined]  # POSIX-only: termios, O_NOCTTY
+        new[3] &= ~termios.ECHO  # type: ignore[attr-defined]  # POSIX-only: termios, O_NOCTTY
+        termios.tcsetattr(self._fd, termios.TCSAFLUSH, new)  # type: ignore[attr-defined]  # POSIX-only: termios, O_NOCTTY
         try:
             buf = b""
             deadline = time.monotonic() + timeout
@@ -112,7 +113,7 @@ class _PosixTty:
                     line = buf.replace(b"\r", b"\n").split(b"\n", 1)[0]
                     return line.decode("utf-8", "replace")
         finally:
-            termios.tcsetattr(self._fd, termios.TCSAFLUSH, old)
+            termios.tcsetattr(self._fd, termios.TCSAFLUSH, old)  # type: ignore[attr-defined]  # POSIX-only: termios, O_NOCTTY
             os.write(self._fd, b"\n")
 
     def close(self) -> None:

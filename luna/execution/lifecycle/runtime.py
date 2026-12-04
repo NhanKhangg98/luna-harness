@@ -190,7 +190,7 @@ class HardenedLocalRuntime(BaseSandboxRuntime):
             "bufsize": 1,
         }
         if os.name == "nt":
-            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]  # win32-only constant
         else:
             popen_kwargs["start_new_session"] = True
 
@@ -262,14 +262,14 @@ class HardenedLocalRuntime(BaseSandboxRuntime):
                     self.process.wait(timeout=1.0)
             else:
                 try:
-                    os.killpg(os.getpgid(pid), signal.SIGTERM)
+                    os.killpg(os.getpgid(pid), signal.SIGTERM)  # type: ignore[attr-defined]  # POSIX-only: killpg, getpgid
                 except ProcessLookupError:
                     pass
                 try:
                     self.process.wait(timeout=2.0)
                 except subprocess.TimeoutExpired:
                     try:
-                        os.killpg(os.getpgid(pid), signal.SIGKILL)
+                        os.killpg(os.getpgid(pid), signal.SIGKILL)  # type: ignore[attr-defined]  # POSIX-only: killpg, getpgid
                     except ProcessLookupError:
                         pass
                     self.process.wait(timeout=1.0)
@@ -294,7 +294,7 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
         pids_limit: int = 128,
         network_mode: str = "bridge",
     ) -> None:
-        self.image = image or os.getenv("LUNA_DOCKER_IMAGE", "python:3.12-slim")
+        self.image: str = os.getenv("LUNA_DOCKER_IMAGE", "python:3.12-slim") if not image else image
         self.memory_limit = memory_limit
         self.cpu_limit = cpu_limit
         self.pids_limit = pids_limit
@@ -443,7 +443,8 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
 
 def resolve_sandbox_runtime(mode: str | None = None) -> BaseSandboxRuntime:
     """Resolves the configured sandbox runtime adapter via `LUNA_SANDBOX_MODE`."""
-    selected = (mode or os.getenv("LUNA_SANDBOX_MODE", "local")).strip().lower()
+    raw_mode = os.getenv("LUNA_SANDBOX_MODE", "local") if not mode else mode
+    selected = raw_mode.strip().lower()
     if selected in ("docker", "docker-sandbox"):
         return DockerSandboxRuntime()
     if selected in ("local", "local-hardened"):

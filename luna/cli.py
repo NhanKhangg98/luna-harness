@@ -355,7 +355,7 @@ def intake(
 
     llm_provider = _resolve_cli_provider(provider_name, offline_demo=offline_demo)
 
-    async def _run() -> None:
+    async def _run() -> int:
         storage = SessionStorage()
         session = SessionState(title=content[:50].strip() + ("..." if len(content) > 50 else ""))
         if session_id:
@@ -1625,7 +1625,8 @@ def verify_tests_command(
         )
         raise typer.Exit(code=1)
 
-    stored_map = stored.get("files_map") if isinstance(stored.get("files_map"), dict) else {}
+    raw_files_map = stored.get("files_map")
+    stored_map: dict[str, str] = raw_files_map if isinstance(raw_files_map, dict) else {}
     check = check_baseline_signature(
         wiring.make_guard(wiring.make_approver()),
         test_dir_id,
@@ -1937,6 +1938,7 @@ def benchmark_model_command(
 
     from luna.adapters.llm.openai_compatible import OpenAICompatibleProvider
 
+    llm: BaseLLMProvider
     if provider in ("openai", "vllm", "ollama", "deepseek"):
         target_url = base_url or ("http://localhost:8000/v1" if provider == "vllm" else "http://localhost:11434/v1")
         llm = OpenAICompatibleProvider(api_key=os.getenv("OPENAI_API_KEY", "dummy"), model=model, base_url=target_url)

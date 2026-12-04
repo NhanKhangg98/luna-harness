@@ -162,7 +162,7 @@ class SQLiteKBStore(BaseKBStore):
             try:
                 self._conn.close()
             finally:
-                self._conn = None  # type: ignore[assignment]
+                self._conn = None  # type: ignore[assignment]  # None marks a closed store; _require_conn guards it
 
     def _require_conn(self) -> sqlite3.Connection:
         if self._conn is None:

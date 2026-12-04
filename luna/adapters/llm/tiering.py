@@ -105,7 +105,8 @@ class ModelTierRegistry:
 
     @classmethod
     def get_active_tiers(cls, profile: str | None = None) -> dict[str, dict[str, str]]:
-        selected = (profile or os.getenv("LUNA_TIER_PROFILE", "paid")).strip().lower()
+        raw_profile = os.getenv("LUNA_TIER_PROFILE", "paid") if not profile else profile
+        selected = raw_profile.strip().lower()
         return cls.FREE_TIERS if selected == "free" else cls.DEFAULT_TIERS
 
     @classmethod

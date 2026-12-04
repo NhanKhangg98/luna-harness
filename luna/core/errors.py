@@ -55,11 +55,22 @@ class EventLogWriteError(LunaError):
     code: ClassVar[str] = "EVENT_LOG_WRITE_FAILED"
 
 
+class InternalStateError(LunaError):
+    """A value that must exist at this point is None (Requirement 13.3).
+
+    The code `INTERNAL_STATE_ERROR` is provisional: confirm it when the full
+    Error_Catalog is completed (task 27.1).
+    """
+
+    code: ClassVar[str] = "INTERNAL_STATE_ERROR"
+
+
 __all__ = [
     "ApproverKeyNotRegisteredError",
     "ConcurrentModificationError",
     "EventLogWriteError",
     "HumanApprovalRequiredError",
+    "InternalStateError",
     "LunaError",
     "TamperedBaselineError",
 ]

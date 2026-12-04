@@ -54,12 +54,12 @@ class GeminiProvider(BaseLLMProvider):
         session_id: str = "global",
         client: httpx.AsyncClient | None = None,
     ) -> None:
-        self.api_key = api_key or os.getenv("GEMINI_API_KEY", "")
-        self.model = model or os.getenv("GEMINI_MODEL", "gemini-4-neon")
+        self.api_key: str = os.getenv("GEMINI_API_KEY", "") if not api_key else api_key
+        self.model: str = os.getenv("GEMINI_MODEL", "gemini-4-neon") if not model else model
         self.base_url = base_url.rstrip("/")
         self.dlp = dlp or ZeroTrustDLP()
         self.max_retries = max(0, max_retries)
-        raw_thinking = thinking_level or os.getenv("GEMINI_THINKING_LEVEL", "")
+        raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", "") if not thinking_level else thinking_level
         self.thinking_level = raw_thinking.strip().lower() or None
         if self.thinking_level and self.thinking_level not in self.VALID_THINKING_LEVELS:
             raise ValueError(
@@ -262,7 +262,7 @@ class GeminiProvider(BaseLLMProvider):
 
         contents.append({"role": "user", "parts": [{"text": clean_prompt}]})
 
-        payload = {
+        payload: dict[str, object] = {
             "contents": contents,
             "generationConfig": self._build_generation_config(
                 temperature=temperature,
@@ -310,7 +310,7 @@ class GeminiProvider(BaseLLMProvider):
             {"role": "user", "parts": [{"text": f"SYSTEM INSTRUCTION:\n{augmented_system}\n\nUSER PROMPT:\n{clean_prompt}"}]}
         ]
 
-        payload = {
+        payload: dict[str, object] = {
             "contents": contents,
             "generationConfig": self._build_generation_config(
                 temperature=temperature,

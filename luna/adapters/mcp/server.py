@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import sys
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -143,7 +144,7 @@ class LunaMCPService:
                 pass
 
     @staticmethod
-    def _parse_enum(enum_cls: type, raw: str, label: str) -> Any:
+    def _parse_enum(enum_cls: type[Enum], raw: str, label: str) -> Any:
         cleaned = raw.strip()
         for member in enum_cls:
             if member.value.lower() == cleaned.lower() or member.name.lower() == cleaned.lower():
@@ -417,11 +418,11 @@ class LunaMCPService:
                     self._emit_invocation("luna_ticket_manage", session_id, ok=True)
                     return mcp_ok({"count": len(items), "tickets": [t.model_dump(mode="json") for t in items]}, self.dlp)
                 if act == "show":
-                    cr = self.ticket_storage.get_cr(ticket_id)
-                    if cr is None:
+                    shown_cr = self.ticket_storage.get_cr(ticket_id)
+                    if shown_cr is None:
                         return mcp_error("NOT_FOUND", f"Change Request '{ticket_id}' not found.", dlp=self.dlp)
-                    self._emit_invocation("luna_ticket_manage", cr.session_id, ok=True)
-                    return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
+                    self._emit_invocation("luna_ticket_manage", shown_cr.session_id, ok=True)
+                    return mcp_ok({"ticket": shown_cr.model_dump(mode="json")}, self.dlp)
                 if act == "assess":
                     door = self._parse_enum(DoorType, door_type, "door_type") if door_type else None
                     cr = self.ticket_manager.assess_cr(
@@ -478,11 +479,11 @@ class LunaMCPService:
                     self._emit_invocation("luna_ticket_manage", session_id, ok=True)
                     return mcp_ok({"count": len(items), "tickets": [t.model_dump(mode="json") for t in items]}, self.dlp)
                 if act == "show":
-                    bug = self.ticket_storage.get_bug(ticket_id)
-                    if bug is None:
+                    shown_bug = self.ticket_storage.get_bug(ticket_id)
+                    if shown_bug is None:
                         return mcp_error("NOT_FOUND", f"Bug Ticket '{ticket_id}' not found.", dlp=self.dlp)
-                    self._emit_invocation("luna_ticket_manage", bug.session_id, ok=True)
-                    return mcp_ok({"ticket": bug.model_dump(mode="json")}, self.dlp)
+                    self._emit_invocation("luna_ticket_manage", shown_bug.session_id, ok=True)
+                    return mcp_ok({"ticket": shown_bug.model_dump(mode="json")}, self.dlp)
                 if act == "triage":
                     sev = self._parse_enum(BugSeverity, severity, "severity") if severity else None
                     bug = self.ticket_manager.triage_bug(
@@ -693,7 +694,8 @@ class LunaMCPService:
                 dlp=self.dlp,
             )
 
-        stored_map = stored.get("files_map") if isinstance(stored.get("files_map"), dict) else {}
+        raw_files_map = stored.get("files_map")
+        stored_map: dict[str, str] = raw_files_map if isinstance(raw_files_map, dict) else {}
         signature_check = check_baseline_signature(
             wiring.make_guard(wiring.make_approver(self.guard.workspace_root)),
             test_dir_id,
@@ -759,7 +761,7 @@ class LunaMCPService:
         top_k: int = 8,
         include_stale: bool = False,
         max_tokens: int = 1800,
-    ) -> dict[str, Any]:
+    ) -> str:
         """Read-only search over `.luna/kb/kb.sqlite` inside workspace_root."""
         try:
             confined_kb = self.guard.resolve_path(str(self.kb_path), must_exist=False)

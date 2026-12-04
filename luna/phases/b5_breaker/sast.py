@@ -121,9 +121,9 @@ class SASTScanner:
                 for arg, default in zip(positional[len(positional) - len(args.defaults):], args.defaults, strict=False):
                     if credential_name(arg.arg) and cls._is_credential_value(default):
                         hit(default.lineno, f"parameter default '{arg.arg}'")
-                for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=False):
-                    if default is not None and credential_name(arg.arg) and cls._is_credential_value(default):
-                        hit(default.lineno, f"parameter default '{arg.arg}'")
+                for kw_arg, kw_default in zip(args.kwonlyargs, args.kw_defaults, strict=False):
+                    if kw_default is not None and credential_name(kw_arg.arg) and cls._is_credential_value(kw_default):
+                        hit(kw_default.lineno, f"parameter default '{kw_arg.arg}'")
             elif isinstance(node, ast.Dict):
                 for key, value in zip(node.keys, node.values, strict=False):
                     if (

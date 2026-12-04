@@ -12,7 +12,7 @@ from typing import Any
 
 from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.tiering import AgentRole, ModelTierRegistry
-from luna.core.errors import HumanApprovalRequiredError
+from luna.core.errors import HumanApprovalRequiredError, InternalStateError
 from luna.core.events import (
     BaseEvent,
     EventBus,
@@ -338,7 +338,11 @@ class DeliveryManager(BaseAgent):
                 {"round": round_num, "next_round": round_num + 1, "blocker_count": len(critiques)},
             )
 
-        assert intake_result is not None
+        if intake_result is None:
+            raise InternalStateError(
+                "Intake rework loop finished without producing a result",
+                details={"phase": "intake", "session_id": session_id, "max_rework_rounds": self.max_rework_rounds},
+            )
         session.rework_history.extend([r.model_dump() for r in phase_rounds])
         return intake_result, False, phase_rounds
 
@@ -435,7 +439,11 @@ class DeliveryManager(BaseAgent):
                 {"round": round_num, "next_round": round_num + 1, "blocker_count": len(critiques)},
             )
 
-        assert planning_spec is not None
+        if planning_spec is None:
+            raise InternalStateError(
+                "Planning rework loop finished without producing a spec",
+                details={"phase": "planning", "session_id": session_id, "max_rework_rounds": self.max_rework_rounds},
+            )
         session.rework_history.extend([r.model_dump() for r in phase_rounds])
         return planning_spec, plan_verdict, False, phase_rounds
 

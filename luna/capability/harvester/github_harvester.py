@@ -95,7 +95,7 @@ class GitHubHarvester:
         """Queries GitHub Search API and applies enterprise quality/safety filters."""
         api_query = f"{query} language:{language} stars:>={self.min_stars}"
         url = f"{self.GITHUB_API_BASE}/search/repositories"
-        params = {
+        params: dict[str, str | int] = {
             "q": api_query,
             "sort": "stars",
             "order": "desc",
@@ -122,7 +122,7 @@ class GitHubHarvester:
         """Synchronously queries GitHub Search API (fail-closed: returns [] on error/offline)."""
         api_query = f"{query} language:{language} stars:>={self.min_stars}"
         url = f"{self.GITHUB_API_BASE}/search/repositories"
-        params = {
+        params: dict[str, str | int] = {
             "q": api_query,
             "sort": "stars",
             "order": "desc",

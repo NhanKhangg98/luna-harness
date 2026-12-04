@@ -7,7 +7,8 @@ All commands support dual output:
 
 from __future__ import annotations
 
-from typing import Any
+from enum import Enum
+from typing import Any, NoReturn
 
 import typer
 
@@ -56,7 +57,9 @@ def _emit_json(payload: dict[str, Any]) -> None:
     emit_json(payload)  # DLP-filtered shared emitter (8.4)
 
 
-def _fail(message: str, *, json_output: bool, code: str = "VALIDATION_ERROR", reason: str | None = None) -> None:
+def _fail(
+    message: str, *, json_output: bool, code: str = "VALIDATION_ERROR", reason: str | None = None
+) -> NoReturn:
     if json_output:
         error: dict[str, Any] = {"code": code, "message": message}
         if reason is not None:
@@ -67,7 +70,7 @@ def _fail(message: str, *, json_output: bool, code: str = "VALIDATION_ERROR", re
     raise typer.Exit(code=1)
 
 
-def _parse_enum(enum_cls: type, raw: str, label: str, *, json_output: bool) -> Any:
+def _parse_enum(enum_cls: type[Enum], raw: str, label: str, *, json_output: bool) -> Any:
     cleaned = raw.strip()
     for member in enum_cls:
         if member.value.lower() == cleaned.lower() or member.name.lower() == cleaned.lower():
