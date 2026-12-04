@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import string
+import time
 
 import pytest
 from hypothesis import assume, given, settings
@@ -174,3 +175,40 @@ def test_text_from_non_matching_alphabet_is_returned_verbatim(text: str) -> None
     assert result.clean_text == text
     assert result.redacted_count == 0
     assert sanitize_data(text) == text
+
+
+# ---- 16.10: every pattern finishes within 1 s on 10,000 repeated characters -------------------
+# One measurement per (pattern, input). Inputs: single characters repeated, including the first
+# character of every prefix the patterns look for, plus a few repeated units that make a pattern
+# start a match at many positions (the worst inputs found when probing, e.g. "a." for EMAIL).
+REPEAT_LENGTH = 10_000
+TIME_BUDGET_S = 1.0
+REPEATED_CHARS = [
+    "A", "s", "g", "B", "b", "?", "&", "-", "+", "0", "C", "c",  # first character of each prefix
+    "a", "Z", "9", " ", "\n", ".", "@", "_", "=", "/",  # word, space, separators
+]
+REPEATED_UNITS = ["a.", "a-", "0-", "a@", "sk-", "AQ.", "ghp_", "AKIA", "Bearer ", "?key=", "+84", "CCCD ",
+                  "-----BEGIN PRIVATE KEY-----"]  # fmt: skip
+
+
+def _repeated_inputs() -> list[tuple[str, str]]:
+    cases = [(f"char_{ord(ch):04x}", ch * REPEAT_LENGTH) for ch in REPEATED_CHARS]
+    for unit in REPEATED_UNITS:
+        text = (unit * (REPEAT_LENGTH // len(unit) + 1))[:REPEAT_LENGTH]
+        cases.append((f"unit_{unit.strip()[:12]}", text))
+    return cases
+
+
+REPEATED_INPUTS = _repeated_inputs()
+
+
+@pytest.mark.parametrize("entity", sorted(ZeroTrustDLP.PATTERNS))
+@pytest.mark.parametrize(("label", "text"), REPEATED_INPUTS, ids=[c[0] for c in REPEATED_INPUTS])
+def test_each_dlp_pattern_finishes_within_1s_on_10k_repeated_chars(entity: str, label: str, text: str) -> None:
+    assert len(text) == REPEAT_LENGTH
+    dlp = ZeroTrustDLP()
+    dlp.patterns = {entity: ZeroTrustDLP.PATTERNS[entity]}  # measure this pattern alone, with its replacement
+    start = time.perf_counter()
+    dlp.sanitize(text)
+    elapsed = time.perf_counter() - start
+    assert elapsed < TIME_BUDGET_S, f"{entity} on {label}: {elapsed:.3f} s"

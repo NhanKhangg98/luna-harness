@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import string
+import time
 
 import pytest
 from hypothesis import given, settings
@@ -60,3 +61,56 @@ def test_gemini_key_ending_in_hyphen_is_flagged(template: str) -> None:
     source = template.format("AIza" + "a" * 34 + "-")
     findings = SASTScanner.scan_source(source, "generated.py")
     assert any(f.rule_id == "HARDCODED_GEMINI_KEY" for f in findings)
+
+
+# ---- 16.10: every pattern finishes within 1 s on 10,000 repeated characters -------------------
+# One measurement per (pattern, input). Inputs: single characters repeated, including the first
+# character of every prefix the patterns look for, plus a few repeated units that make a pattern
+# start a match at many positions (the worst inputs found when probing, e.g. "a." for EMAIL).
+REPEAT_LENGTH = 10_000
+TIME_BUDGET_S = 1.0
+REPEATED_CHARS = [
+    "A", "s", "g", "B", "b", "?", "&", "-", "+", "0", "C", "c",  # first character of each prefix
+    "a", "Z", "9", " ", "\n", ".", "@", "_", "=", "/",  # word, space, separators
+]
+REPEATED_UNITS = ["a.", "a-", "0-", "a@", "sk-", "AQ.", "ghp_", "AKIA", "Bearer ", "?key=", "+84", "CCCD ",
+                  "-----BEGIN PRIVATE KEY-----"]  # fmt: skip
+
+
+def _repeated_inputs() -> list[tuple[str, str]]:
+    cases = [(f"char_{ord(ch):04x}", ch * REPEAT_LENGTH) for ch in REPEATED_CHARS]
+    for unit in REPEATED_UNITS:
+        text = (unit * (REPEAT_LENGTH // len(unit) + 1))[:REPEAT_LENGTH]
+        cases.append((f"unit_{unit.strip()[:12]}", text))
+    return cases
+
+
+REPEATED_INPUTS = _repeated_inputs()
+
+
+SAST_PATTERNS = [(rule_id, pattern) for pattern, rule_id, _ in SASTScanner.SECRET_PATTERNS]
+SAST_PATTERNS += [
+    ("CREDENTIAL_NAME_RE", SASTScanner.CREDENTIAL_NAME_RE),
+    ("BEARER_LITERAL_RE", SASTScanner.BEARER_LITERAL_RE),
+]
+
+
+@pytest.mark.parametrize(("rule", "pattern"), SAST_PATTERNS, ids=[r for r, _ in SAST_PATTERNS])
+@pytest.mark.parametrize(("label", "text"), REPEATED_INPUTS, ids=[c[0] for c in REPEATED_INPUTS])
+def test_each_sast_pattern_finishes_within_1s_on_10k_repeated_chars(rule: str, pattern, label: str, text: str) -> None:
+    assert len(text) == REPEAT_LENGTH
+    start = time.perf_counter()
+    list(pattern.finditer(text))  # every match, which bounds the single `search` the scanner runs per line
+    elapsed = time.perf_counter() - start
+    assert elapsed < TIME_BUDGET_S, f"{rule} on {label}: {elapsed:.3f} s"
+
+
+def test_sast_patterns_cover_every_regex_the_scanner_uses() -> None:
+    import re
+
+    import luna.phases.b5_breaker.sast as sast_module
+
+    compiled = {v for v in vars(SASTScanner).values() if isinstance(v, re.Pattern)}
+    compiled |= {p for p, _, _ in SASTScanner.SECRET_PATTERNS}
+    module_level = {v for v in vars(sast_module).values() if isinstance(v, re.Pattern)}
+    assert compiled | module_level == {p for _, p in SAST_PATTERNS}
