@@ -17,8 +17,9 @@ from typing import Any
 from filelock import FileLock
 from pydantic import ValidationError
 
-from luna.core.errors import ConcurrentModificationError
+from luna.core.errors import ConcurrentModificationError, EventLogWriteError
 from luna.core.events import BaseEvent
+from luna.core.security.dlp import sanitize_data
 from luna.core.state import SessionState
 
 SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -105,7 +106,9 @@ def validate_session_id(session_id: str) -> str:
 class SessionStorage:
     """Persists and recovers full harness session state and typed event streams."""
 
-    def __init__(self, storage_dir: Path | None = None) -> None:
+    def __init__(self, storage_dir: Path | None = None, *, entry_point: str = "cli") -> None:
+        # Entry point stamped on every Event_Log line: `cli` or `mcp` (Requirement 11.4).
+        self.entry_point = entry_point
         if storage_dir:
             self.storage_dir = Path(storage_dir)
         else:
@@ -210,11 +213,24 @@ class SessionStorage:
         return deleted
 
     def append_event(self, session_id: str, event: BaseEvent) -> None:
-        """Appends a typed event to the session audit trail under a file lock."""
+        """Appends a typed event to the session Event_Log under a file lock.
+
+        Stamps `entry_point`, DLP-filters the whole event (11.4, 11.5) and raises
+        EventLogWriteError (EVENT_LOG_WRITE_FAILED) when the line cannot be written (11.6).
+        """
         events_file = self._events_file(session_id)
+        stamped = event.model_copy(update={"entry_point": self.entry_point})
+        line = json.dumps(sanitize_data(stamped.model_dump(mode="json")), ensure_ascii=False)
         lock_path = events_file.parent / f".{events_file.name}.lock"
-        with FileLock(str(lock_path), timeout=10.0), open(events_file, "a", encoding="utf-8") as f:
-            f.write(event.model_dump_json() + "\n")
+        try:
+            with FileLock(str(lock_path), timeout=10.0), open(events_file, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except OSError as exc:
+            raise EventLogWriteError(
+                f"EVENT_LOG_WRITE_FAILED: could not append to the event log of session '{session_id}': "
+                f"{type(exc).__name__}.",
+                details={"session_id": session_id, "event_type": str(event.event_type.value)},
+            ) from exc
 
     def get_events(self, session_id: str) -> list[dict[str, Any]]:
         """Reads all events logged for a given session."""

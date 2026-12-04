@@ -8,7 +8,7 @@ Architectural Layer:
 
 import re
 from re import Pattern
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from pydantic import BaseModel, Field
 
@@ -142,3 +142,36 @@ class ZeroTrustDLP:
             redacted_count=len(redacted_items),
             items=redacted_items,
         )
+
+
+_DEFAULT_DLP: ZeroTrustDLP | None = None
+
+
+def _default_dlp() -> ZeroTrustDLP:
+    global _DEFAULT_DLP
+    if _DEFAULT_DLP is None:
+        _DEFAULT_DLP = ZeroTrustDLP()
+    return _DEFAULT_DLP
+
+
+def sanitize_data(value: Any, dlp: ZeroTrustDLP | None = None) -> Any:
+    """Recursively DLP-filters every string inside dicts, lists and tuples (D14).
+
+    Keys are kept as they are; non-string leaves are returned unchanged.
+    """
+    active = dlp or _default_dlp()
+    if isinstance(value, str):
+        return active.sanitize(value).clean_text
+    if isinstance(value, dict):
+        return {k: sanitize_data(v, active) for k, v in value.items()}
+    if isinstance(value, list):
+        return [sanitize_data(v, active) for v in value]
+    if isinstance(value, tuple):
+        return tuple(sanitize_data(v, active) for v in value)
+    return value
+
+
+def sanitize_model(model: BaseModel, dlp: ZeroTrustDLP | None = None) -> BaseModel:
+    """Returns a copy of a Pydantic model with every string field DLP-filtered (D14)."""
+    cleaned = sanitize_data(model.model_dump(mode="python"), dlp)
+    return type(model).model_validate(cleaned)

@@ -106,7 +106,7 @@ class LunaMCPService:
             if kb_path is not None
             else self.guard.resolve_path(".luna/kb/kb.sqlite", must_exist=False)
         )
-        self.session_storage = SessionStorage(storage_dir=resolved_sessions)
+        self.session_storage = SessionStorage(storage_dir=resolved_sessions, entry_point="mcp")
         self.ticket_storage = TicketStorage(tickets_dir=resolved_tickets)
         self.ticket_manager = TicketManager(
             storage=self.ticket_storage,

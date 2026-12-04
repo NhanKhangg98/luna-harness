@@ -40,6 +40,8 @@ class BaseEvent(BaseModel):
     session_id: str
     event_type: EventType
     payload: dict[str, Any] = Field(default_factory=dict)
+    # `cli` or `mcp`; stamped by SessionStorage.append_event (Requirement 11.4). Legacy lines: absent.
+    entry_point: str = ""
 
 
 class GateEvaluatedEvent(BaseEvent):
