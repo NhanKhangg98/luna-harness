@@ -1693,6 +1693,12 @@ def test_live_command(
     try:
         with console.status("[bold magenta]⏳ Đang khởi động tiến trình server và kiểm tra TCP socket...[/bold magenta]"):
             instance = runner.start()
+        dropped_env = list(getattr(runner, "dropped_env_names", []) or [])
+        if dropped_env:
+            console.print(
+                f"[yellow]⚠️ Sandbox đã loại {len(dropped_env)} biến môi trường nhạy cảm khỏi tiến trình con: "
+                f"{', '.join(dropped_env)} (không in giá trị).[/yellow]"
+            )
 
         console.print(f"[bold green]✅ Server đã trực chiến thành công![/bold green] (PID: {instance.pid}, URL: [bold underline cyan]{instance.base_url}[/bold underline cyan], Khởi động trong: {instance.startup_time_seconds}s)")
 

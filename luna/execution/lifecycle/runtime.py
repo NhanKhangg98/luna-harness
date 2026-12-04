@@ -7,6 +7,7 @@ Addresses:
   for untrusted / CI / Enterprise environments (fail-closed when Docker is requested but unavailable).
 """
 
+import logging
 import os
 import shutil
 import signal
@@ -51,12 +52,45 @@ SENSITIVE_ENV_MARKERS: tuple[str, ...] = (
 )
 
 
+logger = logging.getLogger(__name__)
+
+
+def _is_sensitive_name(name: str) -> bool:
+    upper = name.upper()
+    return any(marker in upper for marker in SENSITIVE_ENV_MARKERS)
+
+
+def filter_extra_env(
+    extra_env: dict[str, str] | None,
+    allowlist: list[str] | tuple[str, ...] | frozenset[str] | None = None,
+) -> tuple[dict[str, str], list[str]]:
+    """Applies the sensitive-name filter to `extra_env` (Requirement 9, D15).
+
+    Returns (kept, dropped_names). A name listed in `allowlist` is kept even if it looks
+    sensitive (9.3). Dropped names are logged at warning level; values never are (9.2).
+    """
+    allowed = {a.strip() for a in (allowlist or []) if a and a.strip()}
+    kept: dict[str, str] = {}
+    dropped: list[str] = []
+    for name, value in (extra_env or {}).items():
+        if _is_sensitive_name(name) and name not in allowed:
+            dropped.append(name)
+        else:
+            kept[name] = value
+    if dropped:
+        logger.warning("Sandbox dropped sensitive extra_env names (values withheld): %s", ", ".join(sorted(dropped)))
+    return kept, sorted(dropped)
+
+
 def build_sanitized_env(
     port: int,
     host: str,
     extra_env: dict[str, str] | None = None,
+    allowlist: list[str] | tuple[str, ...] | frozenset[str] | None = None,
 ) -> dict[str, str]:
-    """Constructs a minimal allowlisted environment stripping all host secrets/API keys."""
+    """Constructs a minimal allowlisted environment stripping all host secrets/API keys.
+
+    `extra_env` goes through the same sensitive-name filter as inherited variables (9.1)."""
     sanitized: dict[str, str] = {}
     for key in SAFE_HOST_ENV_ALLOWLIST:
         val = os.environ.get(key)
@@ -71,8 +105,8 @@ def build_sanitized_env(
     sanitized["PORT"] = str(port)
     sanitized["HOST"] = host
     sanitized["PYTHONUNBUFFERED"] = "1"
-    if extra_env:
-        sanitized.update(extra_env)
+    kept, _ = filter_extra_env(extra_env, allowlist)
+    sanitized.update(kept)
     return sanitized
 
 
@@ -91,6 +125,8 @@ class BaseSandboxRuntime(ABC):
     """Port interface for running a target service under controlled isolation."""
 
     mode_name: str = "abstract"
+    #: Names removed from `extra_env` by the last start/command build (never values).
+    dropped_env_names: list[str] = []  # noqa: RUF012 - replaced per instance before use
 
     @property
     @abstractmethod
@@ -139,7 +175,8 @@ class HardenedLocalRuntime(BaseSandboxRuntime):
             else:
                 cmd = [sys.executable, entrypoint]
 
-        env = build_sanitized_env(port=port, host=host, extra_env=config.env_vars)
+        kept_env, self.dropped_env_names = filter_extra_env(config.env_vars, config.env_allowlist)
+        env = build_sanitized_env(port=port, host=host, extra_env=kept_env, allowlist=config.env_allowlist)
         start_time = time.time()
         cwd = Path(config.working_dir).resolve()
 
@@ -310,7 +347,8 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
         if self.network_mode != "none":
             cmd.extend(["-p", f"127.0.0.1:{port}:{port}"])
 
-        for k, v in config.env_vars.items():
+        kept_env, self.dropped_env_names = filter_extra_env(config.env_vars, config.env_allowlist)
+        for k, v in kept_env.items():
             cmd.extend(["-e", f"{k}={v}"])
 
         cmd.append(self.image)

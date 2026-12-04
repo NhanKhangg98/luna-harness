@@ -84,6 +84,8 @@ class ServiceConfig(BaseModel):
     startup_timeout_seconds: float = 10.0
     command: list[str] = Field(default_factory=list)
     env_vars: dict[str, str] = Field(default_factory=dict)
+    # Names explicitly allowed through the sensitive-name filter of extra env (Requirement 9.3).
+    env_allowlist: list[str] = Field(default_factory=list)
 
 
 class ServiceInstance(BaseModel):
