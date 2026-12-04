@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from luna.core.security.dlp import ZeroTrustDLP
+from luna.core.security.dlp import ZeroTrustDLP, sanitize_data
 
 URI_SCHEME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
@@ -76,14 +76,10 @@ class WorkspaceGuard:
 
 
 def sanitize_for_mcp(value: Any, dlp: ZeroTrustDLP) -> Any:
-    """Recursively sanitizes strings with ZeroTrustDLP before leaving the MCP server."""
-    if isinstance(value, str):
-        return dlp.sanitize(value).clean_text
-    if isinstance(value, list):
-        return [sanitize_for_mcp(item, dlp) for item in value]
-    if isinstance(value, dict):
-        return {k: sanitize_for_mcp(v, dlp) for k, v in value.items()}
-    return value
+    """Recursively sanitizes strings with ZeroTrustDLP before leaving the MCP server.
+
+    Kept as a name for existing callers; delegates to the core `sanitize_data` (D14)."""
+    return sanitize_data(value, dlp)
 
 
 def mcp_ok(data: Any, dlp: ZeroTrustDLP | None = None) -> str:

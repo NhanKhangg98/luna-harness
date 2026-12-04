@@ -57,7 +57,7 @@ from luna.core.persistence import SessionStorage, atomic_write_text, create_sess
 from luna.core.ports.approver import ApproverUnavailableError
 from luna.core.rework import HITLAction, HITLCheckpoint, ReworkCircuitBreaker, ReworkRoundRecord
 from luna.core.security.approval_requests import session_approval_request, session_is_type1_pending
-from luna.core.security.dlp import ZeroTrustDLP
+from luna.core.security.dlp import ZeroTrustDLP, sanitize_data
 from luna.core.security.test_integrity import (
     APPROVER_KEY_NOT_REGISTERED,
     BASELINE_OK,
@@ -1362,14 +1362,10 @@ def _load_existing_session_or_exit(session_id: str) -> tuple[SessionStorage, Ses
 
 
 def _dlp_sanitize_data(value, dlp: ZeroTrustDLP):
-    """Recursively DLP-sanitizes string fields before persisting reports into SessionState."""
-    if isinstance(value, str):
-        return dlp.sanitize(value).clean_text
-    if isinstance(value, list):
-        return [_dlp_sanitize_data(v, dlp) for v in value]
-    if isinstance(value, dict):
-        return {k: _dlp_sanitize_data(v, dlp) for k, v in value.items()}
-    return value
+    """Recursively DLP-sanitizes string fields before persisting reports into SessionState.
+
+    Kept as a name for existing callers; delegates to the core `sanitize_data` (D14)."""
+    return sanitize_data(value, dlp)
 
 
 @app.command("break")
