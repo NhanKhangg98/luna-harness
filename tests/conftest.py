@@ -38,3 +38,38 @@ def fake_approver() -> HmacFakeApprover:
 @pytest.fixture
 def guard(fake_approver: HmacFakeApprover) -> ApprovalGuard:
     return ApprovalGuard(fake_approver)
+
+
+TEST_PASSPHRASE = "correct horse battery staple"
+TEST_SCRYPT_N = 2**14  # fast for tests; production default is 2**17
+
+
+@pytest.fixture
+def signing_kit(tmp_path, monkeypatch):
+    """A registered SigningKeyApprover backed by a fake console reader."""
+    from types import SimpleNamespace
+
+    from luna.adapters.approval.signing_key import SigningKeyApprover
+    from tests.approval_fakes import ConstantSecretReader
+
+    reader = ConstantSecretReader(TEST_PASSPHRASE)
+    key_file = tmp_path / "keys" / "approver.key.json"
+    approvers_file = tmp_path / "luna-approvers.json"
+    approver = SigningKeyApprover(
+        secret_reader=reader,
+        key_file=key_file,
+        approvers_file=approvers_file,
+        passphrase_env_present=lambda: False,
+        scrypt_n=TEST_SCRYPT_N,
+    )
+    fingerprint = approver.generate_key("lukas")
+    approver.register()
+    reader.prompts.clear()
+    return SimpleNamespace(
+        approver=approver,
+        reader=reader,
+        fingerprint=fingerprint,
+        key_file=key_file,
+        approvers_file=approvers_file,
+        passphrase=TEST_PASSPHRASE,
+    )

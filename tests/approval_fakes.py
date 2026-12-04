@@ -124,3 +124,38 @@ class LedgerFakeApprover(Approver):
         return VerifiedCredential(
             payload=credential.payload, key_fingerprint=credential.payload.key_fingerprint, approver_label=self.label
         )
+
+
+class FakeSecretReader:
+    """Stand-in for ConsoleSecretReader: returns queued answers, records prompts.
+
+    `on_read` is called before each answer, so a test can capture what had been
+    printed at the moment the passphrase was requested.
+    """
+
+    def __init__(self, *answers: str, on_read=None) -> None:
+        self.answers = list(answers)
+        self.prompts: list[str] = []
+        self.on_read = on_read
+
+    def read_secret(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        if self.on_read is not None:
+            self.on_read(prompt)
+        if not self.answers:
+            raise ApproverUnavailableError("fake reader: no console answer queued")
+        return self.answers.pop(0)
+
+class ConstantSecretReader:
+    """Always types the same passphrase; records prompts and calls `on_read` first."""
+
+    def __init__(self, passphrase: str, on_read=None) -> None:
+        self.passphrase = passphrase
+        self.prompts: list[str] = []
+        self.on_read = on_read
+
+    def read_secret(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        if self.on_read is not None:
+            self.on_read(prompt)
+        return self.passphrase
