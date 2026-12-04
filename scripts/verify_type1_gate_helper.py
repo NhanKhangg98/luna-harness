@@ -22,7 +22,9 @@ def setup_key(out_dir: str) -> int:
     from luna.adapters.approval import env
     from luna.adapters.approval.signing_key import SigningKeyApprover
 
-    passphrase = "verify-" + secrets.token_hex(10)
+    # Digits and dashes only: Vietnamese input methods (Telex/VNI) do not rewrite them, so what the
+    # tester types is what the reader receives. Throw-away key, deleted with the work dir.
+    passphrase = "-".join(f"{secrets.randbelow(10_000):04d}" for _ in range(4))
 
     class _Reader:
         def read_secret(self, prompt: str) -> str:
