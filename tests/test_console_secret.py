@@ -75,3 +75,14 @@ def test_default_timeout_is_120_seconds_and_must_be_positive() -> None:
     assert ConsoleSecretReader().timeout_seconds == 120.0
     with pytest.raises(ValueError):
         ConsoleSecretReader(timeout_seconds=0)
+
+
+def test_timeout_message_reports_keys_received_and_interrupt_is_distinct() -> None:
+    timed_out = _FakeDevice(None)
+    timed_out.last_outcome, timed_out.chars_received = "timeout", 7
+    with pytest.raises(ApproverUnavailableError, match=r"timed out after 0\.1s \(7 key\(s\) received, no Enter\)"):
+        ConsoleSecretReader(timeout_seconds=0.1, open_device=lambda: timed_out).read_secret("P: ")
+    interrupted = _FakeDevice(None)
+    interrupted.last_outcome = "interrupted"
+    with pytest.raises(ApproverUnavailableError, match="interrupted"):
+        ConsoleSecretReader(timeout_seconds=0.1, open_device=lambda: interrupted).read_secret("P: ")

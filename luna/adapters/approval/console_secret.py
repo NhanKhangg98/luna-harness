@@ -24,7 +24,10 @@ class ConsoleDevice(Protocol):
     def write(self, text: str) -> None: ...
 
     def read_line(self, timeout: float) -> str | None:
-        """Return the typed line, or None on timeout / interrupt."""
+        """Return the typed line, or None on timeout / interrupt.
+
+        Devices may set `last_outcome` ("timeout" or "interrupted") and `chars_received`
+        so the refusal message can say whether keystrokes reached the reader."""
         ...
 
     def close(self) -> None: ...
@@ -32,6 +35,8 @@ class ConsoleDevice(Protocol):
 
 class _WindowsConsole:
     def __init__(self) -> None:
+        self.last_outcome = ""
+        self.chars_received = 0
         fd = os.open("CONIN$", os.O_RDWR)  # raises OSError when there is no console
         os.close(fd)
         try:
@@ -52,9 +57,12 @@ class _WindowsConsole:
         while time.monotonic() < deadline:
             if msvcrt.kbhit():
                 ch = msvcrt.getwch()
+                self.chars_received += 1
                 if ch in ("\r", "\n"):
+                    self.last_outcome = "read"
                     return "".join(chars)
                 if ch == "\x03":
+                    self.last_outcome = "interrupted"
                     return None
                 if ch == "\x08":
                     if chars:
@@ -63,6 +71,7 @@ class _WindowsConsole:
                 chars.append(ch)
             else:
                 time.sleep(0.05)
+        self.last_outcome = "timeout"
         return None
 
     def close(self) -> None:
@@ -143,8 +152,12 @@ class ConsoleSecretReader:
         finally:
             device.close()
         if secret is None:
+            if getattr(device, "last_outcome", "") == "interrupted":
+                raise ApproverUnavailableError("Passphrase prompt was interrupted (Ctrl+C).")
+            received = getattr(device, "chars_received", None)
+            detail = f" ({received} key(s) received, no Enter)" if received is not None else ""
             raise ApproverUnavailableError(
-                f"Passphrase prompt timed out after {self.timeout_seconds:g}s or was interrupted."
+                f"Passphrase prompt timed out after {self.timeout_seconds:g}s{detail}."
             )
         return secret
 
