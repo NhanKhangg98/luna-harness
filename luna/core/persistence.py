@@ -281,7 +281,7 @@ class SessionStorage:
             return []
 
         events: list[dict[str, Any]] = []
-        with open(events_file, "r", encoding="utf-8") as f:
+        with open(events_file, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if line:

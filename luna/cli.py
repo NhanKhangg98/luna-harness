@@ -405,9 +405,8 @@ def intake(
             console.print(f"[dim]{_format_telemetry_line(tel_summary)}[/dim]")
 
         if save_to:
-            save_to.parent.mkdir(parents=True, exist_ok=True)
-            save_to.write_text(result.to_markdown(), encoding="utf-8")
-            console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_to.resolve()}[/bold][/green]")
+            saved_report = await asyncio.to_thread(_write_text_creating_parents, save_to, result.to_markdown())
+            console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{saved_report}[/bold][/green]")
 
         return 1 if result.verdict.value == "FAIL" else 0
 
@@ -471,7 +470,7 @@ def evaluate(
         extracted_result = IntakeAnalysisResult.model_validate(data)
     except (json.JSONDecodeError, ValidationError) as err:
         console.print(f"[red]❌ Dữ liệu đầu vào không hợp lệ với schema IntakeAnalysisResult: {err}[/red]")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from err
 
     storage = SessionStorage()
     dlp = ZeroTrustDLP()
@@ -604,7 +603,7 @@ def sessions(
                 emit_json({"ok": False, "error": {"code": "INVALID_SESSION_ID", "message": str(err)}}, indent=None)
             else:
                 console.print(f"[red]❌ {err}[/red]")
-            raise typer.Exit(code=1)
+            raise typer.Exit(code=1) from err
 
         if existing is None:
             msg = f"Không tìm thấy phiên làm việc '{delete}'."
@@ -645,6 +644,13 @@ def sessions(
         emit_json({"ok": True, "count": len(all_sessions), "sessions": all_sessions}, indent=2)
     else:
         display_sessions_list(all_sessions)
+
+
+def _write_text_creating_parents(path: Path, text: str) -> Path:
+    """Blocking helper kept out of async code: writes `text` to `path` and returns the resolved path."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path.resolve()
 
 
 def _aggregate_session_telemetry(events: list[dict]) -> dict | None:
@@ -711,7 +717,7 @@ def show(
             emit_json({"ok": False, "error": {"code": "INVALID_SESSION_ID", "message": str(err)}}, indent=None)
         else:
             console.print(f"[red]❌ {err}[/red]")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from err
 
     if not session:
         if json_output:
@@ -1860,7 +1866,7 @@ def test_live_command(
         if isinstance(exc, typer.Exit):
             raise
         console.print(f"\n[bold red]❌ Quá trình Live Testing gặp lỗi sự cố:[/bold red] {exc}")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from exc
     finally:
         runner.stop()
         console.print("[dim]🛑 Đã tắt sạch tiến trình live service trong sandbox an toàn.[/dim]")

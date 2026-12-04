@@ -46,7 +46,25 @@ line-length = 100
 target-version = "py311"
 
 [tool.ruff.lint]
-ignore = ["B008"]
+select = [
+    "E", "F", "W",
+    "I", "B", "UP", "ASYNC",
+    "RUF006", "RUF012", "RUF100",
+    "C901", "PLR0912", "PLR0915",
+    "TID",
+]
+ignore = [
+    "B008",
+    # E501: the 100-column limit was never enforced here (1237 existing lines); not part of Requirement 14.1.
+    "E501",
+    # UP042 would turn `(str, Enum)` into StrEnum, which changes str()/format() output at 25 sites.
+    "UP042",
+]
+# Codes of rules that are not enabled but whose `# noqa` comments are kept as documentation.
+external = ["BLE001", "SIM115"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

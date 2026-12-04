@@ -200,7 +200,7 @@ class GeminiProvider(BaseLLMProvider):
             )
             await self._event_bus.publish(event)
 
-    async def _post_with_retry(self, url: str, payload: dict[str, object], timeout: float) -> dict:
+    async def _post_with_retry(self, url: str, payload: dict[str, object], timeout: float) -> dict:  # noqa: ASYNC109  # forwarded to httpx; not an asyncio deadline
         """Executes POST request with bounded backoff on 5xx and short Retry-After 429s."""
         last_err: Exception | None = None
         client = self._get_client()

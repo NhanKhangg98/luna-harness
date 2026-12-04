@@ -297,7 +297,9 @@ def _run_case(entry: str, kind: str, accept: bool, tmp_path: Path, monkeypatch) 
         manager = TicketManager(storage=tickets, session_storage=sessions)
         cr = manager.create_cr("Đổi schema", "Thêm cột", door_type=DoorType.TYPE_1)
         manager.assess_cr(cr.ticket_id, impact_summary="DB")
-        probe = lambda: tickets.get_cr(cr.ticket_id).status.value
+        def probe() -> str:
+            return tickets.get_cr(cr.ticket_id).status.value
+
         spy = SpyGuard(accept, probe)
         if entry == "cli_cr_approve":
             monkeypatch.setattr(wiring, "make_guard", lambda approver: spy)
@@ -316,7 +318,10 @@ def _run_case(entry: str, kind: str, accept: bool, tmp_path: Path, monkeypatch) 
 
     if entry == "run_interactive":
         sid = "p1-run"
-        probe = lambda: (sessions.get(sid).status.value if sessions.get(sid) else "absent")
+        def probe() -> str:
+            current = sessions.get(sid)
+            return current.status.value if current else "absent"
+
         spy = SpyGuard(accept, probe)
         monkeypatch.setattr(wiring, "make_guard", lambda approver: spy)
         runner.invoke(
@@ -327,7 +332,9 @@ def _run_case(entry: str, kind: str, accept: bool, tmp_path: Path, monkeypatch) 
         return spy, probe()
 
     _, _, dm, sid = _session_env(tmp_path, kind, "type1", None)
-    probe = lambda: sessions.get(sid).status.value
+    def probe() -> str:
+        return sessions.get(sid).status.value
+
     spy = SpyGuard(accept, probe)
     if entry == "cli_approve":
         monkeypatch.setattr(wiring, "make_guard", lambda approver: spy)
