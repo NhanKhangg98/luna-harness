@@ -224,3 +224,68 @@ def test_property2_content_byte_change_through_real_hash() -> None:
     a = {"ticket_id": "CR-001", "title": "t", "description": "abc", "door_type": "type_1"}
     b = dict(a, description="abd")
     assert cr_content_sha256(a) != cr_content_sha256(b)
+
+
+# --- Property 3: TTY and free strings carry no weight ------------------------------------
+
+PROPERTY3_COMBOS = [
+    (tty, name, signoff, cred_kind)
+    for tty in (True, False)
+    for name in ("", "Lead")
+    for signoff in ("", "Owner OK via chat")
+    for cred_kind in ("none", "invalid")
+]
+
+
+class _FakeStdin:
+    def __init__(self, tty: bool) -> None:
+        self._tty = tty
+
+    def isatty(self) -> bool:
+        return self._tty
+
+    def read(self, *_a: object) -> str:  # pragma: no cover - never called
+        raise AssertionError("guard must not read stdin")
+
+    readline = read
+
+
+def property3_table(approver: Approver, sign: Callable[[Any], ApprovalCredential], monkeypatch) -> dict[tuple, bool]:
+    import sys
+
+    req = ApprovalRequest(purpose="approve", object_type="cr", object_id="CR-001", content_sha256="a" * 64)
+    good = sign(build_payload(req, fingerprint=FAKE_FINGERPRINT, ttl_seconds=TTL, issued_at=FIXED_NOW))
+    invalid = good.model_copy(update={"signature": base64.b64encode(b"\x09" * 48).decode()})
+    guard = ApprovalGuard(approver)
+    table: dict[tuple, bool] = {}
+    for tty, name, signoff, kind in PROPERTY3_COMBOS:
+        monkeypatch.setattr(sys, "stdin", _FakeStdin(tty))
+        cred = None if kind == "none" else invalid
+        decision = guard.authorize(
+            req, cred, entry_point="cli", claimed_name=name, claimed_signoff=signoff, now=FIXED_NOW
+        )
+        table[(tty, name, signoff, kind)] = decision.accepted
+    return table
+
+
+def test_property3_tty_and_free_strings_never_grant_approval(fake_approver: HmacFakeApprover, monkeypatch) -> None:
+    table = property3_table(fake_approver, fake_approver.sign_payload, monkeypatch)
+    assert len(table) == 16
+    assert not any(table.values()), {k: v for k, v in table.items() if v}
+
+
+def test_claimed_strings_only_land_in_claimed_fields(
+    fake_approver: HmacFakeApprover, make_request: Callable[..., ApprovalRequest]
+) -> None:
+    req = make_request()
+    guard = ApprovalGuard(fake_approver)
+    for cred in (None, _cred(fake_approver, req)):
+        decision = guard.authorize(
+            req, cred, entry_point="cli", claimed_name="Mallory", claimed_signoff="SIGNOFF-XYZ", now=FIXED_NOW
+        )
+        dumped = decision.audit.model_dump()
+        assert dumped["claimed_name"] == "Mallory"
+        assert dumped["claimed_signoff"] == "SIGNOFF-XYZ"
+        others = {k: v for k, v in dumped.items() if k not in ("claimed_name", "claimed_signoff")}
+        assert not any("Mallory" in str(v) or "SIGNOFF-XYZ" in str(v) for v in others.values())
+        assert dumped["identity"] in ("unknown", "fake-owner")
