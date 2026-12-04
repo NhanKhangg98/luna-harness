@@ -98,6 +98,9 @@ class EventBus:
         self._sinks: list[Callable[[BaseEvent], None]] = []
         self._history: list[BaseEvent] = []
         self._max_history = max_history
+        # Strong references to scheduled async subscribers: the event loop only keeps weak ones,
+        # so an unreferenced task can be garbage-collected before it runs (RUF006, D21).
+        self._pending_tasks: set[asyncio.Task[Any]] = set()
 
     def subscribe(self, callback: Callable[[BaseEvent], Any]) -> None:
         """Register a sync or async event listener."""
@@ -120,6 +123,26 @@ class EventBus:
         if self._max_history > 0 and len(self._history) > self._max_history:
             del self._history[: len(self._history) - self._max_history]
 
+    @staticmethod
+    def _subscriber_name(subscriber: Callable[[BaseEvent], Any]) -> str:
+        return getattr(subscriber, "__qualname__", None) or getattr(subscriber, "__name__", None) or repr(subscriber)
+
+    def _track_task(self, task: asyncio.Task[Any], event: BaseEvent, subscriber_name: str) -> None:
+        """Keeps `task` referenced until it finishes, and logs its failure with the event type and subscriber."""
+        self._pending_tasks.add(task)
+
+        def _done(finished: asyncio.Task[Any]) -> None:
+            self._pending_tasks.discard(finished)
+            if finished.cancelled():
+                return
+            error = finished.exception()
+            if error is not None:
+                logger.warning(
+                    "Async subscriber %s failed on event %s: %r", subscriber_name, event.event_type.value, error
+                )
+
+        task.add_done_callback(_done)
+
     def publish_sync(self, event: BaseEvent) -> None:
         """Publish an event synchronously to listeners."""
         self._record(event)
@@ -130,7 +153,7 @@ class EventBus:
                 if asyncio.iscoroutine(res):
                     try:
                         loop = asyncio.get_running_loop()
-                        loop.create_task(res)
+                        self._track_task(loop.create_task(res), event, self._subscriber_name(subscriber))
                     except RuntimeError:
                         res.close()
                         logger.warning(
@@ -144,16 +167,21 @@ class EventBus:
         """Publish an event to all registered listeners."""
         self._record(event)
         self._run_sinks(event)
-        tasks = []
+        pending: list[tuple[str, Any]] = []
         for subscriber in self._subscribers:
             try:
                 res = subscriber(event)
                 if asyncio.iscoroutine(res):
-                    tasks.append(res)
+                    pending.append((self._subscriber_name(subscriber), res))
             except Exception as err:  # noqa: BLE001 — isolate faulty subscribers from crashing pipeline
                 logger.warning("Async subscriber error: %s", err)
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        if pending:
+            outcomes = await asyncio.gather(*(coro for _, coro in pending), return_exceptions=True)
+            for (name, _), outcome in zip(pending, outcomes, strict=True):
+                if isinstance(outcome, Exception):
+                    logger.warning(
+                        "Async subscriber %s failed on event %s: %r", name, event.event_type.value, outcome
+                    )
 
     @property
     def history(self) -> list[BaseEvent]:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -28,3 +30,15 @@ def test_required_rule_groups_are_enabled() -> None:
 
 def test_complexity_threshold_is_15() -> None:
     assert _lint()["mccabe"]["max-complexity"] == 15
+
+def test_ruff_check_exits_zero() -> None:
+    """14.2: with the repository's own config, `ruff check luna tests` exits 0."""
+    proc = subprocess.run(
+        [sys.executable, "-m", "ruff", "check", "luna", "tests", "--no-cache"],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=False,
+        encoding="utf-8",
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
