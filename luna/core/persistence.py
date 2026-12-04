@@ -16,10 +16,41 @@ from typing import Any
 from filelock import FileLock
 from pydantic import ValidationError
 
+from luna.core.errors import ConcurrentModificationError
 from luna.core.events import BaseEvent
 from luna.core.state import SessionState
 
 SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _lock_path(path: Path) -> Path:
+    return path.parent / f".{path.name}.lock"
+
+
+def _write_atomic_unlocked(path: Path, content: str) -> None:
+    """Temp file + fsync + os.replace. The caller holds the lock of `path`."""
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(content)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def atomic_write_text(path: Path, content: str, *, lock_timeout: float = 10.0) -> None:
@@ -28,30 +59,20 @@ def atomic_write_text(path: Path, content: str, *, lock_timeout: float = 10.0) -
     Prevents partial/corrupted JSON files when CLI and MCP or multiple agents write concurrently.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = path.parent / f".{path.name}.lock"
-    with FileLock(str(lock_path), timeout=lock_timeout):
-        tmp_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=path.parent,
-                prefix=f".{path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp:
-                tmp_path = Path(tmp.name)
-                tmp.write(content)
-                tmp.flush()
-                os.fsync(tmp.fileno())
-            os.replace(tmp_path, path)
-        except Exception:
-            if tmp_path is not None and tmp_path.exists():
-                try:
-                    tmp_path.unlink()
-                except OSError:
-                    pass
-            raise
+    with FileLock(str(_lock_path(path)), timeout=lock_timeout):
+        _write_atomic_unlocked(path, content)
+
+
+def _revision_on_disk(path: Path) -> int:
+    """`revision` stored in a session file; 0 when the file or the field is missing (6.4)."""
+    if not path.is_file():
+        return 0
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return 0
+    value = data.get("revision", 0) if isinstance(data, dict) else 0
+    return value if isinstance(value, int) else 0
 
 
 def validate_session_id(session_id: str) -> str:
@@ -90,9 +111,30 @@ class SessionStorage:
         return self._safe_path(session_id, ".events.jsonl")
 
     def save(self, session: SessionState) -> Path:
-        """Saves session state snapshot atomically as JSON."""
+        """Compare-and-write under one file lock (Requirement 6, D13).
+
+        Reads the on-disk `revision`; if it differs from `session.revision` the write is refused
+        with ConcurrentModificationError and the file is left untouched. Otherwise the file is
+        written atomically with `revision + 1`, and only then is the in-memory object updated.
+        """
         target_path = self._session_file(session.session_id)
-        atomic_write_text(target_path, session.model_dump_json(indent=2))
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(_lock_path(target_path)), timeout=10.0):
+            on_disk = _revision_on_disk(target_path)
+            if on_disk != session.revision:
+                raise ConcurrentModificationError(
+                    f"Session '{session.session_id}' was modified by another writer "
+                    f"(on disk revision {on_disk}, this copy {session.revision}). Reload and retry.",
+                    details={
+                        "session_id": session.session_id,
+                        "expected_revision": session.revision,
+                        "disk_revision": on_disk,
+                    },
+                )
+            new_revision = session.revision + 1
+            payload = session.model_copy(update={"revision": new_revision}).model_dump_json(indent=2)
+            _write_atomic_unlocked(target_path, payload)
+            session.revision = new_revision
         return target_path
 
     def get(self, session_id: str) -> SessionState | None:

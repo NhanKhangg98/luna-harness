@@ -226,7 +226,7 @@ async def test_denied_session_approval_changes_nothing_but_audit(tmp_path: Path)
     with pytest.raises(HumanApprovalRequiredError):
         await dm.resolve_hitl(sid, HITLAction.APPROVE, reason="agent", resume=True)
     after = storage.get(sid).model_dump(mode="json")
-    for key in ("audit_log", "updated_at"):
+    for key in ("audit_log", "updated_at", "revision"):
         before.pop(key)
         after.pop(key)
     assert before == after

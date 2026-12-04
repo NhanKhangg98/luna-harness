@@ -59,6 +59,8 @@ class SessionState(BaseModel):
     spec_version: str = "1.0"
     task_executions: dict[str, dict[str, Any]] = Field(default_factory=dict)
     audit_log: list[dict[str, Any]] = Field(default_factory=list)
+    # Optimistic concurrency (Requirement 6, D13). Files without the field read as 0.
+    revision: int = 0
 
     def mark_phase_completed(self, phase: PhaseName | str) -> None:
         phase_val = phase.value if isinstance(phase, PhaseName) else str(phase)
