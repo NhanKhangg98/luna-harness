@@ -1,6 +1,10 @@
 {
   "cli_commands": [
     "approve",
+    "approver keygen",
+    "approver presign",
+    "approver register",
+    "approver show",
     "audit-code",
     "benchmark",
     "break",
@@ -73,7 +77,7 @@
     "ticket_created",
     "ticket_transitioned"
   ],
-  "facts_hash": "d50f5de23bbcf81890a90d6e45e933eeefe54fbe3d741afe7b56e5e5d23afdd5",
+  "facts_hash": "0f394563032c71c6ab318188f04f62f4fb45fa787bb9adfeb647d87a1cb8fea1",
   "luna_version": "0.3.0",
   "mcp_tools": [
     "luna_evaluate_intake",

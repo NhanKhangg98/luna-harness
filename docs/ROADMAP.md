@@ -79,6 +79,10 @@
 
 <!-- LUNA:SYNC:START id=cli-commands -->
 - `luna approve`
+- `luna approver keygen`
+- `luna approver presign`
+- `luna approver register`
+- `luna approver show`
 - `luna audit-code`
 - `luna benchmark`
 - `luna break`

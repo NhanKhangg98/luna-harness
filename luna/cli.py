@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from rich.table import Table
 
 from luna import __version__
+from luna.adapters.cli.approver_commands import approver_app
 from luna.adapters.cli.console import (
     console,
     console_event_listener,
@@ -103,6 +104,7 @@ app.add_typer(bug_app, name="bug")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(docs_app, name="docs")
 app.add_typer(kb_app, name="kb")
+app.add_typer(approver_app, name="approver")
 
 
 @mcp_app.command("serve")

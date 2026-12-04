@@ -61,7 +61,11 @@ class ApprovalGuard:
         reason: str = "",
         now: datetime | None = None,
         credential_source: CredentialSource = "signed_key",
+        approver_unavailable: bool = False,
     ) -> ApprovalDecision:
+        """`credential_source` and `approver_unavailable` only shape the audit record: the
+        first names the channel of an accepted credential, the second reports that the
+        adapter failed to produce one (no console, timeout, wrong passphrase, no key)."""
         moment = now or datetime.now(UTC)
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=UTC)
@@ -84,7 +88,7 @@ class ApprovalGuard:
         if entry_point == "mcp":
             return deny("ENTRY_POINT_FORBIDDEN")
         if credential is None:
-            return deny("CREDENTIAL_MISSING")
+            return deny("APPROVER_UNAVAILABLE" if approver_unavailable else "CREDENTIAL_MISSING")
         if self.approver is None:
             return deny("APPROVER_UNAVAILABLE")
         try:
