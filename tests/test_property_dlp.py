@@ -212,3 +212,45 @@ def test_each_dlp_pattern_finishes_within_1s_on_10k_repeated_chars(entity: str, 
     dlp.sanitize(text)
     elapsed = time.perf_counter() - start
     assert elapsed < TIME_BUDGET_S, f"{entity} on {label}: {elapsed:.3f} s"
+
+
+# ---- BL-12: EMAIL used to be quadratic (80k chars of "a." took 5.4 s) ---------------------------
+LONG_LENGTH = 80_000
+EMAIL_ADVERSARIAL = {
+    "unit_a.": lambda n: ("a." * n)[:n],
+    "unit_a-": lambda n: ("a-" * n)[:n],
+    "unit_0-": lambda n: ("0-" * n)[:n],
+    "unit_a+": lambda n: ("a+" * n)[:n],
+    "dots_then_at": lambda n: ("a." * n)[: n - 1] + "@",
+    "at_then_dots": lambda n: "a@" + ("b." * n)[: n - 2],
+    "at_then_tld_digit": lambda n: "a@b." + "c" * (n - 5) + "1",
+    "unit_a@b.cc1.": lambda n: ("a@b.cc1." * n)[:n],
+}
+
+
+@pytest.mark.parametrize("label", sorted(EMAIL_ADVERSARIAL))
+def test_email_pattern_is_linear_on_80k_adversarial_input(label: str) -> None:
+    text = EMAIL_ADVERSARIAL[label](LONG_LENGTH)
+    assert len(text) == LONG_LENGTH
+    dlp = ZeroTrustDLP()
+    dlp.patterns = {"EMAIL": ZeroTrustDLP.PATTERNS["EMAIL"]}
+    start = time.perf_counter()
+    dlp.sanitize(text)
+    elapsed = time.perf_counter() - start
+    assert elapsed < TIME_BUDGET_S, f"EMAIL on {label} ({LONG_LENGTH} chars): {elapsed:.3f} s"
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        "x" * 64 + "@example.com",  # local part at its RFC limit
+        "first.last+tag@sub.example.co.uk",
+        "a@" + "d" * 63 + ".com",  # label at its DNS limit
+        "user@" + ".".join(["abcdefghi"] * 24) + ".org",  # long domain, many labels
+        "n.t.nhan_98%x@fpt.com.vn",
+    ],
+    ids=["local_64", "plus_tag_multi_label", "label_63", "domain_long", "symbols"],
+)
+def test_valid_email_is_still_fully_redacted(email: str) -> None:
+    clean = ZeroTrustDLP().sanitize(f"contact {email} today").clean_text
+    assert clean == "contact [REDACTED_EMAIL] today"

@@ -49,7 +49,10 @@ class ZeroTrustDLP:
         "PRIVATE_KEY": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |)PRIVATE KEY-----"),
 
         # PII (Personally Identifiable Information)
-        "EMAIL": re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+        # Each part is bounded by its RFC 5321 / DNS limit (local 64, domain 253, label 63). Unbounded
+        # `+` made the time quadratic on text like 'a.a.a.' (80k chars: 5.4 s, BL-12). Trade-off: a
+        # local part longer than 64 characters (invalid per RFC) is no longer matched from its start.
+        "EMAIL": re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}\b"),
         "VN_PHONE": re.compile(r"(?:\+84|0)(?:3[2-9]|5[689]|7[06-9]|8[1-9]|9[0-9])\d{7}\b"),
         "VN_CCCD": re.compile(r"(?i)(?:CCCD|CMND|căn cước|cmnd)[\s:]*([0-9]{9,12})\b"),
         "CREDIT_CARD": re.compile(r"\b(?:\d{4}[ -]?){3}\d{4}\b"),
