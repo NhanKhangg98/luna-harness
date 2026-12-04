@@ -126,10 +126,81 @@ def test_delivery_manager_passes_kb_as_reference_context(tmp_path: Path) -> None
         watchdog=WatchdogTimer(default_timeout_seconds=0, allow_disable=True),
     )
     dm._build_preflight_kb_context = lambda requirement_text, session: KB_PACK  # type: ignore[method-assign]
-    try:
+    import contextlib
+
+    with contextlib.suppress(Exception):  # only the first intake prompt matters here
         asyncio.run(dm.run_isolated({"requirement": "Xây API hoàn tiền"}, session_id="dm-ref"))
-    except Exception:  # noqa: BLE001 - only the first intake prompt matters here
-        pass
     first = llm.prompts[0]
     assert "Infrastructure Over Prompt" not in _between(first, INPUT_START, INPUT_END)
     assert "Infrastructure Over Prompt" in _between(first, REFERENCE_START, REFERENCE_END)
+
+
+# --- 10.2: trust labels and KB_QUERY_FAILED ---------------------------------------------
+
+
+def test_each_pack_item_carries_trust_label(tmp_path: Path) -> None:
+    from luna.agents.delivery_manager import DeliveryManager
+    from luna.core.kb import KBWorker, SQLiteKBStore
+    from luna.core.state import SessionState
+
+    with SQLiteKBStore(tmp_path / "kb.sqlite") as store:
+        KBWorker(tmp_path, store).add_decision(
+            title="Storage Choice", problem="KB storage", chosen="SQLite WAL", rejected_alternatives=["Postgres"]
+        )
+        ctx = DeliveryManager(kb_store=store)._build_preflight_kb_context("KB storage", SessionState(session_id="t", title="t"))
+    items = [ln for ln in ctx.splitlines() if ln.startswith("- ") and "revisit when" not in ln]
+    assert items
+    assert all(ln.startswith("- [trust=") for ln in items)
+    assert any(ln.startswith(("- [trust=human_approved]", "- [trust=verified_evidence]")) for ln in items)
+
+
+class _BrokenKB:
+    def __init__(self, message: str) -> None:
+        self.message = message
+
+    def __getattr__(self, name: str):
+        raise RuntimeError(self.message)
+
+
+def _dm_with_broken_kb(tmp_path: Path, message: str):
+    from luna.agents.delivery_manager import DeliveryManager
+    from luna.core.persistence import SessionStorage, create_session_event_bus
+
+    storage = SessionStorage(tmp_path / "sessions")
+    llm = RecordingLLM()
+    dm = DeliveryManager(
+        llm=llm,
+        storage=storage,
+        event_bus=create_session_event_bus(storage, "kb-fail"),
+        watchdog=WatchdogTimer(default_timeout_seconds=0, allow_disable=True),
+        kb_store=_BrokenKB(message),  # type: ignore[arg-type]
+    )
+    return dm, storage, llm
+
+
+def test_kb_query_failure_logs_event_and_intake_continues(tmp_path: Path) -> None:
+    import asyncio
+    import contextlib
+
+    dm, storage, llm = _dm_with_broken_kb(tmp_path, "database is locked")
+    with contextlib.suppress(Exception):
+        asyncio.run(dm.run_isolated({"requirement": "Xây API hoàn tiền"}, session_id="kb-fail"))
+    events = [e for e in storage.get_events("kb-fail") if e["event_type"] == "kb_query_failed"]
+    assert len(events) == 1
+    assert "database is locked" in events[0]["payload"]["reason"]
+    assert llm.prompts, "Intake must still run without a pack"
+    assert REFERENCE_START not in llm.prompts[0]
+
+
+def test_kb_failure_reason_is_dlp_filtered(tmp_path: Path) -> None:
+    import asyncio
+    import contextlib
+
+    secret = "ghp_" + "Z" * 36
+    dm, _, _ = _dm_with_broken_kb(tmp_path, f"auth failed for token {secret}")
+    with contextlib.suppress(Exception):
+        asyncio.run(dm.run_isolated({"requirement": "Xây API"}, session_id="kb-fail"))
+    raw = (tmp_path / "sessions" / "kb-fail.events.jsonl").read_text(encoding="utf-8")
+    assert "kb_query_failed" in raw
+    assert secret not in raw
+    assert secret not in (tmp_path / "sessions" / "kb-fail.json").read_text(encoding="utf-8")

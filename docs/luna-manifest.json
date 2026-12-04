@@ -66,6 +66,7 @@
     "hitl_resolved",
     "kb_drift_detected",
     "kb_proposal_created",
+    "kb_query_failed",
     "kb_unit_upserted",
     "mcp_tool_invoked",
     "phase_completed",
@@ -79,7 +80,7 @@
     "ticket_created",
     "ticket_transitioned"
   ],
-  "facts_hash": "c6348f8033bbe44e3eba6bf0da291ee1f51af1554ba38ed0310f3d78493b4587",
+  "facts_hash": "b6e8e2650348095624aa15cef49d2e6aa56bcf84da0732a57da04ff6cc21a378",
   "luna_version": "0.3.0",
   "mcp_tools": [
     "luna_evaluate_intake",

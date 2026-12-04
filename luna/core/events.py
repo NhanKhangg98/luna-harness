@@ -32,6 +32,7 @@ class EventType(str, Enum):
     KB_DRIFT_DETECTED = "kb_drift_detected"
     APPROVAL_DENIED = "approval_denied"
     SESSION_STATE_CHANGED = "session_state_changed"
+    KB_QUERY_FAILED = "kb_query_failed"
 
 
 class BaseEvent(BaseModel):

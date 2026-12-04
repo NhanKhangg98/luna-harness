@@ -202,7 +202,16 @@ class DeliveryManager(BaseAgent):
                 KBSearchRequest(query=requirement_text[:500], top_k=6, max_tokens=1200),
                 dlp=self.dlp,
             )
-        except Exception:  # noqa: BLE001 — fail-safe no-op if KB is unavailable
+        except Exception as exc:  # noqa: BLE001 — Intake continues without a pack, but not silently (5.6)
+            reason = self.dlp.sanitize(f"{type(exc).__name__}: {exc}").clean_text
+            self.event_bus.publish_sync(
+                BaseEvent(
+                    session_id=session.session_id,
+                    event_type=EventType.KB_QUERY_FAILED,
+                    payload={"reason": reason, "phase": PhaseName.INTAKE.value},
+                )
+            )
+            session.log_action("DeliveryManager", "KB_QUERY_FAILED", {"reason": reason})
             return ""
 
         if not pack.kb_initialized:
@@ -212,13 +221,13 @@ class DeliveryManager(BaseAgent):
         if pack.active_principles:
             lines.append("#### Tier 1 — Owner Principles:")
             for p in pack.active_principles:
-                lines.append(f"- {p.title}: {p.snippet[:220]}")
+                lines.append(f"- [trust={p.trust_level}] {p.title}: {p.snippet[:220]}")
         if pack.system_reality:
             lines.append("#### Tier 2 — System Reality & Past Decisions:")
             for h in pack.system_reality:
                 chosen_note = f" [Chosen: {h.chosen}]" if h.chosen else ""
                 rej_note = f" [Rejected: {'; '.join(h.rejected_alternatives)}]" if h.rejected_alternatives else ""
-                lines.append(f"- {h.title}{chosen_note}{rej_note}: {h.snippet[:220]}")
+                lines.append(f"- [trust={h.trust_level}] {h.title}{chosen_note}{rej_note}: {h.snippet[:220]}")
         if pack.revisit_alerts:
             lines.append("#### Revisit Alerts:")
             for a in pack.revisit_alerts:

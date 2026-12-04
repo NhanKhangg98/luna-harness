@@ -142,6 +142,11 @@ def test_delivery_manager_preflight_kb_injection_preserves_raw_requirement(tmp_p
         assert "Chosen: SQLite WAL" in kb_ctx
         assert "Multi-tenant SaaS scale" in kb_ctx
         assert session.artifacts["kb_preflight_context"]["active_principles_count"] == 1
+        # mở rộng (task 10.2): mỗi mục của pack mang nhãn mức tin cậy
+        item_lines = [ln for ln in kb_ctx.splitlines() if ln.startswith("- ") and "revisit when" not in ln]
+        assert item_lines
+        assert all(ln.startswith("- [trust=") for ln in item_lines)
+        assert "- [trust=human_approved] Infrastructure Over Prompt" in kb_ctx
         # Blind review invariant: original requirement string remains untouched
         assert original_req == "Design KB storage"
 
@@ -182,5 +187,11 @@ def test_adversarial_delivery_manager_preflight_noop_when_kb_missing_or_broken()
     dm_none = DeliveryManager(kb_store=None)
     assert dm_none._build_preflight_kb_context("Build API", session) == ""
 
+    # cũ -> mới (task 10.2): cũ KB hỏng trả chuỗi rỗng, không dấu vết; mới vẫn trả chuỗi rỗng và có
+    # một event KB_QUERY_FAILED kèm lý do.
     dm_broken = DeliveryManager(kb_store=_BrokenKBStore())  # type: ignore[arg-type]
     assert dm_broken._build_preflight_kb_context("Build API", session) == ""
+    failed = [e for e in dm_broken.event_bus.history if e.event_type.value == "kb_query_failed"]
+    assert len(failed) == 1
+    assert "Simulated DB crash" in failed[0].payload["reason"]
+    assert [e for e in dm_none.event_bus.history if e.event_type.value == "kb_query_failed"] == []
