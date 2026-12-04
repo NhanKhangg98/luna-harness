@@ -23,6 +23,8 @@ from luna.core.ports.approver import (
     Approver,
     ApproverUnavailableError,
     CredentialInvalidError,
+    CredentialPayload,
+    VerifiedCredential,
     credential_ref,
     parse_utc,
 )
@@ -106,9 +108,7 @@ class ApprovalGuard:
         credential_source: CredentialSource = "signed_key",
         approver_unavailable: bool = False,
     ) -> ApprovalDecision:
-        moment = now or datetime.now(UTC)
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=UTC)
+        moment = _as_utc(now)
         cred_ref = credential_ref(credential.signature) if credential is not None else ""
 
         def deny(code: str, fingerprint: str = "") -> ApprovalDecision:
@@ -125,44 +125,20 @@ class ApprovalGuard:
             )
             return ApprovalDecision(accepted=False, denial_reason=code, audit=audit)
 
+        # Checks 1-2: entry point, then credential present.
         if forbid_mcp and entry_point == "mcp":
             return deny("ENTRY_POINT_FORBIDDEN")
         if credential is None:
             return deny("APPROVER_UNAVAILABLE" if approver_unavailable else "CREDENTIAL_MISSING")
-        if self.approver is None:
-            return deny("APPROVER_UNAVAILABLE")
-        try:
-            verified = self.approver.verify(credential)
-        except ApproverKeyNotRegisteredError:
-            return deny("PUBLIC_KEY_NOT_REGISTERED")
-        except CredentialInvalidError:
-            return deny("SIGNATURE_INVALID")
-        except ApproverUnavailableError:
-            return deny("APPROVER_UNAVAILABLE")
-
-        payload = verified.payload
+        # Checks 3-4: adapter present, then signature against a registered key.
+        verified, verify_denial = self._verify_through_port(credential)
+        if verified is None:
+            return deny(verify_denial)
+        # Checks 5-9: what was signed must be exactly what is being approved.
         fingerprint = verified.key_fingerprint
-        if payload != credential.payload or payload.key_fingerprint != fingerprint:
-            return deny("SIGNATURE_INVALID", fingerprint)
-        if payload.purpose != request.purpose:
-            return deny("PURPOSE_MISMATCH", fingerprint)
-        if payload.object_type != request.object_type or payload.object_id != request.object_id:
-            return deny("OBJECT_ID_MISMATCH", fingerprint)
-        if payload.content_sha256 != request.content_sha256:
-            return deny("CONTENT_HASH_MISMATCH", fingerprint)
-        if payload.expires_at is None:
-            # Only baseline signatures are timeless (7.10); an approval must carry an expiry.
-            if payload.purpose != "baseline":
-                return deny("CREDENTIAL_EXPIRED", fingerprint)
-        else:
-            try:
-                expires = parse_utc(payload.expires_at)
-            except ValueError:
-                return deny("SIGNATURE_INVALID", fingerprint)
-            if moment > expires:
-                return deny("CREDENTIAL_EXPIRED", fingerprint)
-        if self.pinned_fingerprints and fingerprint not in self.pinned_fingerprints:
-            return deny("FINGERPRINT_PIN_MISMATCH", fingerprint)
+        payload_denial = self._payload_denial(request, credential, verified, moment)
+        if payload_denial is not None:
+            return deny(payload_denial, fingerprint)
 
         audit = build_audit_record(
             outcome="approved",
@@ -178,5 +154,60 @@ class ApprovalGuard:
         )
         return ApprovalDecision(accepted=True, denial_reason=None, audit=audit)
 
+
+    def _verify_through_port(self, credential: ApprovalCredential) -> tuple[VerifiedCredential | None, str]:
+        """Checks 3-4: the adapter exists and verifies the signature. Returns (verified, "") or (None, code)."""
+        if self.approver is None:
+            return None, "APPROVER_UNAVAILABLE"
+        try:
+            return self.approver.verify(credential), ""
+        except ApproverKeyNotRegisteredError:
+            return None, "PUBLIC_KEY_NOT_REGISTERED"
+        except CredentialInvalidError:
+            return None, "SIGNATURE_INVALID"
+        except ApproverUnavailableError:
+            return None, "APPROVER_UNAVAILABLE"
+
+    def _payload_denial(
+        self,
+        request: ApprovalRequest,
+        credential: ApprovalCredential,
+        verified: VerifiedCredential,
+        moment: datetime,
+    ) -> str | None:
+        """Checks 5-9 in order (first failure wins): verified payload equals the presented one,
+        purpose, object type + id, content hash, expiry, pinned fingerprint."""
+        payload = verified.payload
+        fingerprint = verified.key_fingerprint
+        if payload != credential.payload or payload.key_fingerprint != fingerprint:
+            return "SIGNATURE_INVALID"
+        if payload.purpose != request.purpose:
+            return "PURPOSE_MISMATCH"
+        if payload.object_type != request.object_type or payload.object_id != request.object_id:
+            return "OBJECT_ID_MISMATCH"
+        if payload.content_sha256 != request.content_sha256:
+            return "CONTENT_HASH_MISMATCH"
+        expiry_denial = _expiry_denial(payload, moment)
+        if expiry_denial is not None:
+            return expiry_denial
+        if self.pinned_fingerprints and fingerprint not in self.pinned_fingerprints:
+            return "FINGERPRINT_PIN_MISMATCH"
+        return None
+
+
+def _as_utc(now: datetime | None) -> datetime:
+    moment = now or datetime.now(UTC)
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
+def _expiry_denial(payload: CredentialPayload, moment: datetime) -> str | None:
+    """Only baseline signatures are timeless (7.10); an approval must carry an expiry that has not passed."""
+    if payload.expires_at is None:
+        return None if payload.purpose == "baseline" else "CREDENTIAL_EXPIRED"
+    try:
+        expires = parse_utc(payload.expires_at)
+    except ValueError:
+        return "SIGNATURE_INVALID"
+    return "CREDENTIAL_EXPIRED" if moment > expires else None
 
 __all__ = ["ApprovalDecision", "ApprovalGuard"]

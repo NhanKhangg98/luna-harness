@@ -757,63 +757,27 @@ class DeliveryManager(BaseAgent):
         keeps HITL_PENDING, records a `denied` entry in `audit_log`, emits APPROVAL_DENIED and
         raises HumanApprovalRequiredError. `claimed_name` is self-declared and only audited.
         """
-        session = self.storage.get(session_id)
-        if not session:
-            raise ValueError(f"Không tìm thấy phiên '{session_id}'.")
-
-        if session.status != PipelineStatus.HITL_PENDING or not session.pending_checkpoint:
-            raise ValueError(
-                f"Phiên '{session_id}' không ở trạng thái HITL_PENDING (hiện tại: {session.status.value})."
-            )
-
+        session, checkpoint_data = self._load_pending_session(session_id)
         resolved_action = action if isinstance(action, HITLAction) else HITLAction(str(action).lower())
-        checkpoint_data = dict(session.pending_checkpoint)
         checkpoint = HITLCheckpoint.model_validate(checkpoint_data)
         clean_reason = self.dlp.sanitize(reason).clean_text if reason else ""
 
-        record: ApprovalAuditRecord | None = None
-        if resolved_action == HITLAction.APPROVE:
-            if is_type1_session_checkpoint(session, checkpoint_data):
-                guard = self.approval_guard or ApprovalGuard(None)
-                decision = guard.authorize(
-                    session_approval_request(session, checkpoint_data),
-                    credential,
-                    entry_point=entry_point,
-                    claimed_name=claimed_name,
-                    claimed_signoff=claimed_signoff,
-                    reason=clean_reason,
-                    now=now,
-                    credential_source=credential_source,
-                    approver_unavailable=approver_unavailable,
-                )
-                if not decision.accepted:
-                    await self._record_denied_session_approval(
-                        session, checkpoint_data, decision.audit, decision.denial_reason or ""
-                    )
-                    raise HumanApprovalRequiredError(
-                        f"Type-1 checkpoint '{checkpoint.checkpoint_id}' approval denied by Approval_Guard: "
-                        f"{decision.denial_reason}.",
-                        details={
-                            "session_id": session_id,
-                            "checkpoint_id": checkpoint.checkpoint_id,
-                            "denial_reason": decision.denial_reason,
-                            "status": PipelineStatus.HITL_PENDING.value,
-                        },
-                    )
-                record = decision.audit
-            else:
-                record = build_audit_record(
-                    outcome="approved",
-                    entry_point=entry_point,
-                    claimed_name=claimed_name,
-                    claimed_signoff=claimed_signoff,
-                    reason=clean_reason,
-                    now=now,
-                )
-        elif resolved_action == HITLAction.REJECT:
-            record = build_audit_record(
-                outcome="rejected", entry_point=entry_point, claimed_name=claimed_name, reason=clean_reason, now=now
-            )
+        # The guard decides here, before anything on the session changes (Requirement 1.4).
+        record = await self._decision_record(
+            session,
+            checkpoint,
+            checkpoint_data,
+            resolved_action,
+            clean_reason,
+            session_id=session_id,
+            credential=credential,
+            entry_point=entry_point,
+            claimed_name=claimed_name,
+            claimed_signoff=claimed_signoff,
+            credential_source=credential_source,
+            approver_unavailable=approver_unavailable,
+            now=now,
+        )
 
         decided_by = record.identity if record is not None else "unknown"
         checkpoint.pending = False
@@ -823,38 +787,16 @@ class DeliveryManager(BaseAgent):
         checkpoint.human_feedback = self.dlp.sanitize(feedback).clean_text if feedback else ""
         checkpoint.resolved_at = datetime.now(UTC).isoformat()
 
-        if record is not None:
-            write_session_audit(
-                session,
-                record,
-                action=f"HITL_{resolved_action.value.upper()}",
-                checkpoint=checkpoint_data,
-                feedback=checkpoint.human_feedback,
-            )
-        else:
-            clean_claimed = self.dlp.sanitize(claimed_name).clean_text.strip() if claimed_name else ""
-            session.human_feedback_history.append(
-                {
-                    "checkpoint_id": checkpoint.checkpoint_id,
-                    "phase": checkpoint.phase,
-                    "action": resolved_action.value,
-                    "actor": decided_by,
-                    "claimed_name": clean_claimed,
-                    "reason": clean_reason,
-                    "feedback": checkpoint.human_feedback,
-                    "timestamp": checkpoint.resolved_at,
-                }
-            )
-            session.log_action(
-                decided_by,
-                f"HITL_{resolved_action.value.upper()}",
-                {
-                    "checkpoint_id": checkpoint.checkpoint_id,
-                    "gate_type": checkpoint.gate_type,
-                    "reason": clean_reason,
-                    "claimed_name": clean_claimed,
-                },
-            )
+        self._record_resolution(
+            session,
+            checkpoint,
+            checkpoint_data,
+            resolved_action,
+            record,
+            decided_by=decided_by,
+            clean_reason=clean_reason,
+            claimed_name=claimed_name,
+        )
 
         await self.event_bus.publish(
             HITLResolvedEvent(
@@ -874,33 +816,9 @@ class DeliveryManager(BaseAgent):
             return session
 
         if resolved_action == HITLAction.APPROVE:
-            if checkpoint.gate_type in ("intake_gate", "intake_self_evaluated"):
-                if session.trust_level != SessionTrustLevel.BLIND_REVIEWED:
-                    session.trust_level = SessionTrustLevel.HUMAN_VERIFIED
-                if "Readiness_Gate_6Dim" in session.gate_results and isinstance(session.gate_results["Readiness_Gate_6Dim"], dict):
-                    session.gate_results["Readiness_Gate_6Dim"]["trust_level"] = session.trust_level.value
-                    session.gate_results["Readiness_Gate_6Dim"]["verified"] = True
-                session.mark_phase_completed(PhaseName.INTAKE)
-            elif checkpoint.gate_type in ("type1_door", "dependency_audit", "planning_gate"):
-                session.artifacts["type1_door_approved"] = True
-                session.mark_phase_completed(PhaseName.PLANNING)
-            session.pending_checkpoint = None
-            session.status = PipelineStatus.RUNNING
-            self.storage.save(session)
-
+            self._apply_approval(session, checkpoint)
         elif resolved_action in (HITLAction.FEEDBACK, HITLAction.EDIT):
-            clean_label = self.dlp.sanitize(claimed_name).clean_text.strip() if claimed_name else ""
-            feedback_label = clean_label.upper() if clean_label else "NGƯỜI DÙNG"
-            if checkpoint.human_feedback:
-                prev_req = str(session.artifacts.get("requirement", ""))
-                session.artifacts["requirement"] = (
-                    f"{prev_req}\n\n[BỔ SUNG TỪ {feedback_label}]: {checkpoint.human_feedback}"
-                    if prev_req
-                    else checkpoint.human_feedback
-                )
-            session.pending_checkpoint = None
-            session.status = PipelineStatus.RUNNING
-            self.storage.save(session)
+            self._apply_feedback(session, checkpoint, claimed_name)
 
         if resume:
             return await self.run_isolated(
@@ -908,3 +826,154 @@ class DeliveryManager(BaseAgent):
                 session_id=session_id,
             )
         return session
+
+    def _load_pending_session(self, session_id: str) -> tuple[SessionState, dict[str, Any]]:
+        """The session and a copy of its pending checkpoint; refuses a session that is not HITL_PENDING."""
+        session = self.storage.get(session_id)
+        if not session:
+            raise ValueError(f"Không tìm thấy phiên '{session_id}'.")
+        if session.status != PipelineStatus.HITL_PENDING or not session.pending_checkpoint:
+            raise ValueError(
+                f"Phiên '{session_id}' không ở trạng thái HITL_PENDING (hiện tại: {session.status.value})."
+            )
+        return session, dict(session.pending_checkpoint)
+
+    async def _decision_record(
+        self,
+        session: SessionState,
+        checkpoint: HITLCheckpoint,
+        checkpoint_data: dict[str, Any],
+        resolved_action: HITLAction,
+        clean_reason: str,
+        *,
+        session_id: str,
+        credential: ApprovalCredential | None,
+        entry_point: EntryPoint,
+        claimed_name: str,
+        claimed_signoff: str,
+        credential_source: CredentialSource,
+        approver_unavailable: bool,
+        now: datetime | None,
+    ) -> ApprovalAuditRecord | None:
+        """Audit record of the decision. A Type-1 approval goes through the Approval_Guard and a
+        denial is recorded, then raised. FEEDBACK and EDIT decide nothing, so they return None."""
+        if resolved_action == HITLAction.REJECT:
+            return build_audit_record(
+                outcome="rejected", entry_point=entry_point, claimed_name=claimed_name, reason=clean_reason, now=now
+            )
+        if resolved_action != HITLAction.APPROVE:
+            return None
+        if not is_type1_session_checkpoint(session, checkpoint_data):
+            return build_audit_record(
+                outcome="approved",
+                entry_point=entry_point,
+                claimed_name=claimed_name,
+                claimed_signoff=claimed_signoff,
+                reason=clean_reason,
+                now=now,
+            )
+        guard = self.approval_guard or ApprovalGuard(None)
+        decision = guard.authorize(
+            session_approval_request(session, checkpoint_data),
+            credential,
+            entry_point=entry_point,
+            claimed_name=claimed_name,
+            claimed_signoff=claimed_signoff,
+            reason=clean_reason,
+            now=now,
+            credential_source=credential_source,
+            approver_unavailable=approver_unavailable,
+        )
+        if not decision.accepted:
+            await self._record_denied_session_approval(
+                session, checkpoint_data, decision.audit, decision.denial_reason or ""
+            )
+            raise HumanApprovalRequiredError(
+                f"Type-1 checkpoint '{checkpoint.checkpoint_id}' approval denied by Approval_Guard: "
+                f"{decision.denial_reason}.",
+                details={
+                    "session_id": session_id,
+                    "checkpoint_id": checkpoint.checkpoint_id,
+                    "denial_reason": decision.denial_reason,
+                    "status": PipelineStatus.HITL_PENDING.value,
+                },
+            )
+        return decision.audit
+
+    def _record_resolution(
+        self,
+        session: SessionState,
+        checkpoint: HITLCheckpoint,
+        checkpoint_data: dict[str, Any],
+        resolved_action: HITLAction,
+        record: ApprovalAuditRecord | None,
+        *,
+        decided_by: str,
+        clean_reason: str,
+        claimed_name: str,
+    ) -> None:
+        """Writes the resolution: the shared audit entry for a decision, the feedback history otherwise."""
+        if record is not None:
+            write_session_audit(
+                session,
+                record,
+                action=f"HITL_{resolved_action.value.upper()}",
+                checkpoint=checkpoint_data,
+                feedback=checkpoint.human_feedback,
+            )
+            return
+        clean_claimed = self.dlp.sanitize(claimed_name).clean_text.strip() if claimed_name else ""
+        session.human_feedback_history.append(
+            {
+                "checkpoint_id": checkpoint.checkpoint_id,
+                "phase": checkpoint.phase,
+                "action": resolved_action.value,
+                "actor": decided_by,
+                "claimed_name": clean_claimed,
+                "reason": clean_reason,
+                "feedback": checkpoint.human_feedback,
+                "timestamp": checkpoint.resolved_at,
+            }
+        )
+        session.log_action(
+            decided_by,
+            f"HITL_{resolved_action.value.upper()}",
+            {
+                "checkpoint_id": checkpoint.checkpoint_id,
+                "gate_type": checkpoint.gate_type,
+                "reason": clean_reason,
+                "claimed_name": clean_claimed,
+            },
+        )
+
+    def _apply_approval(self, session: SessionState, checkpoint: HITLCheckpoint) -> None:
+        """An approved checkpoint closes its phase and the session runs again."""
+        if checkpoint.gate_type in ("intake_gate", "intake_self_evaluated"):
+            if session.trust_level != SessionTrustLevel.BLIND_REVIEWED:
+                session.trust_level = SessionTrustLevel.HUMAN_VERIFIED
+            readiness = session.gate_results.get("Readiness_Gate_6Dim")
+            if isinstance(readiness, dict):
+                readiness["trust_level"] = session.trust_level.value
+                readiness["verified"] = True
+            session.mark_phase_completed(PhaseName.INTAKE)
+        elif checkpoint.gate_type in ("type1_door", "dependency_audit", "planning_gate"):
+            session.artifacts["type1_door_approved"] = True
+            session.mark_phase_completed(PhaseName.PLANNING)
+        session.pending_checkpoint = None
+        session.status = PipelineStatus.RUNNING
+        self.storage.save(session)
+
+    def _apply_feedback(self, session: SessionState, checkpoint: HITLCheckpoint, claimed_name: str) -> None:
+        """FEEDBACK / EDIT appends the human text to the requirement and the session runs again."""
+        clean_label = self.dlp.sanitize(claimed_name).clean_text.strip() if claimed_name else ""
+        feedback_label = clean_label.upper() if clean_label else "NGƯỜI DÙNG"
+        if checkpoint.human_feedback:
+            prev_req = str(session.artifacts.get("requirement", ""))
+            session.artifacts["requirement"] = (
+                f"{prev_req}\n\n[BỔ SUNG TỪ {feedback_label}]: {checkpoint.human_feedback}"
+                if prev_req
+                else checkpoint.human_feedback
+            )
+        session.pending_checkpoint = None
+        session.status = PipelineStatus.RUNNING
+        self.storage.save(session)
