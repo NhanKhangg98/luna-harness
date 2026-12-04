@@ -262,3 +262,53 @@ def test_cli_load_then_mcp_task_update_then_cli_save_keeps_mcp_update(tmp_path: 
     on_disk = SessionStorage().get("cm-mix")
     assert "TASK-01" in on_disk.task_executions
     assert "breaker_report" not in on_disk.artifacts
+
+
+# --- 7.4: deliberate overwrites carry the current revision -------------------------------
+
+INTAKE_PAYLOAD = {
+    "topic": "Re-evaluate",
+    "dimensions": [
+        {"dimension_key": k, "dimension_name": k, "score": 4.2, "captured": ["x"], "gaps": []}
+        for k in ("scope_context", "business_flow", "data_validation", "integration_api", "security_nfr", "ui_behavior")
+    ],
+    "weighted_score": 1.0,
+    "verdict": "FAIL",
+    "follow_up_questions": [],
+    "next_steps": ["n"],
+}
+
+
+def test_cli_evaluate_twice_on_same_session_id_overwrites_without_conflict(tmp_path: Path, monkeypatch) -> None:
+    import json as _json
+
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
+    payload = tmp_path / "intake.json"
+    payload.write_text(_json.dumps(INTAKE_PAYLOAD), encoding="utf-8")
+    runner = CliRunner()
+    first = runner.invoke(app, ["evaluate", str(payload), "--session-id", "re-eval"])
+    rev1 = SessionStorage().get("re-eval").revision
+    second = runner.invoke(app, ["evaluate", str(payload), "--session-id", "re-eval"])
+    assert first.exit_code == second.exit_code == 2, second.stdout
+    assert "CONCURRENT_MODIFICATION" not in second.stdout
+    assert SessionStorage().get("re-eval").revision > rev1
+
+
+def test_mcp_evaluate_intake_twice_on_same_session_id_overwrites_without_conflict(tmp_path: Path) -> None:
+    import json as _json
+
+    service = LunaMCPService(workspace_root=tmp_path, sessions_dir=tmp_path / "sessions", tickets_dir=tmp_path / "t")
+    one = _json.loads(service.evaluate_intake(_json.dumps(INTAKE_PAYLOAD), session_id="re-mcp"))
+    two = _json.loads(service.evaluate_intake(_json.dumps(INTAKE_PAYLOAD), session_id="re-mcp"))
+    assert one["ok"] is True and two["ok"] is True, two
+    assert service.session_storage.get("re-mcp").revision >= 2
+
+def test_cli_intake_twice_on_same_session_id_overwrites_without_conflict(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
+    runner = CliRunner()
+    args = ["intake", "Xây API thanh toán VietQR", "--session-id", "re-intake", "--offline-demo"]
+    assert runner.invoke(app, args).exit_code == 0
+    rev1 = SessionStorage().get("re-intake").revision
+    second = runner.invoke(app, args)
+    assert second.exit_code == 0, second.stdout
+    assert SessionStorage().get("re-intake").revision > rev1

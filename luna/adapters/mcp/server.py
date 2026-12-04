@@ -172,8 +172,11 @@ class LunaMCPService:
             session.session_id = session_id
 
         try:
-            # Validate session_id early before mutating storage
-            self.session_storage.get(session.session_id)
+            # Validate session_id early before mutating storage; a deliberate overwrite of an
+            # existing session carries its current revision (task 7.4).
+            existing = self.session_storage.get(session.session_id)
+            if existing is not None:
+                session.revision = existing.revision
         except ValueError as err:
             self._emit_invocation("luna_evaluate_intake", None, ok=False)
             return mcp_error("INVALID_SESSION_ID", str(err), dlp=self.dlp)

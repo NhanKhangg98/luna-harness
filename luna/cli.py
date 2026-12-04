@@ -346,6 +346,10 @@ def intake(
         session = SessionState(title=content[:50].strip() + ("..." if len(content) > 50 else ""))
         if session_id:
             session.session_id = session_id
+            # Deliberate overwrite of an existing session: carry its current revision (task 7.4).
+            existing = storage.get(session_id)
+            if existing is not None:
+                session.revision = existing.revision
 
         event_bus = EventBus()
         event_bus.subscribe(console_event_listener)
@@ -484,6 +488,12 @@ def evaluate(
         except ValueError as err:
             console.print(f"[bold red]🛑 {err}[/bold red]")
             raise typer.Exit(code=1) from None
+
+    # Deliberate overwrite of an existing session: carry its current revision, read after
+    # bind_session (which may itself save the session) (task 7.4).
+    existing_session = storage.get(session.session_id)
+    if existing_session is not None:
+        session.revision = existing_session.revision
 
     event_bus = EventBus()
     event_bus.subscribe(console_event_listener)
