@@ -1375,11 +1375,16 @@ def break_command(
         help="Gắn báo cáo SAST/Breaker vào phiên đã có (fail-closed nếu phiên chưa tồn tại)",
     ),
     save_report: Path | None = typer.Option(None, "--save-report", "-s", help="Đường dẫn lưu file markdown báo cáo"),
+    json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc (gồm rules_checked, rule_groups)"),
 ) -> None:
     """QA Breaker độc lập: Quét SAST Security Gate theo nguồn tính điểm thống nhất (Phase 3)."""
-    print_banner()
+    if not json_output:
+        print_banner()
     if not file_path.is_file():
-        console.print(f"[red]❌ File không tồn tại: {file_path}[/red]")
+        if json_output:
+            emit_json({"ok": False, "error": {"code": "NOT_FOUND", "message": f"File not found: {file_path}"}})
+        else:
+            console.print(f"[red]❌ File không tồn tại: {file_path}[/red]")
         raise typer.Exit(code=1)
 
     target_storage: SessionStorage | None = None
@@ -1387,9 +1392,13 @@ def break_command(
     if session_id:
         target_storage, target_session = _load_existing_session_or_exit(session_id)
 
-    console.print(f"[bold cyan]🔨 Đang khởi chạy QA Lead Breaker để phân tích SAST file: [white]{file_path.name}[/white]...[/bold cyan]")
+    if not json_output:
+        console.print(f"[bold cyan]🔨 Đang khởi chạy QA Lead Breaker để phân tích SAST file: [white]{file_path.name}[/white]...[/bold cyan]")
 
     sast_findings = SASTScanner.scan_file(file_path)
+    rules_checked = SASTScanner.rules_checked()
+    rule_groups = SASTScanner.rule_groups()
+    groups_text = ", ".join(f"{name}: {count}" for name, count in rule_groups.items())
 
     # Single Source of Truth deterministic scoring (M-03)
     score, verdict, critical_count, high_count, _ = SASTScanner.calculate_robustness_score(
@@ -1410,12 +1419,10 @@ def break_command(
         summary=f"SAST phát hiện {len(sast_findings)} lỗ hổng ({critical_count} Critical, {high_count} High).",
     )
 
-    console.print("\n🔍 [bold]KẾT QUẢ KIỂM THỬ PHÁ HOẠI (ADVERSARIAL BREAKER REPORT)[/bold]")
-    console.print(f"  • Điểm Bền Vững (Robustness Score): [bold]{report.robustness_score}/5.0[/bold] (Ngưỡng PASS: {threshold})")
-    verdict_color = "green" if report.verdict == "PASS" else ("yellow" if report.verdict == "WARN" else "red")
-    console.print(f"  • Trạng Thái Gate: [{verdict_color}][bold]{report.verdict}[/bold][/{verdict_color}]")
+    if not json_output:
+        _print_breaker_report(report, sast_findings, threshold=threshold, rules_checked=rules_checked, groups_text=groups_text)
 
-    if sast_findings:
+    if not json_output and sast_findings:
         table = Table(title="⚠️ LỖ HỔNG BẢO MẬT PHÁT HIỆN QUA SAST")
         table.add_column("Mức Độ", style="bold")
         table.add_column("Mã Lỗi", style="yellow")
@@ -1433,8 +1440,11 @@ def break_command(
                 f.recommendation,
             )
         console.print(table)
-    else:
-        console.print("[green]✨ 0 lỗ hổng bảo mật SAST! Code vượt qua rào cản phân tích tĩnh an toàn.[/green]")
+    elif not json_output:
+        console.print(
+            f"[green]✨ Không phát hiện theo {rules_checked} rule đã kiểm ({groups_text}). "
+            "Đây là bộ rule regex/AST giới hạn, không phải bảo đảm an toàn tuyệt đối.[/green]"
+        )
 
     if target_storage and target_session:
         dlp = ZeroTrustDLP()
@@ -1454,15 +1464,43 @@ def break_command(
             {"target": file_path.name, "score": report.robustness_score, "verdict": report.verdict},
         )
         saved_path = target_storage.save(target_session)
-        console.print(f"[green]📎 Đã đính kèm breaker_report vào phiên {target_session.session_id} ({saved_path})[/green]")
+        if not json_output:
+            console.print(f"[green]📎 Đã đính kèm breaker_report vào phiên {target_session.session_id} ({saved_path})[/green]")
 
     if save_report:
         save_report.parent.mkdir(parents=True, exist_ok=True)
         save_report.write_text(report.to_markdown(), encoding="utf-8")
-        console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_report.resolve()}[/bold][/green]")
+        if not json_output:
+            console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_report.resolve()}[/bold][/green]")
+
+    if json_output:
+        emit_json(
+            {
+                "ok": True,
+                "file": file_path.as_posix(),
+                "robustness_score": report.robustness_score,
+                "verdict": report.verdict,
+                "threshold": threshold,
+                "rules_checked": rules_checked,
+                "rule_groups": rule_groups,
+                "critical_count": critical_count,
+                "high_count": high_count,
+                "findings": [f.model_dump(mode="json") for f in sast_findings],
+            }
+        )
 
     if report.verdict == "FAIL":
         raise typer.Exit(code=1)
+
+
+def _print_breaker_report(report, findings, *, threshold: float, rules_checked: int, groups_text: str) -> None:
+    console.print("\n🔍 [bold]KẾT QUẢ KIỂM THỬ PHÁ HOẠI (ADVERSARIAL BREAKER REPORT)[/bold]")
+    console.print(
+        f"  • Điểm Bền Vững (Robustness Score): [bold]{report.robustness_score}/5.0[/bold] (Ngưỡng PASS: {threshold}) "
+        f"— theo {rules_checked} rule đã kiểm ({groups_text})"
+    )
+    verdict_color = "green" if report.verdict == "PASS" else ("yellow" if report.verdict == "WARN" else "red")
+    console.print(f"  • Trạng Thái Gate: [{verdict_color}][bold]{report.verdict}[/bold][/{verdict_color}]")
 
 
 @app.command("verify-tests")

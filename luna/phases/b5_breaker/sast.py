@@ -18,12 +18,135 @@ class SASTScanner:
     """Performs deep AST security scanning on Python source code files."""
 
     SECRET_PATTERNS: ClassVar[list[tuple[re.Pattern[str], str, str]]] = [
-        (re.compile(r"sk-[A-Za-z0-9_-]{20,}", re.IGNORECASE), "HARDCODED_API_KEY", "Phát hiện OpenAI/DeepSeek API Key"),
-        (re.compile(r"AIza[0-9A-Za-z-_]{35}", re.IGNORECASE), "HARDCODED_GEMINI_KEY", "Phát hiện Google API Key"),
-        (re.compile(r"ghp_[A-Za-z0-9]{36}", re.IGNORECASE), "HARDCODED_GITHUB_TOKEN", "Phát hiện GitHub Personal Access Token"),
+        # Fixed-prefix rules are case-sensitive and word-bounded (Requirement 10.3, D16):
+        # `SK-2024-0001` or `xsk-...` is not an OpenAI key.
+        (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"), "HARDCODED_API_KEY", "Phát hiện OpenAI/DeepSeek API Key"),
+        (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "HARDCODED_GEMINI_KEY", "Phát hiện Google API Key"),
+        (re.compile(r"\bghp_[A-Za-z0-9]{36}\b"), "HARDCODED_GITHUB_TOKEN", "Phát hiện GitHub Personal Access Token"),
         (re.compile(r"-----BEGIN (?:RSA |EC )?PRIVATE KEY-----"), "PRIVATE_KEY_LEAK", "Phát hiện Private Key nhúng trực tiếp"),
-        (re.compile(r"AKIA[0-9A-Z]{16}"), "AWS_ACCESS_KEY", "Phát hiện AWS Access Key"),
+        (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "AWS_ACCESS_KEY", "Phát hiện AWS Access Key"),
     ]
+
+    #: Every rule the scanner runs, with its group (Requirement 10.5-10.7, D16).
+    RULE_CATALOG: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("HARDCODED_API_KEY", "secrets"),
+        ("HARDCODED_GEMINI_KEY", "secrets"),
+        ("HARDCODED_GITHUB_TOKEN", "secrets"),
+        ("PRIVATE_KEY_LEAK", "secrets"),
+        ("AWS_ACCESS_KEY", "secrets"),
+        ("HARDCODED_CREDENTIAL", "secrets"),
+        ("LUNA-SAST-SQLI", "injection"),
+        ("LUNA-SAST-COMMAND-INJECTION", "injection"),
+        ("LUNA-SAST-INSECURE-DESERIALIZE", "deserialization"),
+        ("LUNA-SAST-UNSAFE-YAML", "deserialization"),
+        ("LUNA-SAST-WEAK-HASH", "crypto"),
+    )
+
+    CREDENTIAL_NAME_RE: ClassVar[re.Pattern[str]] = re.compile(r"password|passwd|secret|token|api_?key", re.IGNORECASE)
+    BEARER_LITERAL_RE: ClassVar[re.Pattern[str]] = re.compile(r"^Bearer\s+\S{8,}")
+    MIN_CREDENTIAL_LENGTH: ClassVar[int] = 4
+
+    @classmethod
+    def rules_checked(cls) -> int:
+        return len(cls.RULE_CATALOG)
+
+    @classmethod
+    def rule_groups(cls) -> dict[str, int]:
+        groups: dict[str, int] = {}
+        for _, group in cls.RULE_CATALOG:
+            groups[group] = groups.get(group, 0) + 1
+        return groups
+
+    @classmethod
+    def _is_credential_value(cls, node: ast.AST | None) -> bool:
+        """A string literal of at least 4 chars, or a collection holding one."""
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return len(node.value) >= cls.MIN_CREDENTIAL_LENGTH
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            return any(cls._is_credential_value(e) for e in node.elts)
+        return False
+
+    @classmethod
+    def _target_name(cls, node: ast.AST) -> str:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            return node.attr
+        if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
+            return node.slice.value
+        return ""
+
+    @classmethod
+    def _scan_hardcoded_credentials(cls, tree: ast.AST, file_path: str) -> list[SASTFinding]:
+        """HARDCODED_CREDENTIAL (D16), AST-based so comments and docstrings never match:
+        (a) a string literal `Bearer <8+ chars>`; (b) an assignment, keyword argument, parameter
+        default or dict key whose name looks like a credential, holding a literal (or a collection
+        of literals) of at least 4 chars. At most one finding per source line."""
+        docstring_ids: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                docstring_ids.add(id(node.value))
+
+        hits: dict[int, str] = {}
+
+        def hit(line: int, why: str) -> None:
+            hits.setdefault(line, why)
+
+        def credential_name(name: str) -> bool:
+            return bool(name) and bool(cls.CREDENTIAL_NAME_RE.search(name))
+
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and id(node) not in docstring_ids
+                and cls.BEARER_LITERAL_RE.match(node.value)
+            ):
+                hit(node.lineno, "Bearer token literal")
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    elts = target.elts if isinstance(target, (ast.Tuple, ast.List)) else [target]
+                    if any(credential_name(cls._target_name(e)) for e in elts) and cls._is_credential_value(node.value):
+                        hit(node.lineno, f"assignment to '{cls._target_name(elts[0])}'")
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                if credential_name(cls._target_name(node.target)) and cls._is_credential_value(node.value):
+                    hit(node.lineno, f"assignment to '{cls._target_name(node.target)}'")
+            elif isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    if kw.arg and credential_name(kw.arg) and cls._is_credential_value(kw.value):
+                        hit(kw.value.lineno, f"keyword argument '{kw.arg}'")
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                args = node.args
+                positional = args.posonlyargs + args.args
+                for arg, default in zip(positional[len(positional) - len(args.defaults):], args.defaults, strict=False):
+                    if credential_name(arg.arg) and cls._is_credential_value(default):
+                        hit(default.lineno, f"parameter default '{arg.arg}'")
+                for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=False):
+                    if default is not None and credential_name(arg.arg) and cls._is_credential_value(default):
+                        hit(default.lineno, f"parameter default '{arg.arg}'")
+            elif isinstance(node, ast.Dict):
+                for key, value in zip(node.keys, node.values, strict=False):
+                    if (
+                        isinstance(key, ast.Constant)
+                        and isinstance(key.value, str)
+                        and credential_name(key.value)
+                        and cls._is_credential_value(value)
+                    ):
+                        hit(key.lineno, f"dict key '{key.value}'")
+
+        return [
+            SASTFinding(
+                rule_id="HARDCODED_CREDENTIAL",
+                severity="HIGH",
+                title="Credential viết cứng trong mã nguồn",
+                description=f"Phát hiện credential viết cứng ({why}).",
+                file_path=file_path,
+                line_number=line,
+                snippet=f"line {line}",
+                recommendation="Đọc credential từ biến môi trường hoặc Secret Manager; không commit giá trị thật.",
+            )
+            for line, why in sorted(hits.items())
+        ]
 
     @classmethod
     def scan_source(cls, source_code: str, file_path: str = "source.py") -> list[SASTFinding]:
@@ -64,6 +187,8 @@ class SASTScanner:
                 )
             )
             return findings
+
+        findings.extend(cls._scan_hardcoded_credentials(tree, file_path))
 
         for node in ast.walk(tree):
             # Check A: SQL Injection via String Formatting in execute() / query()
