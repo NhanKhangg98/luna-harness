@@ -22,7 +22,8 @@ class SASTScanner:
         # Fixed-prefix rules are case-sensitive and word-bounded (Requirement 10.3, D16):
         # `SK-2024-0001` or `xsk-...` is not an OpenAI key.
         (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"), "HARDCODED_API_KEY", "Phát hiện OpenAI/DeepSeek API Key"),
-        (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "HARDCODED_GEMINI_KEY", "Phát hiện Google API Key"),
+        # No trailing `\b`: a key may end in '-' (BL-10).
+        (re.compile(r"\bAIza[0-9A-Za-z_-]{35}"), "HARDCODED_GEMINI_KEY", "Phát hiện Google API Key"),
         (re.compile(r"\bghp_[A-Za-z0-9]{36}\b"), "HARDCODED_GITHUB_TOKEN", "Phát hiện GitHub Personal Access Token"),
         (re.compile(r"-----BEGIN (?:RSA |EC )?PRIVATE KEY-----"), "PRIVATE_KEY_LEAK", "Phát hiện Private Key nhúng trực tiếp"),
         (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "AWS_ACCESS_KEY", "Phát hiện AWS Access Key"),

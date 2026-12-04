@@ -36,8 +36,10 @@ class ZeroTrustDLP:
 
     PATTERNS: ClassVar[dict[str, Pattern[str]]] = {
         # API Keys & Secrets
-        "GEMINI_API_KEY": re.compile(r"\b(?:AIza[0-9A-Za-z-_]{35}|AQ\.[0-9A-Za-z-_]{40,})\b"),
-        "OPENAI_API_KEY": re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
+        # No trailing `\b` on the key patterns: keys may end in '-', which is not a word character,
+        # so `\b` would stop a key ending in '-' from matching at all (BL-09).
+        "GEMINI_API_KEY": re.compile(r"\b(?:AIza[0-9A-Za-z_-]{35}|AQ\.[0-9A-Za-z_-]{40,})"),
+        "OPENAI_API_KEY": re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
         "GITHUB_TOKEN": re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{36,}\b"),
         # Non-capturing group: `sanitize()` redacts group(1) when present, so a capturing
         # prefix group here would leave the remaining 16 characters of the key in clear text.

@@ -47,11 +47,9 @@ VN_PHONE_PREFIX += [f"8{d}" for d in range(1, 10)] + [f"9{d}" for d in range(10)
 
 # One strategy per pattern of ZeroTrustDLP.PATTERNS. Each yields (entity_type, secret_that_must_not_survive).
 SECRET_STRATEGIES: dict[str, st.SearchStrategy[str]] = {
-    # The last character is a word character on purpose: a key ending in "-" is not redacted at all
-    # (finding BL-09). That case is pinned by `test_gemini_key_ending_in_hyphen_is_redacted` below.
     "GEMINI_API_KEY": st.one_of(
-        st.builds("AIza{}{}".format, _chars(KEY_CHARS, 34), _chars(WORD, 1)),
-        st.builds("AQ.{}{}".format, _chars(KEY_CHARS, 39, 59), _chars(WORD, 1)),
+        _chars(KEY_CHARS, 35).map("AIza{}".format),
+        _chars(KEY_CHARS, 40, 60).map("AQ.{}".format),
     ),
     "OPENAI_API_KEY": _chars(KEY_CHARS, 20, 60).map("sk-{}".format),
     "GITHUB_TOKEN": st.builds(
@@ -138,19 +136,26 @@ def test_sanitize_idempotent_on_generated_text(entity: str) -> None:
     run()
 
 
-# ---- BL-09: found while writing the property above --------------------------------------
-# GEMINI_API_KEY ends with `\b`. A key whose last character is "-" (not a word character) followed by
-# a space or end of text has no word boundary there, and the pattern is exact-length, so it cannot
-# backtrack: the whole key is left in the text. About 1 key in 64 ends with "-".
-# Changing the pattern is outside Requirement 16 (Owner decides), so this is pinned as a strict xfail.
-@pytest.mark.xfail(strict=True, reason="BL-09: GEMINI_API_KEY pattern leaves a key that ends in '-' whole")
+# ---- BL-09: keys ending in '-' (the property above hits this only by chance: 1 key in 64) -------
+# The key patterns used to end with `\b`; after a final '-' there is no word boundary, so the whole key
+# stayed in the text. These fixed examples make the case deterministic.
 @pytest.mark.parametrize(
-    "key",
-    ["AIza" + "a" * 34 + "-", "AQ." + "a" * 39 + "-"],
-    ids=["AIza_ends_hyphen", "AQ_ends_hyphen"],
+    ("key", "entity"),
+    [
+        ("AIza" + "a" * 34 + "-", "GEMINI_API_KEY"),
+        ("AQ." + "a" * 39 + "-", "GEMINI_API_KEY"),
+        ("AQ." + "a" * 50 + "-", "GEMINI_API_KEY"),
+        ("sk-" + "a" * 20 + "-", "OPENAI_API_KEY"),
+        ("sk-" + "a" * 20 + "--", "OPENAI_API_KEY"),
+    ],
+    ids=["AIza_hyphen", "AQ_hyphen", "AQ_long_hyphen", "sk_hyphen", "sk_double_hyphen"],
 )
-def test_gemini_key_ending_in_hyphen_is_redacted(key: str) -> None:
-    assert key not in ZeroTrustDLP().sanitize(f"key {key} end").clean_text
+def test_key_ending_in_hyphen_is_fully_redacted(key: str, entity: str) -> None:
+    for tail in (" end", "", "\n", ")"):
+        clean = ZeroTrustDLP().sanitize(f"key {key}{tail}").clean_text
+        assert key not in clean
+        assert f"[REDACTED_{entity}]" in clean
+        assert f"[REDACTED_{entity}]-" not in clean, "no character of the key may remain"
 
 
 # ---- 16.3: text no pattern can match comes back byte for byte -----------------------------
