@@ -534,10 +534,13 @@ class TicketManager:
         door_type: DoorType | None = None,
         affected_task_ids: list[str] | None = None,
         actor: str = "Lead",
+        claimed_name: str = "",
     ) -> ChangeRequest:
+        """`claimed_name` is a self-declared name (CLI `--actor`), stored only as such."""
         cr = self.storage.get_cr(ticket_id)
         if cr is None:
             raise ValueError(f"Change Request '{ticket_id}' not found.")
+        clean_claimed = self._clean(claimed_name) if claimed_name else ""
 
         clean_impact = self._clean(impact_summary)
         if not clean_impact:
@@ -556,7 +559,10 @@ class TicketManager:
         prev_status = cr.status
         cr.impact_summary = clean_impact
         cr.status = CRStatus.IMPACT_ASSESSED
-        cr.record_history(actor, "CR_IMPACT_ASSESSED", {"door_type": cr.door_type.value})
+        assessed_details: dict[str, Any] = {"door_type": cr.door_type.value}
+        if clean_claimed:
+            assessed_details["claimed_name"] = clean_claimed
+        cr.record_history(actor, "CR_IMPACT_ASSESSED", assessed_details)
 
         if cr.door_type == DoorType.TYPE_1:
             cr.status = CRStatus.HITL_PENDING

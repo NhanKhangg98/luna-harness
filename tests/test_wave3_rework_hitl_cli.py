@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from luna.adapters.approval import wiring
 from luna.adapters.llm.base import BaseLLMProvider
 from luna.agents.delivery_manager import DeliveryManager
 from luna.agents.planning_reviewer_agent import PlanningReviewVerdict
@@ -21,6 +22,7 @@ from luna.cli import app
 from luna.core.errors import HumanApprovalRequiredError
 from luna.core.events import EventBus, HITLResolvedEvent
 from luna.core.persistence import SessionStorage
+from luna.core.ports.approver import encode_token
 from luna.core.rework import (
     CritiqueItem,
     CritiqueSeverity,
@@ -314,5 +316,23 @@ def test_w3_cli_exit_codes_and_real_doctor(tmp_path: Path, monkeypatch):
     res_run = runner.invoke(app, ["run", "Demo VietQR", "--offline-demo", "--session-id", "cli-demo-01"])
     assert res_run.exit_code == 2
 
-    res_approve = runner.invoke(app, ["approve", "cli-demo-01", "--reason", "Lead duyệt demo", "--offline-demo"])
-    assert res_approve.exit_code == 0
+    # cũ -> mới (task 4.4): cũ `approve cli-demo-01 --offline-demo` exit 0; mới không credential exit 1
+    # và phiên vẫn HITL_PENDING; kèm --approval-token hợp lệ exit 0.
+    fake_approver = HmacFakeApprover(unavailable=True)
+    monkeypatch.setattr(wiring, "make_approver", lambda workspace=None: fake_approver)
+    monkeypatch.delenv("LUNA_APPROVAL_TOKEN", raising=False)
+    res_denied = runner.invoke(app, ["approve", "cli-demo-01", "--reason", "Lead duyệt demo", "--offline-demo"])
+    assert res_denied.exit_code == 1
+    assert "HUMAN_APPROVAL_REQUIRED" in res_denied.stdout
+    demo_storage = SessionStorage(storage_dir=tmp_path / "sessions")
+    assert demo_storage.get("cli-demo-01").status == PipelineStatus.HITL_PENDING
+
+    fake_approver.unavailable = False
+    token = encode_token(
+        fake_approver.issue(session_approval_request(demo_storage.get("cli-demo-01")), ttl_seconds=3600)
+    )
+    res_approve = runner.invoke(
+        app,
+        ["approve", "cli-demo-01", "--reason", "Lead duyệt demo", "--offline-demo", "--approval-token", token],
+    )
+    assert res_approve.exit_code == 0, res_approve.stdout

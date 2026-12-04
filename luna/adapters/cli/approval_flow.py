@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from luna.adapters.approval import wiring
 from luna.adapters.cli.console import console
+from luna.core.errors import HumanApprovalRequiredError
 from luna.core.ports.approver import (
     ApprovalCredential,
     ApprovalRequest,
@@ -68,4 +69,40 @@ def obtain_credential(
         return CredentialAttempt(None, "signed_key", unavailable=True, message=f"{type(err).__name__}: {err}")
 
 
-__all__ = ["INTERACTIVE_TTL_SECONDS", "CredentialAttempt", "obtain_credential", "print_approval_request"]
+def warn_if_strict_tty_env(*, to_stderr: bool = False) -> None:
+    """The legacy strict-TTY switch is still accepted but has no effect (D6)."""
+    from luna.adapters.approval import env
+
+    if not env.strict_tty_env_set():
+        return
+    from rich.console import Console
+
+    target = Console(stderr=True) if to_stderr else console
+    target.print(
+        f"[yellow]⚠️ {env.STRICT_TTY_VAR} không còn tác dụng: duyệt Type-1 nay cần chữ ký của người duyệt "
+        "(passphrase trên console hoặc --approval-token).[/yellow]"
+    )
+
+
+def denial_text(err: HumanApprovalRequiredError, attempt: CredentialAttempt | None) -> str:
+    reason = str(err.details.get("denial_reason", ""))
+    text = (
+        f"Duyệt Type-1 bị từ chối ({err.code}, lý do: {reason}). Đối tượng vẫn ở HITL_PENDING. "
+        "Cần người duyệt gõ passphrase trên console, hoặc truyền --approval-token do người duyệt ký sẵn "
+        "(`luna approver presign`)."
+    )
+    if attempt is not None and attempt.message:
+        text += f" Chi tiết: {attempt.message}"
+    if reason == "APPROVER_UNAVAILABLE":
+        text += " Chưa có khoá thì chạy `luna approver keygen` rồi `luna approver register`."
+    return text
+
+
+__all__ = [
+    "INTERACTIVE_TTL_SECONDS",
+    "CredentialAttempt",
+    "denial_text",
+    "obtain_credential",
+    "print_approval_request",
+    "warn_if_strict_tty_env",
+]

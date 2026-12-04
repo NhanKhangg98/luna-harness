@@ -12,6 +12,13 @@ from pydantic import ValidationError
 from rich.table import Table
 
 from luna import __version__
+from luna.adapters.approval import wiring
+from luna.adapters.cli.approval_flow import (
+    CredentialAttempt,
+    denial_text,
+    obtain_credential,
+    warn_if_strict_tty_env,
+)
 from luna.adapters.cli.approver_commands import approver_app
 from luna.adapters.cli.console import (
     console,
@@ -40,9 +47,11 @@ from luna.capability import (
     SecurityScanner,
     validate_capability_id,
 )
+from luna.core.errors import HumanApprovalRequiredError
 from luna.core.events import EventBus
 from luna.core.persistence import SessionStorage
 from luna.core.rework import HITLAction, HITLCheckpoint, ReworkCircuitBreaker, ReworkRoundRecord
+from luna.core.security.approval_requests import session_approval_request, session_is_type1_pending
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.security.test_integrity import TestIntegrityGuard
 from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
@@ -868,12 +877,14 @@ def run(
         event_bus.subscribe(console_event_listener)
         event_bus.subscribe(lambda ev: storage.append_event(target_session_id, ev))
 
+        approver = wiring.make_approver() if interactive else None
         manager = DeliveryManager(
             llm=llm,
             event_bus=event_bus,
             storage=storage,
             threshold=threshold,
             max_rework_rounds=max_rework,
+            approval_guard=wiring.make_guard(approver) if interactive else None,
         )
 
         with console.status("[bold magenta]🌙 Delivery Manager đang điều phối các Agent (Bounded Rework + Blind Review)...[/bold magenta]"):
@@ -893,7 +904,27 @@ def run(
             choice = typer.prompt("\nChọn hành động [approve / feedback / reject]", default="feedback").strip().lower()
             if choice in ("a", "approve"):
                 reason = typer.prompt("Lý do phê duyệt / override (bắt buộc cho audit trail)")
-                sess = await manager.resolve_hitl(target_session_id, HITLAction.APPROVE, reason=reason, resume=True)
+                attempt: CredentialAttempt | None = None
+                if session_is_type1_pending(sess):
+                    attempt = obtain_credential(
+                        session_approval_request(sess), token_option=None, approver=approver
+                    )
+                try:
+                    sess = await manager.resolve_hitl(
+                        target_session_id,
+                        HITLAction.APPROVE,
+                        reason=reason,
+                        credential=attempt.credential if attempt else None,
+                        entry_point="cli",
+                        credential_source=attempt.source if attempt else "signed_key",
+                        approver_unavailable=attempt.unavailable if attempt else False,
+                        resume=True,
+                    )
+                except HumanApprovalRequiredError as denied:
+                    console.print(f"[bold red]❌ {denial_text(denied, attempt)}[/bold red]", highlight=False)
+                    reloaded = storage.get(target_session_id)
+                    if reloaded is not None:
+                        sess = reloaded
             elif choice in ("r", "reject"):
                 reason = typer.prompt("Lý do từ chối / hủy phiên", default="Hủy bởi Lead")
                 sess = await manager.resolve_hitl(target_session_id, HITLAction.REJECT, reason=reason, resume=False)
@@ -917,7 +948,14 @@ def run(
 def approve_command(
     session_id: str = typer.Argument(..., help="Session ID đang ở trạng thái HITL_PENDING"),
     reason: str = typer.Option(..., "--reason", "-r", help="Lý do phê duyệt hoặc override (bắt buộc cho audit trail)"),
-    actor: str = typer.Option("Lead", "--actor", help="Người phê duyệt"),
+    actor: str | None = typer.Option(
+        None, "--actor", help="Tên tự khai của người phê duyệt (chỉ ghi vào trường tự khai)"
+    ),
+    approval_token: str | None = typer.Option(
+        None,
+        "--approval-token",
+        help="Presigned_Approval_Token do người duyệt ký sẵn (`luna approver presign session <id>`)",
+    ),
     provider: str = typer.Option("auto", "--provider", "-p", help="LLM Provider khi resume sang pha kế"),
     offline_demo: bool = typer.Option(False, "--offline-demo", help="Chạy resume ở chế độ synthetic demo"),
     no_resume: bool = typer.Option(False, "--no-resume", help="Chỉ ghi nhận phê duyệt, chưa chạy tiếp ngay"),
@@ -938,12 +976,33 @@ def approve_command(
     effective_no_resume = no_resume or (cp_gate_type == "intake_self_evaluated")
     use_demo = offline_demo or existing.is_synthetic
     llm = AntigravityNativeProvider(allow_demo_fallback=True) if effective_no_resume else _resolve_cli_provider(provider, offline_demo=use_demo)
-    manager = DeliveryManager(llm=llm, event_bus=event_bus, storage=storage)
+    warn_if_strict_tty_env()
+    approver = wiring.make_approver()
+    manager = DeliveryManager(llm=llm, event_bus=event_bus, storage=storage, approval_guard=wiring.make_guard(approver))
+
+    attempt: CredentialAttempt | None = None
+    if existing.status == PipelineStatus.HITL_PENDING and session_is_type1_pending(existing):
+        attempt = obtain_credential(
+            session_approval_request(existing), token_option=approval_token, approver=approver
+        )
 
     try:
         session = asyncio.run(
-            manager.resolve_hitl(session_id, HITLAction.APPROVE, reason=reason, actor=actor, resume=not effective_no_resume)
+            manager.resolve_hitl(
+                session_id,
+                HITLAction.APPROVE,
+                reason=reason,
+                credential=attempt.credential if attempt else None,
+                entry_point="cli",
+                claimed_name=actor or "",
+                credential_source=attempt.source if attempt else "signed_key",
+                approver_unavailable=attempt.unavailable if attempt else False,
+                resume=not effective_no_resume,
+            )
         )
+    except HumanApprovalRequiredError as denied:
+        console.print(f"[bold red]❌ {denial_text(denied, attempt)}[/bold red]", highlight=False)
+        raise typer.Exit(code=1) from None
     except Exception as exc:  # noqa: BLE001 — CLI boundary
         console.print(f"[bold red]❌ Không thể phê duyệt phiên {session_id}:[/bold red] {exc}")
         raise typer.Exit(code=1) from None

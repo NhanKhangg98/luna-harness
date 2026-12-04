@@ -48,6 +48,14 @@ def approval_token() -> str | None:
     return raw or None
 
 
+STRICT_TTY_VAR = "LUNA_STRICT_TTY_APPROVAL"
+
+
+def strict_tty_env_set() -> bool:
+    """Legacy switch, still accepted but without effect since Requirement 2 (D6)."""
+    return os.getenv(STRICT_TTY_VAR, "").strip().lower() in ("1", "true", "yes")
+
+
 def passphrase_env_present() -> bool:
     """True when someone tried to hand the passphrase over through the environment (2.15)."""
     return bool(os.getenv(PASSPHRASE_VAR))
@@ -60,10 +68,12 @@ __all__ = [
     "FINGERPRINT_PIN_VAR",
     "KEY_FILE_VAR",
     "PASSPHRASE_VAR",
+    "STRICT_TTY_VAR",
     "approval_token",
     "approver_key_file",
     "approvers_file",
     "parse_pinned_fingerprints",
     "passphrase_env_present",
     "pinned_fingerprints",
+    "strict_tty_env_set",
 ]

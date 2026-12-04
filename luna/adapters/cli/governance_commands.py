@@ -12,14 +12,22 @@ from typing import Any
 
 import typer
 
+from luna.adapters.approval import wiring
+from luna.adapters.cli.approval_flow import (
+    CredentialAttempt,
+    denial_text,
+    obtain_credential,
+    warn_if_strict_tty_env,
+)
 from luna.adapters.cli.console import (
     console,
     display_tasks_table,
     display_tickets_table,
     print_banner,
 )
+from luna.core.errors import HumanApprovalRequiredError
 from luna.core.persistence import SessionStorage
-from luna.core.security.human_auth import enforce_type1_cli_approval, resolve_default_cli_actor
+from luna.core.security.approval_requests import cr_approval_request, cr_is_type1
 from luna.core.tasks import TaskStatus, TaskTracker
 from luna.core.tickets import (
     BugSeverity,
@@ -48,9 +56,12 @@ def _emit_json(payload: dict[str, Any]) -> None:
     typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
 
 
-def _fail(message: str, *, json_output: bool, code: str = "VALIDATION_ERROR") -> None:
+def _fail(message: str, *, json_output: bool, code: str = "VALIDATION_ERROR", reason: str | None = None) -> None:
     if json_output:
-        _emit_json({"ok": False, "error": {"code": code, "message": message}})
+        error: dict[str, Any] = {"code": code, "message": message}
+        if reason is not None:
+            error["reason"] = reason
+        _emit_json({"ok": False, "error": error})
     else:
         console.print(f"[red]❌ {message}[/red]")
     raise typer.Exit(code=1)
@@ -320,8 +331,10 @@ def cr_show(
         if cr.decision_reason:
             channel_note = f" | channel={cr.approval_channel}" if cr.approval_channel else ""
             console.print(f"  • Quyết định ({cr.decision_actor}{channel_note}): {cr.decision_reason}")
+        if cr.decision_claimed_name:
+            console.print(f"  • Tên tự khai: {cr.decision_claimed_name}")
         if cr.human_signoff_ref:
-            console.print(f"  • Human Sign-off Ref: [green]{cr.human_signoff_ref}[/green]")
+            console.print(f"  • Sign-off tự khai (chưa xác minh): {cr.human_signoff_ref}")
         if cr.spec_version:
             console.print(f"  • Spec Version áp dụng: {cr.spec_version}")
 
@@ -332,14 +345,13 @@ def cr_assess(
     impact: str = typer.Option(..., "--impact", help="Đánh giá tác động lên kiến trúc/tiến độ/rủi ro"),
     door: str | None = typer.Option(None, "--door", help="Cập nhật Door: type_1 hoặc type_2"),
     affects: list[str] = typer.Option([], "--affects", help="Cập nhật danh sách task chịu ảnh hưởng"),
-    actor: str | None = typer.Option(None, "--actor", help="Người/Agent đánh giá (mặc định: Lead trên TTY, AI-Agent khi non-TTY)"),
+    actor: str | None = typer.Option(None, "--actor", help="Tên tự khai của người đánh giá (chỉ ghi vào trường tự khai)"),
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Đánh giá tác động CR (Type-1 sẽ tự động dừng tại HITL_PENDING với exit code 2)."""
     if not json_output:
         print_banner()
     door_enum = _parse_enum(DoorType, door, "door", json_output=json_output) if door else None
-    resolved_actor = resolve_default_cli_actor(actor)
     manager = TicketManager(storage=TicketStorage(), session_storage=SessionStorage())
     try:
         cr = manager.assess_cr(
@@ -347,7 +359,8 @@ def cr_assess(
             impact_summary=impact,
             door_type=door_enum,
             affected_task_ids=affects if affects else None,
-            actor=resolved_actor,
+            actor="unknown",
+            claimed_name=actor or "",
         )
     except ValueError as err:
         _fail(str(err), json_output=json_output)
@@ -371,39 +384,54 @@ def cr_assess(
 def cr_approve(
     ticket_id: str = typer.Argument(..., help="Mã CR cần phê duyệt"),
     reason: str = typer.Option(..., "--reason", "-r", help="Lý do phê duyệt"),
-    actor: str | None = typer.Option(None, "--actor", help="Người phê duyệt (mặc định: Lead trên TTY, AI-Agent khi non-TTY)"),
+    actor: str | None = typer.Option(None, "--actor", help="Tên tự khai của người phê duyệt (chỉ ghi vào trường tự khai)"),
     human_signoff: str = typer.Option(
         "",
         "--human-signoff",
-        help="Bắt buộc khi duyệt Type-1 CR từ shell non-interactive/AI: ghi rõ tham chiếu xác nhận từ Owner",
+        help="Tham chiếu xác nhận tự khai (chỉ ghi vào audit, không thay được chữ ký của người duyệt)",
+    ),
+    approval_token: str | None = typer.Option(
+        None,
+        "--approval-token",
+        help="Presigned_Approval_Token do người duyệt ký sẵn (`luna approver presign cr <id>`)",
     ),
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
-    """Phê duyệt Change Request (cưỡng chế xác nhận Human cho Type-1 CR — CR-002)."""
+    """Phê duyệt Change Request. CR Type-1 cần chữ ký của người duyệt (passphrase hoặc token)."""
     if not json_output:
         print_banner()
+    warn_if_strict_tty_env(to_stderr=json_output)
     storage = TicketStorage()
-    manager = TicketManager(storage=storage, session_storage=SessionStorage())
+    approver = wiring.make_approver()
+    manager = TicketManager(
+        storage=storage, session_storage=SessionStorage(), approval_guard=wiring.make_guard(approver)
+    )
+    attempt: CredentialAttempt | None = None
     try:
         existing = storage.get_cr(ticket_id)
         if existing is None:
             _fail(f"Change Request '{ticket_id}' not found.", json_output=json_output, code="NOT_FOUND")
-        resolved_actor, channel, clean_signoff = enforce_type1_cli_approval(
-            ticket_id,
-            door_type=existing.door_type.value,
-            actor=actor,
-            human_signoff=human_signoff,
-        )
+        if cr_is_type1(existing) and existing.status == CRStatus.HITL_PENDING:
+            attempt = obtain_credential(
+                cr_approval_request(existing), token_option=approval_token, approver=approver, quiet=json_output
+            )
         cr = manager.approve_cr(
             ticket_id,
             reason=reason,
-            actor=resolved_actor,
-            allow_type1_approval=True,
-            approval_channel=channel,
-            human_signoff_ref=clean_signoff,
+            credential=attempt.credential if attempt else None,
+            entry_point="cli",
+            claimed_name=actor or "",
+            claimed_signoff=human_signoff,
+            credential_source=attempt.source if attempt else "signed_key",
+            approver_unavailable=attempt.unavailable if attempt else False,
         )
-    except PermissionError as err:
-        _fail(str(err), json_output=json_output, code="HUMAN_APPROVAL_REQUIRED")
+    except HumanApprovalRequiredError as err:
+        _fail(
+            denial_text(err, attempt),
+            json_output=json_output,
+            code=err.code,
+            reason=str(err.details.get("denial_reason", "")),
+        )
     except ValueError as err:
         _fail(str(err), json_output=json_output)
 
@@ -412,7 +440,7 @@ def cr_approve(
     else:
         console.print(
             f"[green]✅ Đã phê duyệt {cr.ticket_id} -> APPROVED "
-            f"(actor={cr.decision_actor}, channel={cr.approval_channel}).[/green]"
+            f"(identity={cr.decision_actor}, channel={cr.approval_channel}).[/green]"
         )
 
 
