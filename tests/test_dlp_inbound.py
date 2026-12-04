@@ -14,7 +14,7 @@ from luna.agents.reviewer_agent import ReviewVerdict
 from luna.core.security.dlp import ZeroTrustDLP, sanitize_data, sanitize_model
 from luna.phases.b0_intake.models import DimensionScore, IntakeAnalysisResult, IntakeVerdict
 from luna.phases.b0_planning.models import APIContract, PlanningSpec, PlanTask
-from tests.dlp_samples import DLP_SAMPLES, SAMPLE_IDS
+from tests.dlp_samples import DLP_SAMPLES, SAMPLE_IDS, SECRET
 
 # ---- 11.1 -------------------------------------------------------------------------------
 
@@ -261,3 +261,33 @@ def test_json_emitters_all_use_shared_function() -> None:
         assert not re.search(r"json\.dumps\(\s*session\.model_dump", src), rel
     gov = (root / "adapters/cli/governance_commands.py").read_text(encoding="utf-8")
     assert "emit_json(payload)" in gov
+
+# ---- 11.4: test-live response body is filtered before the session write (no code change) ---
+
+
+def test_test_live_response_body_is_sanitized_before_session_write(tmp_path: Path, monkeypatch) -> None:
+    from typer.testing import CliRunner
+
+    from luna.cli import app
+    from luna.core.persistence import SessionStorage
+    from luna.core.state import SessionState
+    from tests.cli_fakes import fake_report, patch_test_live
+
+    secret = SECRET
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
+    SessionStorage().save(SessionState(session_id="live-dlp", title="t"))
+    report = fake_report(
+        body_snippet='{"token": "' + secret + '", "email": "a.b@example.com"}',
+        failure_reason="leaked " + secret,
+    )
+    patch_test_live(monkeypatch, report)
+    target = tmp_path / "svc.py"
+    target.write_text("def app():\n    return 1\n", encoding="utf-8")
+    result = CliRunner().invoke(app, ["test-live", str(target), "--session-id", "live-dlp"])
+    assert result.exit_code == 0, result.stdout
+    raw = (tmp_path / "sessions" / "live-dlp.json").read_text(encoding="utf-8")
+    assert "live_execution_report" in raw
+    assert secret not in raw
+    assert "a.b@example.com" not in raw
+    stored = SessionStorage().get("live-dlp").artifacts["live_execution_report"]["scenarios_results"][0]
+    assert "REDACTED" in stored["response_body_snippet"]
