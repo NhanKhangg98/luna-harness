@@ -172,7 +172,7 @@ def test_property11_llm_secret_never_reaches_session_file(target: str, sample: s
 def test_property11_direct_analyzer_paths_never_store_secret(sample: str, tmp_path: Path, monkeypatch) -> None:
     from typer.testing import CliRunner
 
-    import luna.cli as cli
+    from luna import cli
     from luna.adapters.mcp.server import LunaMCPService
 
     monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
@@ -202,3 +202,62 @@ def test_property11_direct_analyzer_paths_never_store_secret(sample: str, tmp_pa
     for sid in ("p11-intake", "p11-eval", "p11-mcp"):
         raw = (tmp_path / "sessions" / f"{sid}.json").read_text(encoding="utf-8")
         assert secret not in raw, sid
+
+
+# ---- 11.3: --json output of session data passes the DLP ---------------------------------
+
+JSON_COMMANDS = [
+    ["show", "json-sess", "--json"],
+    ["sessions", "--json"],
+    ["task", "list", "json-sess", "--json"],
+    ["cr", "show", "CR-001", "--json"],
+    ["cr", "list", "--json"],
+    ["bug", "show", "BUG-001", "--json"],
+]
+
+
+@pytest.mark.parametrize("args", JSON_COMMANDS, ids=[" ".join(a[:2]) for a in JSON_COMMANDS])
+def test_json_session_output_is_dlp_filtered(args: list[str], tmp_path: Path, monkeypatch) -> None:
+    from typer.testing import CliRunner
+
+    from luna.cli import app
+    from luna.core.state import SessionState
+    from luna.core.tickets import BugTicket, ChangeRequest
+
+    secret = _secret_of("github_token")
+    sessions = tmp_path / "sessions"
+    tickets = tmp_path / "tickets"
+    sessions.mkdir()
+    tickets.mkdir()
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(sessions))
+    monkeypatch.setenv("LUNA_TICKETS_DIR", str(tickets))
+    # Written straight to disk, bypassing every inbound filter.
+    raw = SessionState(
+        session_id="json-sess",
+        title=f"leak {secret}",
+        artifacts={"requirement": f"token {secret}"},
+        task_executions={"TASK-01": {"task_id": "TASK-01", "title": f"T {secret}"}},
+    )
+    (sessions / "json-sess.json").write_text(raw.model_dump_json(), encoding="utf-8")
+    cr = ChangeRequest(ticket_id="CR-001", title=f"CR {secret}", description=secret, session_id="json-sess")
+    (tickets / "CR-001.json").write_text(cr.model_dump_json(), encoding="utf-8")
+    bug = BugTicket(ticket_id="BUG-001", title=f"BUG {secret}", description=secret, session_id="json-sess")
+    (tickets / "BUG-001.json").write_text(bug.model_dump_json(), encoding="utf-8")
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.stdout
+    data = json.loads(result.stdout)
+    assert data["ok"] is True
+    assert secret not in result.stdout
+    assert "REDACTED" in result.stdout
+
+
+def test_json_emitters_all_use_shared_function() -> None:
+    import re
+
+    root = Path(__file__).resolve().parent.parent / "luna"
+    for rel in ("cli.py", "adapters/cli/governance_commands.py"):
+        src = (root / rel).read_text(encoding="utf-8")
+        assert not re.search(r"typer\.echo\(\s*json\.dumps", src), rel
+        assert not re.search(r"json\.dumps\(\s*session\.model_dump", src), rel
+    gov = (root / "adapters/cli/governance_commands.py").read_text(encoding="utf-8")
+    assert "emit_json(payload)" in gov

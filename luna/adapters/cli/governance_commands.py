@@ -7,7 +7,6 @@ All commands support dual output:
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import typer
@@ -25,6 +24,7 @@ from luna.adapters.cli.console import (
     display_tickets_table,
     print_banner,
 )
+from luna.adapters.cli.json_output import emit_json
 from luna.core.errors import HumanApprovalRequiredError
 from luna.core.persistence import SessionStorage
 from luna.core.security.approval_requests import cr_approval_request, cr_is_type1
@@ -53,7 +53,7 @@ bug_app = typer.Typer(
 
 
 def _emit_json(payload: dict[str, Any]) -> None:
-    typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+    emit_json(payload)  # DLP-filtered shared emitter (8.4)
 
 
 def _fail(message: str, *, json_output: bool, code: str = "VALIDATION_ERROR", reason: str | None = None) -> None:

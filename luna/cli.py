@@ -36,6 +36,7 @@ from luna.adapters.cli.console import (
 from luna.adapters.cli.docs_commands import docs_app
 from luna.adapters.cli.errors import wrap_luna_errors
 from luna.adapters.cli.governance_commands import bug_app, cr_app, task_app
+from luna.adapters.cli.json_output import emit_json
 from luna.adapters.cli.kb_commands import kb_app
 from luna.adapters.llm.antigravity import AntigravityNativeProvider
 from luna.adapters.llm.base import BaseLLMProvider
@@ -600,7 +601,7 @@ def sessions(
             existing = storage.get(delete)
         except ValueError as err:
             if json_output:
-                typer.echo(json.dumps({"ok": False, "error": {"code": "INVALID_SESSION_ID", "message": str(err)}}, ensure_ascii=False))
+                emit_json({"ok": False, "error": {"code": "INVALID_SESSION_ID", "message": str(err)}}, indent=None)
             else:
                 console.print(f"[red]❌ {err}[/red]")
             raise typer.Exit(code=1)
@@ -608,7 +609,7 @@ def sessions(
         if existing is None:
             msg = f"Không tìm thấy phiên làm việc '{delete}'."
             if json_output:
-                typer.echo(json.dumps({"ok": False, "error": {"code": "NOT_FOUND", "message": msg}}, ensure_ascii=False))
+                emit_json({"ok": False, "error": {"code": "NOT_FOUND", "message": msg}}, indent=None)
             else:
                 console.print(f"[red]❌ {msg}[/red]")
             raise typer.Exit(code=1)
@@ -627,21 +628,21 @@ def sessions(
                 f"{'; '.join(blockers)}. Truyền `--force` nếu bạn chắc chắn muốn xóa."
             )
             if json_output:
-                typer.echo(json.dumps({"ok": False, "error": {"code": "DELETE_BLOCKED", "message": msg}}, ensure_ascii=False))
+                emit_json({"ok": False, "error": {"code": "DELETE_BLOCKED", "message": msg}}, indent=None)
             else:
                 console.print(f"[bold red]🛑 {msg}[/bold red]")
             raise typer.Exit(code=1)
 
         storage.delete(existing.session_id)
         if json_output:
-            typer.echo(json.dumps({"ok": True, "deleted": existing.session_id, "forced": force}, ensure_ascii=False))
+            emit_json({"ok": True, "deleted": existing.session_id, "forced": force}, indent=None)
         else:
             console.print(f"[green]🗑️ Đã xóa phiên làm việc [bold]{existing.session_id}[/bold].[/green]")
         return
 
     all_sessions = storage.list_sessions()
     if json_output:
-        typer.echo(json.dumps({"ok": True, "count": len(all_sessions), "sessions": all_sessions}, indent=2, ensure_ascii=False))
+        emit_json({"ok": True, "count": len(all_sessions), "sessions": all_sessions}, indent=2)
     else:
         display_sessions_list(all_sessions)
 
@@ -707,14 +708,14 @@ def show(
         session = storage.get(session_id)
     except ValueError as err:
         if json_output:
-            typer.echo(json.dumps({"ok": False, "error": {"code": "INVALID_SESSION_ID", "message": str(err)}}, ensure_ascii=False))
+            emit_json({"ok": False, "error": {"code": "INVALID_SESSION_ID", "message": str(err)}}, indent=None)
         else:
             console.print(f"[red]❌ {err}[/red]")
         raise typer.Exit(code=1)
 
     if not session:
         if json_output:
-            typer.echo(json.dumps({"ok": False, "error": {"code": "NOT_FOUND", "message": f"Session '{session_id}' not found."}}, ensure_ascii=False))
+            emit_json({"ok": False, "error": {"code": "NOT_FOUND", "message": f"Session '{session_id}' not found."}}, indent=None)
         else:
             console.print(f"[red]❌ Không tìm thấy phiên làm việc với ID: [bold]{session_id}[/bold][/red]")
         raise typer.Exit(code=1)
@@ -740,7 +741,7 @@ def show(
             "telemetry": tel_summary,
             "event_count": len(events),
         }
-        typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+        emit_json(payload, indent=2)
         return
 
     console.print(f"[bold cyan]🔍 Chi tiết phiên: {session.session_id}[/bold cyan]")
@@ -1266,7 +1267,7 @@ def register_capability_command(
             err_body: dict = {"code": code, "message": msg}
             if extra:
                 err_body.update(extra)
-            typer.echo(json.dumps({"ok": False, "error": err_body}, indent=2, ensure_ascii=False))
+            emit_json({"ok": False, "error": err_body}, indent=2)
         else:
             console.print(f"[bold red]❌ {msg}[/bold red]")
         raise typer.Exit(code=1)
@@ -1328,16 +1329,12 @@ def register_capability_command(
     saved_dir = registry.register(manifest)
 
     if json_output:
-        typer.echo(
-            json.dumps(
-                {
-                    "ok": True,
-                    "capability": manifest.model_dump(mode="json"),
-                    "path": str(saved_dir),
-                },
-                indent=2,
-                ensure_ascii=False,
-            )
+        emit_json(
+            {
+                "ok": True,
+                "capability": manifest.model_dump(mode="json"),
+                "path": str(saved_dir),
+            }
         )
     else:
         console.print(
