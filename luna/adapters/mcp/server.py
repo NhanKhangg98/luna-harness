@@ -11,6 +11,7 @@ Design & Security Guarantees:
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -23,6 +24,7 @@ from pydantic import ValidationError
 from luna.adapters.mcp.security import WorkspaceGuard, mcp_error, mcp_ok, sanitize_for_mcp
 from luna.core.errors import HumanApprovalRequiredError, LunaError
 from luna.core.events import BaseEvent, EventBus, EventType
+from luna.core.gates import record_gate_result
 from luna.core.kb import KBSearchRequest, SQLiteKBStore, build_context_pack
 from luna.core.persistence import SessionStorage
 from luna.core.rework import HITLCheckpoint
@@ -575,12 +577,15 @@ class LunaMCPService:
 
         if target_session is not None:
             target_session.artifacts["breaker_report"] = sanitize_for_mcp(report.model_dump(), self.dlp)
-            target_session.gate_results["Adversarial_Breaker_Gate"] = {
-                "score": report.robustness_score,
-                "verdict": report.verdict,
-                "threshold": threshold,
-                "target": target.name,
-            }
+            record_gate_result(
+                target_session,
+                "Adversarial_Breaker_Gate",
+                {"score": report.robustness_score, "threshold": threshold, "target": target.name},
+                verdict=report.verdict,
+                score=report.robustness_score,
+                threshold=threshold,
+                sink=functools.partial(self.session_storage.append_event, target_session.session_id),
+            )
             target_session.log_action(
                 "MCPAdapter",
                 "BREAKER_REPORT_ATTACHED",
@@ -680,12 +685,18 @@ class LunaMCPService:
 
         check = TestIntegrityGuard.verify(target_dir, resolved_hash, expected_file_map=expected_map)
         if target_session is not None:
-            target_session.gate_results["Test_Integrity_Gate"] = {
-                "passed": check.is_valid,
-                "expected_hash": check.expected_hash,
-                "actual_hash": check.actual_hash,
-                "tampered_files": check.tampered_files,
-            }
+            record_gate_result(
+                target_session,
+                "Test_Integrity_Gate",
+                {
+                    "passed": check.is_valid,
+                    "expected_hash": check.expected_hash,
+                    "actual_hash": check.actual_hash,
+                    "tampered_files": check.tampered_files,
+                },
+                verdict="PASS" if check.is_valid else "FAIL",
+                sink=functools.partial(self.session_storage.append_event, target_session.session_id),
+            )
             target_session.log_action(
                 "MCPAdapter",
                 "TEST_INTEGRITY_VERIFIED",

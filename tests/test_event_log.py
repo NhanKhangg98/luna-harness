@@ -298,3 +298,52 @@ def test_command_table_covers_all_cli_commands_and_mcp_tools() -> None:
         f"stale: {sorted((set(CLI_STATE_CHANGING) | CLI_NO_SESSION_CHANGE) - cli)}"
     )
     assert mcp == set(MCP_STATE_CHANGING) | MCP_NO_SESSION_CHANGE
+
+# --- 8.3: break / test-live / verify-tests record a gate event --------------------------
+
+GATE_CASES = [
+    ("cli", "break", "Adversarial_Breaker_Gate"),
+    ("cli", "test-live", "Live_Execution_Gate"),
+    ("cli", "verify-tests", "Test_Integrity_Gate"),
+    ("mcp", "luna_sast_scan", "Adversarial_Breaker_Gate"),
+    ("mcp", "luna_verify_tests", "Test_Integrity_Gate"),
+]
+
+
+def _signed_baseline(tmp: Path, sid: str, monkeypatch) -> str:
+    from tests.cli_fakes import patch_verify_tests_signer
+
+    patch_verify_tests_signer(monkeypatch, tmp)
+    suite = _tests_dir(tmp)
+    result = CliRunner().invoke(app, ["verify-tests", "snapshot", suite, "--session-id", sid])
+    assert result.exit_code == 0, result.stdout
+    return suite
+
+
+@pytest.mark.parametrize(("surface", "name", "gate"), GATE_CASES)
+def test_gate_commands_with_session_id_log_gate_event(surface, name, gate, p13_env: Path, monkeypatch) -> None:
+    sid = "gate-" + name
+    _seed(sid)
+    tmp = p13_env
+    if name == "break":
+        _cli("break", _py_file(tmp), "--session-id", sid)
+    elif name == "test-live":
+        from tests.cli_fakes import patch_test_live
+
+        patch_test_live(monkeypatch)
+        _cli("test-live", _py_file(tmp), "--session-id", sid)
+    elif name == "verify-tests":
+        suite = _signed_baseline(tmp, sid, monkeypatch)
+        _cli("verify-tests", "verify", suite, "--session-id", sid)
+    elif name == "luna_sast_scan":
+        LunaMCPService(workspace_root=tmp).sast_scan(_py_file(tmp), session_id=sid)
+    else:
+        _signed_baseline(tmp, sid, monkeypatch)
+        LunaMCPService(workspace_root=tmp).verify_tests("verify", "suite", session_id=sid)
+    gate_events = [e for e in SessionStorage().get_events(sid) if e["event_type"] == "gate_evaluated"]
+    assert gate_events, f"{name}: no gate_evaluated event"
+    last = gate_events[-1]
+    assert last["gate_name"] == gate
+    verdict = SessionStorage().get(sid).gate_results[gate]["verdict"]
+    assert last["evidence"]["verdict"] == verdict == last["payload"]["verdict"]
+    assert verdict in ("PASS", "WARN", "FAIL")

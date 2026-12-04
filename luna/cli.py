@@ -1,6 +1,7 @@
 """Typer CLI Entrypoint for Luna Harness."""
 
 import asyncio
+import functools
 import json
 import os
 import sys
@@ -50,6 +51,7 @@ from luna.capability import (
 )
 from luna.core.errors import HumanApprovalRequiredError
 from luna.core.events import EventBus
+from luna.core.gates import record_gate_result
 from luna.core.persistence import SessionStorage
 from luna.core.rework import HITLAction, HITLCheckpoint, ReworkCircuitBreaker, ReworkRoundRecord
 from luna.core.security.approval_requests import session_approval_request, session_is_type1_pending
@@ -1448,12 +1450,15 @@ def break_command(
     if target_storage and target_session:
         dlp = ZeroTrustDLP()
         target_session.artifacts["breaker_report"] = _dlp_sanitize_data(report.model_dump(), dlp)
-        target_session.gate_results["Adversarial_Breaker_Gate"] = {
-            "score": report.robustness_score,
-            "verdict": report.verdict,
-            "threshold": threshold,
-            "target": file_path.name,
-        }
+        record_gate_result(
+            target_session,
+            "Adversarial_Breaker_Gate",
+            {"score": report.robustness_score, "threshold": threshold, "target": file_path.name},
+            verdict=report.verdict,
+            score=report.robustness_score,
+            threshold=threshold,
+            sink=functools.partial(target_storage.append_event, target_session.session_id),
+        )
         target_session.log_action(
             "BreakerCLI",
             "BREAKER_REPORT_ATTACHED",
@@ -1568,12 +1573,18 @@ def verify_tests_command(
     )
 
     if target_storage and target_session:
-        target_session.gate_results["Test_Integrity_Gate"] = {
-            "passed": result.is_valid,
-            "expected_hash": result.expected_hash,
-            "actual_hash": result.actual_hash,
-            "tampered_files": result.tampered_files,
-        }
+        record_gate_result(
+            target_session,
+            "Test_Integrity_Gate",
+            {
+                "passed": result.is_valid,
+                "expected_hash": result.expected_hash,
+                "actual_hash": result.actual_hash,
+                "tampered_files": result.tampered_files,
+            },
+            verdict="PASS" if result.is_valid else "FAIL",
+            sink=functools.partial(target_storage.append_event, target_session.session_id),
+        )
         target_session.log_action(
             "TestIntegrityCLI",
             "TEST_INTEGRITY_VERIFIED",
@@ -1714,14 +1725,21 @@ def test_live_command(
 
         if target_storage and target_session:
             target_session.artifacts["live_execution_report"] = _dlp_sanitize_data(report.model_dump(), dlp)
-            target_session.gate_results["Live_Execution_Gate"] = {
-                "score": report.overall_score,
-                "verdict": report.verdict,
-                "threshold": threshold,
-                "target": entrypoint,
-                "unhandled_500_errors": report.unhandled_500_errors,
-                "network_errors": report.network_errors,
-            }
+            record_gate_result(
+                target_session,
+                "Live_Execution_Gate",
+                {
+                    "score": report.overall_score,
+                    "threshold": threshold,
+                    "target": entrypoint,
+                    "unhandled_500_errors": report.unhandled_500_errors,
+                    "network_errors": report.network_errors,
+                },
+                verdict=report.verdict,
+                score=report.overall_score,
+                threshold=threshold,
+                sink=functools.partial(target_storage.append_event, target_session.session_id),
+            )
             target_session.log_action(
                 "LiveExecutionCLI",
                 "LIVE_EXECUTION_REPORT_ATTACHED",
