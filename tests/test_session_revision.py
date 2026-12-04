@@ -65,7 +65,7 @@ def test_legacy_file_without_revision_reads_as_zero(tmp_path: Path) -> None:
 
 
 def test_in_memory_revision_updates_only_after_write(tmp_path: Path, monkeypatch) -> None:
-    import luna.core.persistence as persistence
+    from luna.core import persistence
 
     storage = _storage(tmp_path)
     session = SessionState(session_id="rev-3", title="t")
@@ -166,3 +166,23 @@ def test_property8_two_processes_same_revision_exactly_one_wins(tmp_path: Path) 
             except subprocess.TimeoutExpired:
                 p.kill()
     assert [p.returncode for p in procs] == [0, 0]
+
+
+def test_save_retries_while_a_reader_holds_the_file_open(tmp_path: Path) -> None:
+    """Windows: os.replace fails while another handle reads the target; save retries briefly."""
+    import threading
+
+    storage = _storage(tmp_path)
+    session = SessionState(session_id="rev-reader", title="t")
+    storage.save(session)
+    path = tmp_path / "sessions" / "rev-reader.json"
+    handle = open(path, encoding="utf-8")  # noqa: SIM115 - held open on purpose
+    timer = threading.Timer(0.2, handle.close)
+    timer.start()
+    try:
+        session.title = "written while a reader was open"
+        storage.save(session)
+    finally:
+        timer.join()
+        handle.close()
+    assert storage.get("rev-reader").title == "written while a reader was open"

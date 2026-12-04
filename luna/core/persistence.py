@@ -10,6 +10,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,23 @@ SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 def _lock_path(path: Path) -> Path:
     return path.parent / f".{path.name}.lock"
+
+
+_REPLACE_ATTEMPTS = 50
+_REPLACE_BACKOFF_SECONDS = 0.02
+
+
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    """On Windows `os.replace` fails with PermissionError while another process has `dst` open
+    for reading (readers do not take the lock). Retry for at most ~1 s, then give up."""
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(_REPLACE_BACKOFF_SECONDS)
 
 
 def _write_atomic_unlocked(path: Path, content: str) -> None:
@@ -43,7 +61,7 @@ def _write_atomic_unlocked(path: Path, content: str) -> None:
             tmp.write(content)
             tmp.flush()
             os.fsync(tmp.fileno())
-        os.replace(tmp_path, path)
+        _replace_with_retry(tmp_path, path)
     except Exception:
         if tmp_path is not None and tmp_path.exists():
             try:
