@@ -21,7 +21,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from luna.adapters.mcp.security import WorkspaceGuard, mcp_error, mcp_ok, sanitize_for_mcp
-from luna.core.errors import HumanApprovalRequiredError
+from luna.core.errors import HumanApprovalRequiredError, LunaError
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.kb import KBSearchRequest, SQLiteKBStore, build_context_pack
 from luna.core.persistence import SessionStorage
@@ -783,6 +783,8 @@ def create_mcp_server(
                 asyncio.to_thread(fn, *args, **kwargs),
                 task_name=f"MCP-{tool_name}",
             )
+        except LunaError as exc:  # stable code + details (e.g. CONCURRENT_MODIFICATION + session_id)
+            return mcp_error(exc.code, exc.message, dlp=service.dlp, fields=exc.details)
         except Exception as exc:  # noqa: BLE001 — fail-closed structured envelope
             return mcp_error("TOOL_EXECUTION_ERROR", str(exc), dlp=service.dlp)
 

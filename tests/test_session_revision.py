@@ -9,10 +9,14 @@ import time
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from luna.adapters.mcp.server import LunaMCPService, create_mcp_server
+from luna.cli import app
 from luna.core.errors import ConcurrentModificationError
 from luna.core.persistence import SessionStorage
 from luna.core.state import SessionState
+from luna.phases.b5_breaker import SASTScanner
 
 
 def _storage(tmp_path: Path) -> SessionStorage:
@@ -186,3 +190,75 @@ def test_save_retries_while_a_reader_holds_the_file_open(tmp_path: Path) -> None
         timer.join()
         handle.close()
     assert storage.get("rev-reader").title == "written while a reader was open"
+
+# --- 7.3: CLI and MCP report CONCURRENT_MODIFICATION ------------------------------------
+
+
+
+
+def _clean_py(tmp_path: Path) -> Path:
+    target = tmp_path / "svc.py"
+    target.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    return target
+
+
+def test_cli_reports_concurrent_modification_with_session_id(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
+    storage = SessionStorage()
+    storage.save(SessionState(session_id="cm-cli", title="t"))
+    original = SASTScanner.scan_file
+
+    def _scan_and_race(path):
+        other = SessionStorage().get("cm-cli")
+        other.title = "written by another process"
+        SessionStorage().save(other)
+        return original(path)
+
+    monkeypatch.setattr(SASTScanner, "scan_file", staticmethod(_scan_and_race))
+    result = CliRunner().invoke(app, ["break", str(_clean_py(tmp_path)), "--session-id", "cm-cli"])
+    assert result.exit_code == 1
+    assert "CONCURRENT_MODIFICATION" in result.stdout
+    assert "cm-cli" in result.stdout
+    assert SessionStorage().get("cm-cli").title == "written by another process"
+
+
+async def test_mcp_reports_concurrent_modification_with_session_id(tmp_path: Path, monkeypatch) -> None:
+    import json as _json
+
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setenv("LUNA_TICKETS_DIR", str(tmp_path / "tickets"))
+    SessionStorage().save(SessionState(session_id="cm-mcp", title="t"))
+    stale = SessionStorage().get("cm-mcp")
+    fresh = SessionStorage().get("cm-mcp")
+    fresh.title = "moved on"
+    SessionStorage().save(fresh)
+    mcp = create_mcp_server(workspace_root=tmp_path)
+    monkeypatch.setattr(SessionStorage, "get", lambda self, sid: stale.model_copy(deep=True))
+    raw = await mcp.call_tool("luna_task_update", {"session_id": "cm-mcp", "action": "add", "task_id": "TASK-01", "title": "x"})
+    first = raw[0] if isinstance(raw, tuple) else raw
+    payload = _json.loads(getattr(first[0], "text", first[0]) if isinstance(first, list) else first)
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "CONCURRENT_MODIFICATION"
+    assert payload["error"]["session_id"] == "cm-mcp"
+
+
+def test_cli_load_then_mcp_task_update_then_cli_save_keeps_mcp_update(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setenv("LUNA_TICKETS_DIR", str(tmp_path / "tickets"))
+    SessionStorage().save(SessionState(session_id="cm-mix", title="t"))
+    service = LunaMCPService(workspace_root=tmp_path)
+    original = SASTScanner.scan_file
+    mcp_results: list[str] = []
+
+    def _scan_while_mcp_updates(path):
+        mcp_results.append(service.task_update("cm-mix", "add", task_id="TASK-01", title="from MCP"))
+        return original(path)
+
+    monkeypatch.setattr(SASTScanner, "scan_file", staticmethod(_scan_while_mcp_updates))
+    result = CliRunner().invoke(app, ["break", str(_clean_py(tmp_path)), "--session-id", "cm-mix"])
+    assert '"ok": true' in mcp_results[0]
+    assert result.exit_code == 1
+    assert "CONCURRENT_MODIFICATION" in result.stdout
+    on_disk = SessionStorage().get("cm-mix")
+    assert "TASK-01" in on_disk.task_executions
+    assert "breaker_report" not in on_disk.artifacts

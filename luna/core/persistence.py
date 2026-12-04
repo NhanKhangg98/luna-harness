@@ -141,7 +141,7 @@ class SessionStorage:
             on_disk = _revision_on_disk(target_path)
             if on_disk != session.revision:
                 raise ConcurrentModificationError(
-                    f"Session '{session.session_id}' was modified by another writer "
+                    f"CONCURRENT_MODIFICATION: session '{session.session_id}' was modified by another writer "
                     f"(on disk revision {on_disk}, this copy {session.revision}). Reload and retry.",
                     details={
                         "session_id": session.session_id,

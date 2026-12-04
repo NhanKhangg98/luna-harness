@@ -31,6 +31,7 @@ from luna.adapters.cli.console import (
     print_banner,
 )
 from luna.adapters.cli.docs_commands import docs_app
+from luna.adapters.cli.errors import wrap_luna_errors
 from luna.adapters.cli.governance_commands import bug_app, cr_app, task_app
 from luna.adapters.cli.kb_commands import kb_app
 from luna.adapters.llm.antigravity import AntigravityNativeProvider
@@ -1861,6 +1862,10 @@ def benchmark_model_command(
 
     if report.verdict == "FAILED":
         raise typer.Exit(code=1)
+
+
+# Wave A catch point: LunaError escaping any command prints its code and exits 1 (6.5, 11.6).
+wrap_luna_errors(app)
 
 
 if __name__ == "__main__":
