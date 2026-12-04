@@ -1,0 +1,171 @@
+"""Req 16.2, 16.3 (D22): property tests for the DLP interceptor, one strategy per pattern."""
+
+from __future__ import annotations
+
+import string
+
+import pytest
+from hypothesis import assume, given, settings
+from hypothesis import strategies as st
+
+from luna.core.security.dlp import ZeroTrustDLP, sanitize_data
+
+MAX_EXAMPLES = 100
+WORD = string.ascii_letters + string.digits + "_"
+KEY_CHARS = string.ascii_letters + string.digits + "_-"
+UPPER_DIGITS = string.ascii_uppercase + string.digits
+BEARER_CHARS = string.ascii_letters + string.digits + "-._~+/"
+
+
+def _chars(alphabet: str, min_size: int, max_size: int | None = None) -> st.SearchStrategy[str]:
+    return st.text(alphabet=alphabet, min_size=min_size, max_size=max_size if max_size is not None else min_size)
+
+
+def _luhn_card(digits15: str, separator: str) -> str:
+    """A 16-digit number whose check digit makes it pass Luhn, grouped as 4-4-4-4."""
+    total = 0
+    for i, ch in enumerate(reversed(digits15)):
+        n = int(ch)
+        if i % 2 == 0:  # these digits sit at the doubled positions once the check digit is appended
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    full = digits15 + str((10 - total % 10) % 10)
+    return separator.join(full[i : i + 4] for i in range(0, 16, 4))
+
+
+@st.composite
+def _private_key(draw) -> str:
+    kind = draw(st.sampled_from(["RSA ", "EC ", "OPENSSH ", ""]))
+    body = draw(_chars(string.ascii_letters + string.digits + "+/=\n", 8, 80))
+    return f"-----BEGIN {kind}PRIVATE KEY-----{body}-----END {kind}PRIVATE KEY-----"
+
+
+VN_PHONE_PREFIX = [f"3{d}" for d in range(2, 10)] + ["56", "58", "59", "70"] + [f"7{d}" for d in range(6, 10)]
+VN_PHONE_PREFIX += [f"8{d}" for d in range(1, 10)] + [f"9{d}" for d in range(10)]
+
+# One strategy per pattern of ZeroTrustDLP.PATTERNS. Each yields (entity_type, secret_that_must_not_survive).
+SECRET_STRATEGIES: dict[str, st.SearchStrategy[str]] = {
+    # The last character is a word character on purpose: a key ending in "-" is not redacted at all
+    # (finding BL-09). That case is pinned by `test_gemini_key_ending_in_hyphen_is_redacted` below.
+    "GEMINI_API_KEY": st.one_of(
+        st.builds("AIza{}{}".format, _chars(KEY_CHARS, 34), _chars(WORD, 1)),
+        st.builds("AQ.{}{}".format, _chars(KEY_CHARS, 39, 59), _chars(WORD, 1)),
+    ),
+    "OPENAI_API_KEY": _chars(KEY_CHARS, 20, 60).map("sk-{}".format),
+    "GITHUB_TOKEN": st.builds(
+        lambda kind, rest: f"gh{kind}_{rest}", st.sampled_from("pousr"), _chars(WORD, 36, 60)
+    ),
+    "AWS_KEY_ID": st.builds(
+        lambda prefix, rest: prefix + rest, st.sampled_from(["AKIA", "ABIA", "ACCA", "ASIA"]), _chars(UPPER_DIGITS, 16)
+    ),
+    "BEARER_TOKEN": st.builds(
+        lambda word, token, pad: f"{word} {token}{pad}",
+        st.sampled_from(["Bearer", "bearer", "BEARER"]),
+        _chars(BEARER_CHARS, 8, 40),
+        st.sampled_from(["", "=", "=="]),
+    ),
+    "URL_SECRET_PARAM": st.builds(
+        lambda sep, name, value: f"{sep}{name}={value}",
+        st.sampled_from("?&"),
+        st.sampled_from(["key", "api_key", "apikey", "token", "access_token"]),
+        _chars(string.ascii_letters + string.digits + "-._~%+/", 8, 40),
+    ),
+    "PRIVATE_KEY": _private_key(),
+    "EMAIL": st.builds(
+        lambda local, domain, tld: f"{local}@{domain}.{tld}",
+        _chars(string.ascii_lowercase + string.digits + "._", 3, 20),
+        _chars(string.ascii_lowercase + string.digits, 3, 15),
+        _chars(string.ascii_lowercase, 2, 6),
+    ),
+    "VN_PHONE": st.builds(
+        lambda country, prefix, rest: f"{country}{prefix}{rest}",
+        st.sampled_from(["0", "+84"]),
+        st.sampled_from(VN_PHONE_PREFIX),
+        _chars(string.digits, 7),
+    ),
+    "VN_CCCD": st.builds(
+        lambda label, sep, digits: f"{label}{sep}{digits}",
+        st.sampled_from(["CCCD", "CMND", "cccd", "cmnd", "căn cước"]),
+        st.sampled_from([": ", " ", ":"]),
+        _chars(string.digits, 9, 12),
+    ),
+    "CREDIT_CARD": st.builds(_luhn_card, _chars(string.digits, 15), st.sampled_from(["", " ", "-"])),
+}
+
+
+def test_one_strategy_exists_for_every_dlp_pattern() -> None:
+    assert set(SECRET_STRATEGIES) == set(ZeroTrustDLP.PATTERNS)
+
+
+def _secret_core(entity: str, secret: str) -> str:
+    """The part the pattern captures as the value: the label of an ID card or a URL param is not secret."""
+    if entity == "VN_CCCD":
+        return "".join(ch for ch in secret if ch.isdigit())
+    if entity == "URL_SECRET_PARAM":
+        return secret.split("=", 1)[1]
+    return secret
+
+
+@pytest.mark.parametrize("entity", sorted(SECRET_STRATEGIES))
+def test_generated_secret_is_never_left_whole(entity: str) -> None:
+    @settings(max_examples=MAX_EXAMPLES, deadline=None)
+    @given(secret=SECRET_STRATEGIES[entity], prefix=st.text(max_size=40), suffix=st.text(max_size=40))
+    def run(secret: str, prefix: str, suffix: str) -> None:
+        core = _secret_core(entity, secret)
+        assume(core not in prefix and core not in suffix)
+        text = f"{prefix} {secret} {suffix}"
+        result = ZeroTrustDLP().sanitize(text)
+        assert core not in result.clean_text, f"{entity}: {secret!r} survived in {result.clean_text!r}"
+        assert result.has_violations
+
+    run()
+
+
+@pytest.mark.parametrize("entity", sorted(SECRET_STRATEGIES))
+def test_sanitize_idempotent_on_generated_text(entity: str) -> None:
+    """Property 10 (DLP is idempotent), generated instead of fixed samples (design V4)."""
+
+    @settings(max_examples=MAX_EXAMPLES, deadline=None)
+    @given(secret=SECRET_STRATEGIES[entity], prefix=st.text(max_size=40), suffix=st.text(max_size=40))
+    def run(secret: str, prefix: str, suffix: str) -> None:
+        dlp = ZeroTrustDLP()
+        once = dlp.sanitize(f"{prefix} {secret} {suffix}").clean_text
+        assert dlp.sanitize(once).clean_text == once
+        assert sanitize_data(once) == once
+
+    run()
+
+
+# ---- BL-09: found while writing the property above --------------------------------------
+# GEMINI_API_KEY ends with `\b`. A key whose last character is "-" (not a word character) followed by
+# a space or end of text has no word boundary there, and the pattern is exact-length, so it cannot
+# backtrack: the whole key is left in the text. About 1 key in 64 ends with "-".
+# Changing the pattern is outside Requirement 16 (Owner decides), so this is pinned as a strict xfail.
+@pytest.mark.xfail(strict=True, reason="BL-09: GEMINI_API_KEY pattern leaves a key that ends in '-' whole")
+@pytest.mark.parametrize(
+    "key",
+    ["AIza" + "a" * 34 + "-", "AQ." + "a" * 39 + "-"],
+    ids=["AIza_ends_hyphen", "AQ_ends_hyphen"],
+)
+def test_gemini_key_ending_in_hyphen_is_redacted(key: str) -> None:
+    assert key not in ZeroTrustDLP().sanitize(f"key {key} end").clean_text
+
+
+# ---- 16.3: text no pattern can match comes back byte for byte -----------------------------
+# Why this alphabet: every pattern needs at least one character the alphabet does not have.
+#  digits ........ VN_PHONE, VN_CCCD, CREDIT_CARD (and the digit part of every key)
+#  '@' ........... EMAIL;   '?' and '&' ... URL_SECRET_PARAM;   '-' and '_' ... sk-, ghp_, PRIVATE KEY
+#  upper case .... AIza, AQ., AKIA/ABIA/ACCA/ASIA, 'Bearer' needs the letter 'e' (case-insensitive rule)
+# Lower-case letters without 'e', space, newline and a few punctuation marks remain.
+SAFE_ALPHABET = "abcdfghijklmnopqrstuvwxyz ,.;!\nàáảãạăâđôơư"
+
+
+@settings(max_examples=MAX_EXAMPLES, deadline=None)
+@given(text=st.text(alphabet=SAFE_ALPHABET, max_size=200))
+def test_text_from_non_matching_alphabet_is_returned_verbatim(text: str) -> None:
+    result = ZeroTrustDLP().sanitize(text)
+    assert result.clean_text == text
+    assert result.redacted_count == 0
+    assert sanitize_data(text) == text

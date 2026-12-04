@@ -30,3 +30,8 @@ def test_mypy_declared_in_dev_extra() -> None:
     assert specs == ["mypy>=1.10,<3"]
     data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
     assert data["tool"]["mypy"]["ignore_missing_imports"] is True
+
+def test_hypothesis_declared_in_dev_extra() -> None:
+    """16.1 / D22: hypothesis is declared in the dev extra with a major cap."""
+    specs = [d for d in _dev_extra() if re.match(r"^hypothesis\b", d)]
+    assert specs == ["hypothesis>=6,<7"]

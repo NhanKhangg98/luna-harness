@@ -32,6 +32,7 @@ dev = [
     "pytest-cov>=7.0.0",
     "ruff>=0.5.0",
     "mypy>=1.10,<3",
+    "hypothesis>=6,<7",
     "mcp>=1.20.0,<2",
 ]
 
