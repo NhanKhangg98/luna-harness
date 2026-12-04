@@ -29,7 +29,15 @@
 | **Golden Data Flywheel & LoRA Fine-Tuning (`harvest-golden`, `export-dataset`, `benchmark`)** | ❄️ **Tạm đóng băng (Experimental)** | Tránh Model Collapse cho tới khi đủ phiên chạy thật có bằng chứng thực thi (`breaker_report`/`live_execution_report`). |
 | **Benchmark ngoài repo (P0 A/B), `TaskProfileRouter` auto-wiring, chạy song song QA/RedTeam/SAST, `b5_build` Agent** | 🚧 **Backlog `v0.3.1 / v0.4`** | Chưa nằm trong pipeline hiện tại (xem [docs/ROADMAP.md](docs/ROADMAP.md)). |
 
-> ⚠️ **Giới hạn hiện tại của cổng duyệt Type-1:** cổng duyệt Type-1 (`luna approve`, `luna cr approve`) hiện dựa trên phát hiện TTY (`sys.stdin.isatty()`), và một agent chạy cùng shell vượt qua được cổng này.
+### 🔏 Cơ chế duyệt Type-1 và giới hạn của nó
+
+Mọi yêu cầu duyệt Type-1 (`luna approve`, `luna cr approve`, vòng `luna run -i`) đi qua **Approval_Guard**, và guard chỉ kiểm chữ ký qua **Approver_Port**. Adapter mặc định là **Signing_Key_Approver**: người duyệt tạo khoá Ed25519 bằng `luna approver keygen` (khoá bí mật được bọc bằng passphrase, scrypt + AES-256-GCM, lưu ở `~/.luna/keys/`), đăng ký khoá công khai vào `luna-approvers.json` bằng `luna approver register` và commit tệp đó. Lúc duyệt, Luna in id, tóm tắt và hash nội dung, rồi hỏi passphrase trên console (`CONIN$` hoặc `/dev/tty`, không đọc stdin, timeout 120 giây). Chữ ký gắn với id, hash nội dung và hạn hiệu lực của đúng đối tượng đó. Ở shell không tương tác (CI), người duyệt ký sẵn một **Presigned_Approval_Token** bằng `luna approver presign <cr|session> <id>` rồi truyền qua `--approval-token` hoặc `LUNA_APPROVAL_TOKEN`. MCP không bao giờ duyệt được Type-1. Baseline của `luna verify-tests` được ký bằng cùng cơ chế. Audit ghi `unknown`/`unverified` khi không có chữ ký kiểm đúng; `--actor` và `--human-signoff` chỉ là trường tự khai.
+
+Giới hạn đã biết của cơ chế này (mô hình đe dọa: agent chạy dưới **cùng một tài khoản hệ điều hành** với người duyệt):
+
+1. **Thay khoá không bị ngăn trước, chỉ được phát hiện sau.** Agent sửa được `luna-approvers.json` để đăng ký khoá của chính nó rồi tự ký. Việc thay khoá lộ ra qua Key_Fingerprint ghi trong Audit_Trail, qua fingerprint ghim ở môi trường CI (`LUNA_APPROVER_KEY_FINGERPRINT`, nằm ngoài repo) và qua `git diff` của tệp đã commit.
+2. **Lời nhắc passphrase đọc từ console không chứng minh có người.** Một tiến trình gắn cùng console bơm được phím vào bộ đệm nhập. Rào chắn thật là việc agent không biết passphrase.
+3. **Tệp khoá đã mã hoá nằm trong tầm đọc của agent.** Passphrase yếu có thể bị dò ngoại tuyến (mỗi lần thử tốn khoảng 0,25 giây và 128 MiB với scrypt `n=2^17`), nên passphrase phải dài (tối thiểu 12 ký tự) và không dùng lại.
 
 ---
 

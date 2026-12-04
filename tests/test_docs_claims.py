@@ -15,9 +15,29 @@ def _readme() -> str:
     return README.read_text(encoding="utf-8")
 
 
-def test_readme_states_tty_gate_limitation() -> None:
-    """24.4: while Requirement 2 is unreleased, README says the Type-1 gate is TTY-based and bypassable."""
+def test_readme_describes_approver_mechanism_and_known_limits() -> None:
+    """24.5 (rewritten in task 14): cũ -> mới. Cũ: README nêu cổng dựa trên TTY và agent vượt được
+    (24.4). Mới: README mô tả cơ chế Approver_Port + Signing_Key_Approver và đủ ba giới hạn, không
+    còn câu cũ."""
     text = _readme()
-    assert "Giới hạn hiện tại của cổng duyệt Type-1" in text
-    assert "dựa trên phát hiện TTY" in text
-    assert "một agent chạy cùng shell vượt qua được" in text
+    for mechanism in (
+        "Approval_Guard",
+        "Approver_Port",
+        "Signing_Key_Approver",
+        "passphrase trên console",
+        "Presigned_Approval_Token",
+        "luna approver presign",
+    ):
+        assert mechanism in text, mechanism
+    # Limit 1: key replacement is not prevented, only detected later
+    assert "Thay khoá không bị ngăn trước, chỉ được phát hiện sau" in text
+    assert "luna-approvers.json" in text and "Key_Fingerprint" in text
+    assert "LUNA_APPROVER_KEY_FINGERPRINT" in text and "git diff" in text
+    # Limit 2: a console prompt does not prove a human
+    assert "không chứng minh có người" in text
+    # Limit 3: offline guessing of a weak passphrase
+    assert "dò ngoại tuyến" in text
+    assert "cùng một tài khoản hệ điều hành" in text
+    # The old TTY sentence is gone
+    assert "dựa trên phát hiện TTY" not in text
+    assert "Giới hạn hiện tại của cổng duyệt Type-1" not in text
