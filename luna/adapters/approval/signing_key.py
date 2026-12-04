@@ -8,7 +8,8 @@
   the verified identity written to the Audit_Trail.
 
 The passphrase is read only through the injected secret reader (console device).
-If `LUNA_APPROVER_PASSPHRASE` is set, the adapter refuses to sign (2.15).
+If the passphrase variable named in `env.PASSPHRASE_VAR` is set, the adapter
+refuses to sign (2.15).
 
 Addresses Pain Points: A-01, O-05.
 """
