@@ -133,17 +133,30 @@ try {
     if ($WithPresign) {
         Write-Output '=== step 5: presigned token (needs a human at this console)'
         Write-Output "  Test key fingerprint: $($key.fingerprint)"
-        Write-Output "  When asked 'Approver passphrase:', type the TEST passphrase of the throw-away key:"
-        Write-Output "      $($key.passphrase)"
-        Write-Output '  Watch whether id, summary and hash are printed BEFORE the passphrase prompt.'
-        # presign writes straight to this console (no redirect), so the order "id, summary, hash, then
-        # passphrase prompt" is exactly what the human sees.
+        Write-Output '  TEST passphrase of the throw-away key (type it by hand, nothing is echoed, then Enter):'
+        Write-Output ''
+        Write-Output $key.passphrase
+        Write-Output ''
+        # 5a: same reader, same Start-Process setup as presign; tells a typing problem from a Luna problem.
+        $tc = Start-Process -FilePath $python -ArgumentList @($helper, 'typing-check', $work) `
+            -NoNewWindow -PassThru -WorkingDirectory $work
+        $null = $tc.Handle
+        $tc.WaitForExit()
+        Write-Output "  typing-check exit=$($tc.ExitCode) (0 = what you typed matches the test passphrase)"
+        # 5b: presign writes straight to this console (no redirect), so the order "id, summary, hash,
+        # then passphrase prompt" is exactly what the human sees.
+        Write-Output '  Now presign. Watch whether id, summary and hash are printed BEFORE the passphrase prompt.'
         $pp = Start-Process -FilePath $python -ArgumentList @('-m', 'luna.cli', 'approver', 'presign', 'session', $sid) `
             -NoNewWindow -PassThru -WorkingDirectory $work
         $null = $pp.Handle
         $pp.WaitForExit()
         Write-Output "  presign exit=$($pp.ExitCode)"
-        $token = (Read-Host '  Paste the luna-appr-v1.* token printed above').Trim()
+        if ($pp.ExitCode -eq 0) {
+            $token = (Read-Host '  Paste the long line starting with luna-appr-v1. (printed just above)').Trim()
+        } else {
+            Write-Output '  presign failed, so there is no token to paste.'
+            $token = ''
+        }
         if ($token -notlike 'luna-appr-v1.*') { $token = '' }
         Assert-True ([bool]$token) 'step5 presign printed a token'
         if ($token) {

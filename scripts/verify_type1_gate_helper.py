@@ -7,6 +7,8 @@ Subcommands:
                            the .ps1 script sets.
   inject <text>            Write key events into this console's input buffer (WriteConsoleInputW).
                            Taken from the V1 prototype (ai-native-client/tmp/luna_passphrase_probe.py).
+  typing-check <dir>       Read one line from the console like presign does and compare it with the test
+                           passphrase (throw-away key only; prints what was received).
   check-session <id>       Print a JSON summary of a session's status and approval audit entries.
   check-cr <id>            Same for a Change Request.
 """
@@ -97,6 +99,36 @@ def inject(text: str) -> int:
     return 0 if ok else 4
 
 
+def typing_check(out_dir: str) -> int:
+    """Reads one line exactly like `approver presign` does and compares it with the TEST passphrase.
+
+    Only for the throw-away key of this script: it prints what was received so a typing problem
+    (input method, pasted spaces, stray keys) can be told apart from a Luna problem.
+    """
+    from luna.adapters.approval.console_secret import ConsoleSecretReader
+    from luna.core.ports.approver import ApproverUnavailableError
+
+    expected = json.loads(Path(out_dir, "test-key.json").read_text(encoding="utf-8"))["passphrase"]
+    try:
+        typed = ConsoleSecretReader().read_secret("Typing check, type the test passphrase then Enter: ")
+    except ApproverUnavailableError as err:
+        print(json.dumps({"typing_check": "NO_INPUT", "reason": err.message}))
+        return 1
+    first_diff = next((i for i, (a, b) in enumerate(zip(typed, expected)) if a != b), None)
+    if first_diff is None and len(typed) != len(expected):
+        first_diff = min(len(typed), len(expected))
+    print(json.dumps({
+        "typing_check": "MATCH" if typed == expected else "MISMATCH",
+        "typed_repr": repr(typed),
+        "expected_repr": repr(expected),
+        "typed_len": len(typed),
+        "expected_len": len(expected),
+        "first_diff_index": first_diff,
+        "non_ascii_chars": [hex(ord(c)) for c in typed if ord(c) > 127 or ord(c) < 32],
+    }, ensure_ascii=True))
+    return 0 if typed == expected else 1
+
+
 def _approval_entries(entries: list[dict]) -> list[dict]:
     out = []
     for e in entries:
@@ -149,7 +181,13 @@ def check_cr(ticket_id: str) -> int:
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     arg = sys.argv[2] if len(sys.argv) > 2 else ""
-    handlers = {"setup-key": setup_key, "inject": inject, "check-session": check_session, "check-cr": check_cr}
+    handlers = {
+        "setup-key": setup_key,
+        "inject": inject,
+        "typing-check": typing_check,
+        "check-session": check_session,
+        "check-cr": check_cr,
+    }
     if cmd not in handlers or not arg:
         print(__doc__, file=sys.stderr)
         raise SystemExit(64)
