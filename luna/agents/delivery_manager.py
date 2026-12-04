@@ -251,12 +251,16 @@ class DeliveryManager(BaseAgent):
                 phase_rounds,
                 human_feedback=session.human_feedback_history,
             )
-            combined_ctx = "\n\n".join(p for p in [kb_preflight_ctx, reflexion_ctx] if p)
 
             session.log_action("DeliveryManager", "DISPATCH_INTAKE_AGENT", {"round": round_num})
+            # Reflexion stays inside INPUT; the KB pack goes to its own REFERENCE CONTEXT block (D11).
             intake_payload: str | dict[str, Any] = (
-                {"requirement": requirement_text, "reflexion_context": combined_ctx}
-                if combined_ctx
+                {
+                    "requirement": requirement_text,
+                    "reflexion_context": reflexion_ctx,
+                    "reference_context": kb_preflight_ctx,
+                }
+                if (reflexion_ctx or kb_preflight_ctx)
                 else requirement_text
             )
             intake_result = await self.intake_agent.run_isolated(intake_payload, session_id=session_id)

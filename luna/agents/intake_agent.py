@@ -42,6 +42,10 @@ class IntakeAgent(BaseAgent):
             reflexion = str(payload.get("reflexion_context", "")).strip()
             combined = f"{raw_req}\n\n{reflexion}" if reflexion else raw_req
             topic_hint = payload.get("topic_hint")
-            return await self.analyzer.analyze(combined, session_id=session_id, topic_hint=topic_hint)
+            # KB context travels separately and never enters the INPUT block (Requirement 5, D11).
+            reference = str(payload.get("reference_context", "")).strip()
+            return await self.analyzer.analyze(
+                combined, session_id=session_id, topic_hint=topic_hint, reference_context=reference
+            )
 
         return await self.analyzer.analyze(payload, session_id=session_id)
