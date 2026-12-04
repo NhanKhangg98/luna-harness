@@ -20,8 +20,19 @@ from typing import Any, Literal
 from filelock import FileLock
 from pydantic import BaseModel, Field, ValidationError
 
+from luna.core.errors import HumanApprovalRequiredError
 from luna.core.events import BaseEvent, EventBus, EventType, HITLRequestedEvent
 from luna.core.persistence import SessionStorage, atomic_write_text, validate_session_id
+from luna.core.ports.approver import ApprovalCredential
+from luna.core.security.approval_audit import (
+    ApprovalAuditRecord,
+    CredentialSource,
+    EntryPoint,
+    build_audit_record,
+    write_cr_audit,
+)
+from luna.core.security.approval_guard import ApprovalGuard
+from luna.core.security.approval_requests import cr_approval_request
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.state import PipelineStatus, SessionTrustLevel
 
@@ -120,6 +131,7 @@ class ChangeRequest(BaseModel):
     impact_summary: str = ""
     spec_version: str | None = None
     decision_actor: str = ""
+    decision_claimed_name: str = ""
     decision_reason: str = ""
     approval_channel: str = ""
     human_signoff_ref: str = ""
@@ -295,11 +307,14 @@ class TicketManager:
         event_bus: EventBus | None = None,
         session_storage: SessionStorage | None = None,
         dlp: ZeroTrustDLP | None = None,
+        approval_guard: ApprovalGuard | None = None,
     ) -> None:
         self.storage = storage or TicketStorage()
         self.event_bus = event_bus or EventBus()
         self.session_storage = session_storage
         self.dlp = dlp or ZeroTrustDLP()
+        # Without a guard every Type-1 approval is denied (fail-closed).
+        self.approval_guard = approval_guard
 
     def _clean(self, value: str) -> str:
         return self.dlp.sanitize(value).clean_text.strip()
@@ -567,25 +582,43 @@ class TicketManager:
         ticket_id: str,
         reason: str,
         *,
-        actor: str = "Lead",
-        allow_type1_approval: bool = True,
-        approval_channel: str = "",
-        human_signoff_ref: str = "",
+        credential: ApprovalCredential | None = None,
+        entry_point: EntryPoint = "cli",
+        claimed_name: str = "",
+        claimed_signoff: str = "",
+        credential_source: CredentialSource = "signed_key",
+        approver_unavailable: bool = False,
+        now: datetime | None = None,
     ) -> ChangeRequest:
+        """Approves a CR. Type-1 CRs go through the Approval_Guard after the existing
+        preconditions (existence, reason, HITL_PENDING, cross-locks); a denial is recorded
+        in `history`, emitted as APPROVAL_DENIED and raised as HumanApprovalRequiredError.
+
+        Exception (Owner decision 2026-12-04, option A): a Type-1 CR arriving from MCP goes
+        to the guard right after loading, before any other check, so MCP always answers
+        HUMAN_APPROVAL_REQUIRED (1.5) even when a precondition would also fail."""
         cr = self.storage.get_cr(ticket_id)
         if cr is None:
             raise ValueError(f"Change Request '{ticket_id}' not found.")
 
         clean_reason = self._clean(reason)
+        guard_kwargs: dict[str, Any] = {
+            "credential": credential,
+            "entry_point": entry_point,
+            "claimed_name": claimed_name,
+            "claimed_signoff": claimed_signoff,
+            "reason": clean_reason,
+            "now": now,
+            "credential_source": credential_source,
+            "approver_unavailable": approver_unavailable,
+        }
+        if cr.door_type == DoorType.TYPE_1 and entry_point == "mcp":
+            self._authorize_type1_cr(cr, **guard_kwargs)  # always raises for MCP
+
         if not clean_reason:
             raise ValueError("Approval reason cannot be empty.")
 
         if cr.door_type == DoorType.TYPE_1:
-            if not allow_type1_approval:
-                raise PermissionError(
-                    f"HUMAN_APPROVAL_REQUIRED: Type-1 CR '{ticket_id}' cannot be approved via automated/MCP channel. "
-                    f"Run `luna cr approve {ticket_id} --reason \"...\"` manually."
-                )
             if cr.status != CRStatus.HITL_PENDING:
                 raise ValueError(
                     f"Type-1 CR '{ticket_id}' must be in HITL_PENDING (run assess first), current status: '{cr.status.value}'."
@@ -597,18 +630,22 @@ class TicketManager:
 
         self._enforce_cr_cross_locks(cr, action="approve")
 
+        if cr.door_type == DoorType.TYPE_1:
+            record = self._authorize_type1_cr(cr, **guard_kwargs)
+        else:
+            record = build_audit_record(
+                outcome="approved",
+                entry_point=entry_point,
+                claimed_name=claimed_name,
+                claimed_signoff=claimed_signoff,
+                reason=clean_reason,
+                now=now,
+            )
+
         prev_status = cr.status
         cr.status = CRStatus.APPROVED
-        cr.decision_actor = self._clean(actor) or "Lead"
         cr.decision_reason = clean_reason
-        cr.approval_channel = self._clean(approval_channel) if approval_channel else ""
-        cr.human_signoff_ref = self._clean(human_signoff_ref) if human_signoff_ref else ""
-        history_details: dict[str, Any] = {"reason": clean_reason}
-        if cr.approval_channel:
-            history_details["approval_channel"] = cr.approval_channel
-        if cr.human_signoff_ref:
-            history_details["human_signoff_ref"] = cr.human_signoff_ref
-        cr.record_history(cr.decision_actor, "CR_APPROVED", history_details)
+        write_cr_audit(cr, record, action="CR_APPROVED")
         self.storage.save(cr)
         self._emit(
             EventType.TICKET_TRANSITIONED,
@@ -622,13 +659,69 @@ class TicketManager:
         )
         return cr
 
+    def _authorize_type1_cr(
+        self,
+        cr: ChangeRequest,
+        *,
+        credential: ApprovalCredential | None,
+        entry_point: EntryPoint,
+        claimed_name: str,
+        claimed_signoff: str,
+        reason: str,
+        now: datetime | None,
+        credential_source: CredentialSource,
+        approver_unavailable: bool,
+    ) -> ApprovalAuditRecord:
+        """Single call site of the Approval_Guard for CRs. Returns the accepted audit record,
+        or records the denial (history, save, APPROVAL_DENIED event) and raises."""
+        guard = self.approval_guard or ApprovalGuard(None)
+        decision = guard.authorize(
+            cr_approval_request(cr),
+            credential,
+            entry_point=entry_point,
+            claimed_name=claimed_name,
+            claimed_signoff=claimed_signoff,
+            reason=reason,
+            now=now,
+            credential_source=credential_source,
+            approver_unavailable=approver_unavailable,
+        )
+        if decision.accepted:
+            return decision.audit
+        write_cr_audit(cr, decision.audit, action="CR_APPROVAL_DENIED")
+        self.storage.save(cr)
+        checkpoint_id = f"cr-{cr.ticket_id.lower()}"
+        self._emit(
+            EventType.APPROVAL_DENIED,
+            cr,
+            {
+                "checkpoint_id": checkpoint_id,
+                "entry_point": entry_point,
+                "denial_reason": decision.denial_reason,
+                "status": cr.status.value,
+            },
+        )
+        raise HumanApprovalRequiredError(
+            f"Type-1 CR '{cr.ticket_id}' approval denied by Approval_Guard: {decision.denial_reason}.",
+            details={
+                "ticket_id": cr.ticket_id,
+                "checkpoint_id": checkpoint_id,
+                "denial_reason": decision.denial_reason,
+                "status": cr.status.value,
+            },
+        )
+
     def reject_cr(
         self,
         ticket_id: str,
         reason: str,
         *,
-        actor: str = "Lead",
+        entry_point: EntryPoint = "cli",
+        claimed_name: str = "",
+        now: datetime | None = None,
     ) -> ChangeRequest:
+        """Rejects a CR. No credential is needed; the audit record is `rejected`,
+        identity `unknown` (no default actor)."""
         cr = self.storage.get_cr(ticket_id)
         if cr is None:
             raise ValueError(f"Change Request '{ticket_id}' not found.")
@@ -644,9 +737,11 @@ class TicketManager:
 
         prev_status = cr.status
         cr.status = CRStatus.REJECTED
-        cr.decision_actor = self._clean(actor) or "Lead"
         cr.decision_reason = clean_reason
-        cr.record_history(cr.decision_actor, "CR_REJECTED", {"reason": clean_reason})
+        record = build_audit_record(
+            outcome="rejected", entry_point=entry_point, claimed_name=claimed_name, reason=clean_reason, now=now
+        )
+        write_cr_audit(cr, record, action="CR_REJECTED")
         self.storage.save(cr)
         self._emit(
             EventType.TICKET_TRANSITIONED,

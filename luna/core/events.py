@@ -30,6 +30,7 @@ class EventType(str, Enum):
     KB_UNIT_UPSERTED = "kb_unit_upserted"
     KB_PROPOSAL_CREATED = "kb_proposal_created"
     KB_DRIFT_DETECTED = "kb_drift_detected"
+    APPROVAL_DENIED = "approval_denied"
 
 
 class BaseEvent(BaseModel):

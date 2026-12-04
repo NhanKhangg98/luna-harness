@@ -21,6 +21,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from luna.adapters.mcp.security import WorkspaceGuard, mcp_error, mcp_ok, sanitize_for_mcp
+from luna.core.errors import HumanApprovalRequiredError
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.kb import KBSearchRequest, SQLiteKBStore, build_context_pack
 from luna.core.persistence import SessionStorage
@@ -413,18 +414,13 @@ class LunaMCPService:
                     self._emit_invocation("luna_ticket_manage", cr.session_id, ok=True)
                     return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
                 if act == "approve":
-                    # CRITICAL SECURITY GUARD (R1 / A-01): allow_type1_approval MUST remain False on MCP!
-                    cr = self.ticket_manager.approve_cr(
-                        ticket_id,
-                        reason=reason,
-                        actor="MCPAdapter",
-                        allow_type1_approval=False,
-                        approval_channel="mcp",
-                    )
+                    # CRITICAL SECURITY GUARD (R1 / A-01): MCP never carries a credential; the
+                    # Approval_Guard denies every Type-1 approval with entry_point="mcp".
+                    cr = self.ticket_manager.approve_cr(ticket_id, reason=reason, entry_point="mcp")
                     self._emit_invocation("luna_ticket_manage", cr.session_id, ok=True)
                     return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
                 if act == "reject":
-                    cr = self.ticket_manager.reject_cr(ticket_id, reason=reason, actor="MCPAdapter")
+                    cr = self.ticket_manager.reject_cr(ticket_id, reason=reason, entry_point="mcp")
                     self._emit_invocation("luna_ticket_manage", cr.session_id, ok=True)
                     return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
                 if act == "apply":
@@ -502,7 +498,7 @@ class LunaMCPService:
                 hint="Use 'cr' or 'bug'.",
                 dlp=self.dlp,
             )
-        except PermissionError as err:
+        except HumanApprovalRequiredError as err:
             self._emit_invocation("luna_ticket_manage", session_id, ok=False)
             return mcp_error(
                 "HUMAN_APPROVAL_REQUIRED",

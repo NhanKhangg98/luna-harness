@@ -420,7 +420,7 @@ def cr_approve(
 def cr_reject(
     ticket_id: str = typer.Argument(..., help="Mã CR cần từ chối"),
     reason: str = typer.Option(..., "--reason", "-r", help="Lý do từ chối"),
-    actor: str = typer.Option("Lead", "--actor", help="Người từ chối"),
+    actor: str | None = typer.Option(None, "--actor", help="Tên tự khai của người từ chối (chỉ ghi vào trường tự khai)"),
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Từ chối Change Request."""
@@ -428,7 +428,7 @@ def cr_reject(
         print_banner()
     manager = TicketManager(storage=TicketStorage(), session_storage=SessionStorage())
     try:
-        cr = manager.reject_cr(ticket_id, reason=reason, actor=actor)
+        cr = manager.reject_cr(ticket_id, reason=reason, entry_point="cli", claimed_name=actor or "")
     except ValueError as err:
         _fail(str(err), json_output=json_output)
 

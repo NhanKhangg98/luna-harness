@@ -9,7 +9,10 @@ import pytest
 from typer.testing import CliRunner
 
 from luna.cli import app
+from luna.core.errors import HumanApprovalRequiredError
 from luna.core.persistence import SessionStorage
+from luna.core.security.approval_guard import ApprovalGuard
+from luna.core.security.approval_requests import cr_approval_request
 from luna.core.state import PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.tickets import BugSeverity, DoorType, TicketManager, TicketStorage
 
@@ -182,8 +185,9 @@ def test_cr_cross_lock_blocks_unverified_or_failed_session(tmp_path: Path) -> No
         manager.approve_cr(cr_b.ticket_id, "Trying to approve failed")
 
 
-def test_cr_cross_lock_blocks_critical_bug_but_allows_low_bug(tmp_path: Path) -> None:
+def test_cr_cross_lock_blocks_critical_bug_but_allows_low_bug(tmp_path: Path, signing_kit) -> None:
     sessions, _, manager = _setup_managers(tmp_path)
+    manager.approval_guard = ApprovalGuard(signing_kit.approver)
     sessions.save(
         SessionState(
             session_id="sess-verified",
@@ -216,7 +220,14 @@ def test_cr_cross_lock_blocks_critical_bug_but_allows_low_bug(tmp_path: Path) ->
     manager.verify_bug(crit_bug.ticket_id, evidence="pytest 100% pass")
     manager.close_bug(crit_bug.ticket_id)
 
-    approved = manager.approve_cr(cr.ticket_id, "Critical bug resolved, Owner approves")
+    # cũ -> mới (task 4.2): cũ duyệt Type-1 không cần gì sau khi đóng bug; mới cần credential.
+    # Các ValueError của cross-lock ở trên giữ nguyên vì tiền điều kiện được kiểm trước guard.
+    with pytest.raises(HumanApprovalRequiredError):
+        manager.approve_cr(cr.ticket_id, "Critical bug resolved, no credential")
+    credential = signing_kit.approver.issue(
+        cr_approval_request(manager.storage.get_cr(cr.ticket_id)), ttl_seconds=300
+    )
+    approved = manager.approve_cr(cr.ticket_id, "Critical bug resolved, Owner approves", credential=credential)
     assert approved.status.value == "APPROVED"
     applied = manager.apply_cr(cr.ticket_id)
     assert applied.status.value == "APPLIED"

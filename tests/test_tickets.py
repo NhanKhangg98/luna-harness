@@ -10,8 +10,11 @@ import pytest
 from typer.testing import CliRunner
 
 from luna.cli import app
+from luna.core.errors import HumanApprovalRequiredError
 from luna.core.events import EventBus, EventType
 from luna.core.persistence import SessionStorage
+from luna.core.security.approval_guard import ApprovalGuard
+from luna.core.security.approval_requests import cr_approval_request
 from luna.core.state import SessionState
 from luna.core.tickets import (
     BugSeverity,
@@ -26,18 +29,22 @@ from luna.core.tickets import (
 runner = CliRunner()
 
 
-def _make_env(tmp_path: Path) -> tuple[SessionStorage, TicketStorage, EventBus, TicketManager, SessionState]:
+def _make_env(
+    tmp_path: Path, guard: ApprovalGuard | None = None
+) -> tuple[SessionStorage, TicketStorage, EventBus, TicketManager, SessionState]:
     sess_storage = SessionStorage(storage_dir=tmp_path / "sessions")
     ticket_storage = TicketStorage(tickets_dir=tmp_path / "tickets")
     bus = EventBus()
-    manager = TicketManager(storage=ticket_storage, event_bus=bus, session_storage=sess_storage)
+    manager = TicketManager(
+        storage=ticket_storage, event_bus=bus, session_storage=sess_storage, approval_guard=guard
+    )
     session = SessionState(session_id="sess-cr-01", title="Test v0.3 Session")
     sess_storage.save(session)
     return sess_storage, ticket_storage, bus, manager, session
 
 
-def test_cr_type1_full_lifecycle_and_spec_version_bump(tmp_path: Path) -> None:
-    sess_storage, ticket_storage, bus, manager, session = _make_env(tmp_path)
+def test_cr_type1_full_lifecycle_and_spec_version_bump(tmp_path: Path, signing_kit) -> None:
+    sess_storage, ticket_storage, bus, manager, session = _make_env(tmp_path, ApprovalGuard(signing_kit.approver))
 
     cr = manager.create_cr(
         title="Add OAuth2 PKCE",
@@ -55,9 +62,17 @@ def test_cr_type1_full_lifecycle_and_spec_version_bump(tmp_path: Path) -> None:
     )
     assert assessed.status == CRStatus.HITL_PENDING
 
-    approved = manager.approve_cr("CR-001", reason="Owner reviewed security benefits.", actor="Lukas")
+    # cũ -> mới (task 4.2): cũ duyệt Type-1 chỉ với actor="Lukas" và decision_actor == "Lukas";
+    # mới cần credential, decision_actor là nhãn khoá đã kiểm, "Lukas" nằm ở decision_claimed_name.
+    credential = signing_kit.approver.issue(cr_approval_request(assessed), ttl_seconds=300)
+    approved = manager.approve_cr(
+        "CR-001", reason="Owner reviewed security benefits.", credential=credential, claimed_name="Lukas"
+    )
     assert approved.status == CRStatus.APPROVED
-    assert approved.decision_actor == "Lukas"
+    assert approved.decision_actor == "lukas"
+    assert approved.decision_claimed_name == "Lukas"
+    assert approved.approval_channel == "signed_key"
+    assert approved.history[-1]["details"]["key_fingerprint"] == signing_kit.fingerprint
 
     applied = manager.apply_cr("CR-001")
     assert applied.status == CRStatus.APPLIED
@@ -81,8 +96,13 @@ def test_cr_type2_direct_approve_after_assess(tmp_path: Path) -> None:
     assessed = manager.assess_cr(cr.ticket_id, impact_summary="Zero contract change.")
     assert assessed.status == CRStatus.IMPACT_ASSESSED
 
-    approved = manager.approve_cr(cr.ticket_id, reason="Low risk internal refactor.", allow_type1_approval=False)
+    # cũ -> mới (task 4.2): cũ truyền allow_type1_approval=False; mới không còn tham số này,
+    # Type-2 duyệt không cần credential và audit ghi unverified.
+    approved = manager.approve_cr(cr.ticket_id, reason="Low risk internal refactor.")
     assert approved.status == CRStatus.APPROVED
+    assert approved.decision_actor == "unknown"
+    assert approved.approval_channel == "cli_unverified"
+    assert approved.history[-1]["details"]["identity_verification"] == "unverified"
 
 
 def test_bug_full_lifecycle_and_evidence_gate(tmp_path: Path) -> None:
@@ -122,8 +142,8 @@ def test_validate_ticket_id_blocks_traversal_and_malformed(bad_id: str) -> None:
         validate_ticket_id(bad_id)
 
 
-def test_cr_adversarial_transitions_and_mcp_type1_approval_block(tmp_path: Path) -> None:
-    _, _, _, manager, _ = _make_env(tmp_path)
+def test_cr_adversarial_transitions_and_mcp_type1_approval_block(tmp_path: Path, signing_kit) -> None:
+    _, ticket_storage, _, manager, _ = _make_env(tmp_path, ApprovalGuard(signing_kit.approver))
     cr = manager.create_cr("Schema breaking change", "Drop legacy column.", door_type=DoorType.TYPE_1)
 
     # Cannot approve directly from OPEN (skipping assess)
@@ -136,15 +156,25 @@ def test_cr_adversarial_transitions_and_mcp_type1_approval_block(tmp_path: Path)
 
     manager.assess_cr(cr.ticket_id, impact_summary="Breaks old snapshots.")
 
-    # Automated/MCP channel MUST be blocked from approving Type-1 CR (R1)
-    with pytest.raises(PermissionError, match="HUMAN_APPROVAL_REQUIRED"):
-        manager.approve_cr(cr.ticket_id, reason="Self-approved by agent", allow_type1_approval=False)
+    # cũ -> mới (task 4.2): cũ PermissionError khi allow_type1_approval=False rồi duyệt Type-1 không cần gì;
+    # mới HumanApprovalRequiredError với entry_point="mcp", không credential cũng bị từ chối,
+    # có credential mới được duyệt.
+    credential = signing_kit.approver.issue(cr_approval_request(ticket_storage.get_cr(cr.ticket_id)), ttl_seconds=300)
+    with pytest.raises(HumanApprovalRequiredError) as mcp_err:
+        manager.approve_cr(cr.ticket_id, reason="Self-approved by agent", entry_point="mcp", credential=credential)
+    assert mcp_err.value.code == "HUMAN_APPROVAL_REQUIRED"
+    assert mcp_err.value.details["denial_reason"] == "ENTRY_POINT_FORBIDDEN"
+
+    with pytest.raises(HumanApprovalRequiredError) as cli_err:
+        manager.approve_cr(cr.ticket_id, reason="No credential")
+    assert cli_err.value.details["denial_reason"] == "CREDENTIAL_MISSING"
+    assert ticket_storage.get_cr(cr.ticket_id).status == CRStatus.HITL_PENDING
 
     # Empty approval reason rejected
     with pytest.raises(ValueError, match="reason"):
         manager.approve_cr(cr.ticket_id, reason="   ")
 
-    manager.approve_cr(cr.ticket_id, reason="Human signed off")
+    manager.approve_cr(cr.ticket_id, reason="Human signed off", credential=credential)
     manager.apply_cr(cr.ticket_id)
 
     # Cannot reject terminal APPLIED CR
