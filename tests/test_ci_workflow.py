@@ -1,4 +1,4 @@
-﻿"""Kiá»ƒm workflow CI báº±ng vÄƒn báº£n (khÃ´ng cáº§n thÆ° viá»‡n YAML) â€” YÃªu cáº§u 12 (D18)."""
+"""Kiá»ƒm workflow CI báº±ng vÄƒn báº£n (khÃ´ng cáº§n thÆ° viá»‡n YAML) â€” YÃªu cáº§u 12 (D18)."""
 
 from __future__ import annotations
 
@@ -82,3 +82,8 @@ def test_help_and_version_exit_zero_under_cp1252():
             check=False,
         )
         assert proc.returncode == 0, (args, proc.stderr.decode("cp1252", "replace"))
+
+def test_ci_runs_complexity_ratchet():
+    text = _text()
+    assert 'scripts/complexity_ratchet.py' in text
+    assert _pos("ruff check luna tests") < _pos("scripts/complexity_ratchet.py") < _pos("mypy luna")

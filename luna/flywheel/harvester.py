@@ -33,7 +33,7 @@ class GoldenDataHarvester:
         self.require_execution_evidence = require_execution_evidence
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
-    def is_session_golden(self, session: SessionState) -> tuple[bool, str]:
+    def is_session_golden(self, session: SessionState) -> tuple[bool, str]:  # noqa: C901, PLR0912  # listed in complexity-baseline.json
         """Validates if a session meets strict quality & anti-model-collapse criteria (H8)."""
         # 0. Reject synthetic / offline demo sessions
         if session.artifacts.get("synthetic") or getattr(session, "is_synthetic", False):

@@ -40,7 +40,7 @@ class PlanningSpec(BaseModel):
     edge_cases: list[str] = Field(default_factory=list)
     definition_of_done: list[str] = Field(default_factory=list)
 
-    def to_markdown(self) -> str:
+    def to_markdown(self) -> str:  # noqa: PLR0912  # listed in complexity-baseline.json
         """Formats the planning specification into a comprehensive Markdown artifact."""
         lines = [
             f"# 📐 Kế Hoạch Kỹ Thuật (Technical Spec) — {self.feature_name}",

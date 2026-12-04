@@ -375,7 +375,7 @@ class LunaMCPService:
     # ------------------------------------------------------------------
     # Tool 5: luna_ticket_manage (Type-1 CR approval strictly blocked!)
     # ------------------------------------------------------------------
-    def ticket_manage(
+    def ticket_manage(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
         self,
         ticket_kind: str,
         action: str,
@@ -521,21 +521,25 @@ class LunaMCPService:
             )
         except HumanApprovalRequiredError as err:
             self._emit_invocation("luna_ticket_manage", session_id, ok=False)
-            checkpoint_id = str(err.details.get("checkpoint_id") or f"cr-{ticket_id.strip().lower()}")
-            return mcp_error(
-                "HUMAN_APPROVAL_REQUIRED",
-                str(err),
-                hint=TYPE1_MCP_GUIDANCE,
-                dlp=self.dlp,
-                fields={
-                    "checkpoint_id": checkpoint_id,
-                    "status": "HITL_PENDING",
-                    "required_role": TYPE1_REQUIRED_ROLE,
-                },
-            )
+            return self._type1_denial(err, ticket_id)
         except ValueError as err:
             self._emit_invocation("luna_ticket_manage", session_id, ok=False)
             return mcp_error("TICKET_GUARD_BLOCKED", str(err), dlp=self.dlp)
+
+    def _type1_denial(self, err: HumanApprovalRequiredError, ticket_id: str) -> str:
+        """Envelope for a refused Type-1 approval: names the checkpoint, status and required role."""
+        checkpoint_id = str(err.details.get("checkpoint_id") or f"cr-{ticket_id.strip().lower()}")
+        return mcp_error(
+            "HUMAN_APPROVAL_REQUIRED",
+            str(err),
+            hint=TYPE1_MCP_GUIDANCE,
+            dlp=self.dlp,
+            fields={
+                "checkpoint_id": checkpoint_id,
+                "status": "HITL_PENDING",
+                "required_role": TYPE1_REQUIRED_ROLE,
+            },
+        )
 
     # ------------------------------------------------------------------
     # Tool 6: luna_sast_scan (workspace_root confined, .py only)
@@ -669,21 +673,7 @@ class LunaMCPService:
                 return mcp_error("NOT_FOUND", f"Fail-Closed: Session '{session_id}' does not exist.", dlp=self.dlp)
 
         test_dir_id = baseline_object_id(target_dir, self.guard.workspace_root)
-        stored: dict[str, Any] | None = None
-        if target_session is not None:
-            if target_session.artifacts.get("baseline_test_suite_hash"):
-                stored = {
-                    "suite_hash": target_session.artifacts.get("baseline_test_suite_hash"),
-                    "files_map": target_session.artifacts.get("baseline_test_files_map") or {},
-                    "signature": target_session.artifacts.get("baseline_test_signature"),
-                }
-        else:
-            default_file = self.guard.workspace_root / ".luna" / "test_baseline.json"
-            if default_file.is_file():
-                try:
-                    stored = json.loads(default_file.read_text(encoding="utf-8"))
-                except (json.JSONDecodeError, OSError):
-                    stored = {"suite_hash": "", "signature": None}
+        stored = self._load_stored_baseline(target_session)
 
         if not stored or not stored.get("suite_hash"):
             self._emit_invocation("luna_verify_tests", session_id, ok=False)
@@ -747,6 +737,24 @@ class LunaMCPService:
 
         self._emit_invocation("luna_verify_tests", session_id, ok=check.is_valid)
         return mcp_ok(check.model_dump(mode="json"), self.dlp)
+
+    def _load_stored_baseline(self, target_session: SessionState | None) -> dict[str, Any] | None:
+        """Signed baseline from the session artifacts, or from `.luna/test_baseline.json` without a session."""
+        if target_session is not None:
+            if not target_session.artifacts.get("baseline_test_suite_hash"):
+                return None
+            return {
+                "suite_hash": target_session.artifacts.get("baseline_test_suite_hash"),
+                "files_map": target_session.artifacts.get("baseline_test_files_map") or {},
+                "signature": target_session.artifacts.get("baseline_test_signature"),
+            }
+        default_file = self.guard.workspace_root / ".luna" / "test_baseline.json"
+        if not default_file.is_file():
+            return None
+        try:
+            return json.loads(default_file.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return {"suite_hash": "", "signature": None}
 
     # ------------------------------------------------------------------
     # Tool 8: luna_kb_search (strictly read-only 4-Tier System Judgment KB)

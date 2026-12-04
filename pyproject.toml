@@ -66,6 +66,10 @@ external = ["BLE001", "SIM115"]
 [tool.ruff.lint.mccabe]
 max-complexity = 15
 
+[tool.ruff.lint.per-file-ignores]
+# Size and complexity limits apply to the package, not to test code.
+"tests/**" = ["C901", "PLR0912", "PLR0915"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

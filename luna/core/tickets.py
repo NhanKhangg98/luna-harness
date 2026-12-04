@@ -390,7 +390,7 @@ class TicketManager:
         self._emit(EventType.TICKET_CREATED, created, {"status": created.status.value, "door_type": created.door_type.value})
         return created
 
-    def bind_session(
+    def bind_session(  # noqa: PLR0912  # listed in complexity-baseline.json
         self,
         ticket_id: str,
         session_id: str,

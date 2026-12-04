@@ -31,7 +31,7 @@ class SecurityScanner:
     def __init__(self) -> None:
         self.dependency_audit = DependencyRegistryAudit()
 
-    def scan_code(
+    def scan_code(  # noqa: PLR0912  # listed in complexity-baseline.json
         self,
         code_str: str,
         license_spdx: str = "MIT",

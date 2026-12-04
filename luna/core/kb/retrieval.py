@@ -124,7 +124,7 @@ def _hit_token_cost(hit: KBSearchHit) -> int:
     return estimate_tokens(combined) + 12
 
 
-def build_context_pack(
+def build_context_pack(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
     store: BaseKBStore,
     request: KBSearchRequest,
     *,

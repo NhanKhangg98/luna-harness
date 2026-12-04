@@ -39,6 +39,10 @@ jobs:
         shell: bash
         run: '"$VENV_PY" -m ruff check luna tests'
 
+      - name: Complexity ratchet
+        shell: bash
+        run: '"$VENV_PY" scripts/complexity_ratchet.py'
+
       - name: Type check (mypy)
         shell: bash
         run: '"$VENV_PY" -m mypy luna'

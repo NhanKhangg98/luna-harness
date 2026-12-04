@@ -447,7 +447,7 @@ class DeliveryManager(BaseAgent):
         session.rework_history.extend([r.model_dump() for r in phase_rounds])
         return planning_spec, plan_verdict, False, phase_rounds
 
-    async def execute(self, payload: dict[str, Any], session_id: str) -> SessionState:
+    async def execute(self, payload: dict[str, Any], session_id: str) -> SessionState:  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
         """Runs (or resumes from checkpoint) the orchestrated delivery governance pipeline."""
         raw_requirement = str(payload.get("requirement", ""))
         clean_requirement = self.dlp.sanitize(raw_requirement).clean_text

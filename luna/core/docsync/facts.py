@@ -90,7 +90,7 @@ def _typer_command_name(func: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.
     return name
 
 
-def extract_cli_commands(root: Path) -> list[str]:
+def extract_cli_commands(root: Path) -> list[str]:  # noqa: C901, PLR0912  # listed in complexity-baseline.json
     cli_tree = _parse(root, CLI_FILE)
 
     # Group mapping from `app.add_typer(VAR, name="group")` in cli.py.

@@ -6,7 +6,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import typer
 from dotenv import load_dotenv
@@ -172,7 +172,7 @@ def version() -> None:
 
 
 @app.command()
-def doctor() -> None:
+def doctor() -> None:  # noqa: PLR0915  # listed in complexity-baseline.json
     """Pre-flight system verification (real checks — eliminates O-05 false sense of control)."""
     import sys
 
@@ -415,8 +415,39 @@ def intake(
         raise typer.Exit(code=exit_code)
 
 
+def _apply_self_eval_outcome(session: SessionState, result: IntakeAnalysisResult, threshold: float) -> None:
+    """`luna evaluate`: PASS stops at the unverified self-evaluated HITL checkpoint; FAIL fails the session."""
+    if result.verdict.value == "PASS":
+        checkpoint = HITLCheckpoint(
+            checkpoint_id=f"intake-self-eval-{session.session_id}",
+            phase=PhaseName.INTAKE.value,
+            gate_type="intake_self_evaluated",
+            title="B0 Intake Self-Evaluated (Unverified) — Chờ Owner Xác Nhận",
+            description=(
+                f"Phiên '{session.session_id}' đạt {result.weighted_score:.2f}/{threshold:.2f} qua `luna evaluate` "
+                "(chưa qua Blind Reviewer độc lập). Dừng tại HITL_PENDING — chỉ mở khóa Gate 2 sau khi Owner xác nhận "
+                "hoặc chạy `luna run` qua Blind Reviewer."
+            ),
+        )
+        session.status = PipelineStatus.HITL_PENDING
+        session.pending_checkpoint = checkpoint.model_dump()
+    elif result.verdict.value == "FAIL":
+        session.status = PipelineStatus.FAILED
+        session.pending_checkpoint = None
+    else:
+        session.status = PipelineStatus.RUNNING
+        session.pending_checkpoint = None
+
+
+def _carry_existing_revision(storage: SessionStorage, session: SessionState) -> None:
+    """Overwriting an existing session on purpose: adopt its current revision so the save is accepted."""
+    existing_session = storage.get(session.session_id)
+    if existing_session is not None:
+        session.revision = existing_session.revision
+
+
 @app.command()
-def evaluate(
+def evaluate(  # noqa: PLR0915  # listed in complexity-baseline.json
     payload: str = typer.Argument(
         ...,
         help="Chuỗi JSON hoặc đường dẫn file .json chứa dữ liệu trích xuất 6 chiều từ Antigravity/Native Agent",
@@ -499,9 +530,7 @@ def evaluate(
 
     # Deliberate overwrite of an existing session: carry its current revision, read after
     # bind_session (which may itself save the session) (task 7.4).
-    existing_session = storage.get(session.session_id)
-    if existing_session is not None:
-        session.revision = existing_session.revision
+    _carry_existing_revision(storage, session)
 
     event_bus = create_session_event_bus(storage, lambda: session.session_id)
     event_bus.subscribe(console_event_listener)
@@ -523,26 +552,7 @@ def evaluate(
         "trust_level": SessionTrustLevel.SELF_EVALUATED.value,
         "verified": False,
     }
-    if result.verdict.value == "PASS":
-        checkpoint = HITLCheckpoint(
-            checkpoint_id=f"intake-self-eval-{session.session_id}",
-            phase=PhaseName.INTAKE.value,
-            gate_type="intake_self_evaluated",
-            title="B0 Intake Self-Evaluated (Unverified) — Chờ Owner Xác Nhận",
-            description=(
-                f"Phiên '{session.session_id}' đạt {result.weighted_score:.2f}/{threshold:.2f} qua `luna evaluate` "
-                "(chưa qua Blind Reviewer độc lập). Dừng tại HITL_PENDING — chỉ mở khóa Gate 2 sau khi Owner xác nhận "
-                "hoặc chạy `luna run` qua Blind Reviewer."
-            ),
-        )
-        session.status = PipelineStatus.HITL_PENDING
-        session.pending_checkpoint = checkpoint.model_dump()
-    elif result.verdict.value == "FAIL":
-        session.status = PipelineStatus.FAILED
-        session.pending_checkpoint = None
-    else:
-        session.status = PipelineStatus.RUNNING
-        session.pending_checkpoint = None
+    _apply_self_eval_outcome(session, result, threshold)
 
     session.log_action(
         "NativeScaffold",
@@ -576,7 +586,7 @@ def evaluate(
 
 
 @app.command()
-def sessions(
+def sessions(  # noqa: PLR0912  # listed in complexity-baseline.json
     delete: str | None = typer.Option(
         None,
         "--delete",
@@ -701,7 +711,7 @@ def _format_telemetry_line(summary: dict) -> str:
 
 
 @app.command()
-def show(
+def show(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
     session_id: str = typer.Argument(..., help="Session ID cần xem chi tiết"),
     debate: bool = typer.Option(False, "--debate", "-d", help="Hiển thị chi tiết biên bản phản biện và các vòng rework"),
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
@@ -840,6 +850,49 @@ def _render_pipeline_outcome(session: SessionState, save_plan: Path | None = Non
     return 0
 
 
+async def _drive_interactive_hitl(
+    manager: DeliveryManager,
+    storage: SessionStorage,
+    sess: SessionState,
+    target_session_id: str,
+    approver,
+) -> SessionState:
+    """`luna run -i`: asks the user at each HITL checkpoint until the session leaves HITL_PENDING."""
+    while sess.status == PipelineStatus.HITL_PENDING:
+        _display_hitl_checkpoint(sess)
+        choice = typer.prompt("\nChọn hành động [approve / feedback / reject]", default="feedback").strip().lower()
+        if choice in ("a", "approve"):
+            reason = typer.prompt("Lý do phê duyệt / override (bắt buộc cho audit trail)")
+            attempt: CredentialAttempt | None = None
+            if session_is_type1_pending(sess):
+                attempt = obtain_credential(
+                    session_approval_request(sess), token_option=None, approver=approver
+                )
+            try:
+                sess = await manager.resolve_hitl(
+                    target_session_id,
+                    HITLAction.APPROVE,
+                    reason=reason,
+                    credential=attempt.credential if attempt else None,
+                    entry_point="cli",
+                    credential_source=attempt.source if attempt else "signed_key",
+                    approver_unavailable=attempt.unavailable if attempt else False,
+                    resume=True,
+                )
+            except HumanApprovalRequiredError as denied:
+                console.print(f"[bold red]❌ {denial_text(denied, attempt)}[/bold red]", highlight=False)
+                reloaded = storage.get(target_session_id)
+                if reloaded is not None:
+                    sess = reloaded
+        elif choice in ("r", "reject"):
+            reason = typer.prompt("Lý do từ chối / hủy phiên", default="Hủy bởi Lead")
+            sess = await manager.resolve_hitl(target_session_id, HITLAction.REJECT, reason=reason, resume=False)
+        else:
+            fb = typer.prompt("Nhập thông tin bổ sung / chỉ thị sửa cho Agent")
+            sess = await manager.resolve_hitl(target_session_id, HITLAction.FEEDBACK, feedback=fb, resume=True)
+    return sess
+
+
 @app.command()
 def run(
     requirement: str = typer.Argument(
@@ -919,38 +972,8 @@ def run(
                 sess.parent_session_id = supersede.strip()
             storage.save(sess)
 
-        while interactive and sess.status == PipelineStatus.HITL_PENDING:
-            _display_hitl_checkpoint(sess)
-            choice = typer.prompt("\nChọn hành động [approve / feedback / reject]", default="feedback").strip().lower()
-            if choice in ("a", "approve"):
-                reason = typer.prompt("Lý do phê duyệt / override (bắt buộc cho audit trail)")
-                attempt: CredentialAttempt | None = None
-                if session_is_type1_pending(sess):
-                    attempt = obtain_credential(
-                        session_approval_request(sess), token_option=None, approver=approver
-                    )
-                try:
-                    sess = await manager.resolve_hitl(
-                        target_session_id,
-                        HITLAction.APPROVE,
-                        reason=reason,
-                        credential=attempt.credential if attempt else None,
-                        entry_point="cli",
-                        credential_source=attempt.source if attempt else "signed_key",
-                        approver_unavailable=attempt.unavailable if attempt else False,
-                        resume=True,
-                    )
-                except HumanApprovalRequiredError as denied:
-                    console.print(f"[bold red]❌ {denial_text(denied, attempt)}[/bold red]", highlight=False)
-                    reloaded = storage.get(target_session_id)
-                    if reloaded is not None:
-                        sess = reloaded
-            elif choice in ("r", "reject"):
-                reason = typer.prompt("Lý do từ chối / hủy phiên", default="Hủy bởi Lead")
-                sess = await manager.resolve_hitl(target_session_id, HITLAction.REJECT, reason=reason, resume=False)
-            else:
-                fb = typer.prompt("Nhập thông tin bổ sung / chỉ thị sửa cho Agent")
-                sess = await manager.resolve_hitl(target_session_id, HITLAction.FEEDBACK, feedback=fb, resume=True)
+        if interactive:
+            sess = await _drive_interactive_hitl(manager, storage, sess, target_session_id, approver)
         return sess
 
     try:
@@ -1427,51 +1450,17 @@ def break_command(
 
     if not json_output:
         _print_breaker_report(report, sast_findings, threshold=threshold, rules_checked=rules_checked, groups_text=groups_text)
-
-    if not json_output and sast_findings:
-        table = Table(title="⚠️ LỖ HỔNG BẢO MẬT PHÁT HIỆN QUA SAST")
-        table.add_column("Mức Độ", style="bold")
-        table.add_column("Mã Lỗi", style="yellow")
-        table.add_column("Dòng", justify="right")
-        table.add_column("Tiêu Đề", style="white")
-        table.add_column("Khuyến Nghị", style="dim")
-
-        for f in sast_findings:
-            sev_color = "red" if f.severity == "CRITICAL" else ("yellow" if f.severity == "HIGH" else "cyan")
-            table.add_row(
-                f"[{sev_color}]{f.severity}[/{sev_color}]",
-                f.rule_id,
-                str(f.line_number) if f.line_number else "-",
-                f.title,
-                f.recommendation,
-            )
-        console.print(table)
-    elif not json_output:
-        console.print(
-            f"[green]✨ Không phát hiện theo {rules_checked} rule đã kiểm ({groups_text}). "
-            "Đây là bộ rule regex/AST giới hạn, không phải bảo đảm an toàn tuyệt đối.[/green]"
-        )
+        _print_sast_findings(sast_findings, rules_checked=rules_checked, groups_text=groups_text)
 
     if target_storage and target_session:
-        dlp = ZeroTrustDLP()
-        target_session.artifacts["breaker_report"] = _dlp_sanitize_data(report.model_dump(), dlp)
-        record_gate_result(
+        _attach_breaker_report(
+            target_storage,
             target_session,
-            "Adversarial_Breaker_Gate",
-            {"score": report.robustness_score, "threshold": threshold, "target": file_path.name},
-            verdict=report.verdict,
-            score=report.robustness_score,
+            report,
+            target_name=file_path.name,
             threshold=threshold,
-            sink=functools.partial(target_storage.append_event, target_session.session_id),
+            json_output=json_output,
         )
-        target_session.log_action(
-            "BreakerCLI",
-            "BREAKER_REPORT_ATTACHED",
-            {"target": file_path.name, "score": report.robustness_score, "verdict": report.verdict},
-        )
-        saved_path = target_storage.save(target_session)
-        if not json_output:
-            console.print(f"[green]📎 Đã đính kèm breaker_report vào phiên {target_session.session_id} ({saved_path})[/green]")
 
     if save_report:
         save_report.parent.mkdir(parents=True, exist_ok=True)
@@ -1497,6 +1486,63 @@ def break_command(
 
     if report.verdict == "FAIL":
         raise typer.Exit(code=1)
+
+
+def _print_sast_findings(sast_findings, *, rules_checked: int, groups_text: str) -> None:
+    """Prints the SAST findings table, or the scope statement when nothing was found."""
+    if not sast_findings:
+        console.print(
+            f"[green]✨ Không phát hiện theo {rules_checked} rule đã kiểm ({groups_text}). "
+            "Đây là bộ rule regex/AST giới hạn, không phải bảo đảm an toàn tuyệt đối.[/green]"
+        )
+        return
+    table = Table(title="\u26a0\ufe0f LỖ HỔNG BẢO MẬT PHÁT HIỆN QUA SAST")
+    table.add_column("Mức Độ", style="bold")
+    table.add_column("Mã Lỗi", style="yellow")
+    table.add_column("Dòng", justify="right")
+    table.add_column("Tiêu Đề", style="white")
+    table.add_column("Khuyến Nghị", style="dim")
+
+    for f in sast_findings:
+        sev_color = "red" if f.severity == "CRITICAL" else ("yellow" if f.severity == "HIGH" else "cyan")
+        table.add_row(
+            f"[{sev_color}]{f.severity}[/{sev_color}]",
+            f.rule_id,
+            str(f.line_number) if f.line_number else "-",
+            f.title,
+            f.recommendation,
+        )
+    console.print(table)
+
+
+def _attach_breaker_report(
+    storage: SessionStorage,
+    session: SessionState,
+    report,
+    *,
+    target_name: str,
+    threshold: float,
+    json_output: bool,
+) -> None:
+    """Stores the breaker report in the session, records the gate result and saves the session."""
+    session.artifacts["breaker_report"] = _dlp_sanitize_data(report.model_dump(), ZeroTrustDLP())
+    record_gate_result(
+        session,
+        "Adversarial_Breaker_Gate",
+        {"score": report.robustness_score, "threshold": threshold, "target": target_name},
+        verdict=report.verdict,
+        score=report.robustness_score,
+        threshold=threshold,
+        sink=functools.partial(storage.append_event, session.session_id),
+    )
+    session.log_action(
+        "BreakerCLI",
+        "BREAKER_REPORT_ATTACHED",
+        {"target": target_name, "score": report.robustness_score, "verdict": report.verdict},
+    )
+    saved_path = storage.save(session)
+    if not json_output:
+        console.print(f"[green]📎 Đã đính kèm breaker_report vào phiên {session.session_id} ({saved_path})[/green]")
 
 
 def _print_breaker_report(report, findings, *, threshold: float, rules_checked: int, groups_text: str) -> None:
@@ -1561,69 +1607,11 @@ def verify_tests_command(
     test_dir_id = baseline_object_id(test_dir)
 
     if normalized_action == "snapshot":
-        suite_hash = TestIntegrityGuard.compute_suite_hash(test_dir)
-        file_map = TestIntegrityGuard.get_test_files_map(test_dir)
-        print_approval_request(baseline_request(test_dir_id, suite_hash, file_map))
-        try:
-            signature = sign_baseline(wiring.make_approver(), test_dir_id, suite_hash, file_map)
-        except (ApproverUnavailableError, OSError, ValueError) as err:
-            detail = getattr(err, "message", str(err))
-            console.print(
-                f"[red]❌ Không ký được Baseline ({detail}). Không ghi gì; Baseline đang có giữ nguyên. "
-                "Cần người duyệt gõ passphrase trên console; chưa có khoá thì chạy `luna approver keygen` "
-                "rồi `luna approver register`.[/red]",
-                highlight=False,
-            )
-            raise typer.Exit(code=1) from None
-        fingerprint = signature.payload.key_fingerprint
-        signature_data = signature.model_dump(mode="json")
-        if target_storage and target_session:
-            target_session.artifacts["baseline_test_dir"] = test_dir_id
-            target_session.artifacts["baseline_test_suite_hash"] = suite_hash
-            target_session.artifacts["baseline_test_files_map"] = file_map
-            target_session.artifacts["baseline_test_signature"] = signature_data
-            target_session.log_action(
-                "TestIntegrityCLI",
-                "TEST_INTEGRITY_SNAPSHOT_SIGNED",
-                {"test_dir": test_dir_id, "suite_hash": suite_hash, "file_count": len(file_map), "key_fingerprint": fingerprint},
-            )
-            saved_path = target_storage.save(target_session)
-            console.print(
-                f"[green]🔒 Đã ký baseline SHA-256 ({len(file_map)} file test) vào phiên {target_session.session_id}:[/green] [bold]{suite_hash}[/bold]\n"
-                f"[dim]   Key_Fingerprint: {fingerprint} | File phiên: {saved_path}[/dim]"
-            )
-        else:
-            baseline_payload = {
-                "test_dir": test_dir_id,
-                "suite_hash": suite_hash,
-                "files_map": file_map,
-                "signature": signature_data,
-                "audit": {"key_fingerprint": fingerprint, "signed_at": signature.payload.issued_at},
-            }
-            atomic_write_text(baseline_file, json.dumps(baseline_payload, indent=2, ensure_ascii=False))
-            console.print(
-                f"[green]🔒 Đã ký baseline SHA-256 ({len(file_map)} file test):[/green] [bold]{suite_hash}[/bold]\n"
-                f"[dim]   Key_Fingerprint: {fingerprint} | Lưu tại: {baseline_file.resolve()}[/dim]"
-            )
+        _snapshot_signed_baseline(test_dir, test_dir_id, target_storage, target_session, baseline_file)
         return
 
     # Action: verify — only a signed baseline counts (D10).
-    stored: dict[str, Any] | None = None
-    if target_session:
-        if target_session.artifacts.get("baseline_test_suite_hash"):
-            stored = {
-                "test_dir": target_session.artifacts.get("baseline_test_dir", test_dir_id),
-                "suite_hash": target_session.artifacts.get("baseline_test_suite_hash"),
-                "files_map": target_session.artifacts.get("baseline_test_files_map") or {},
-                "signature": target_session.artifacts.get("baseline_test_signature"),
-            }
-    elif baseline_file.is_file():
-        try:
-            stored = json.loads(baseline_file.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError) as err:
-            console.print(f"[red]❌ Không đọc được file baseline {baseline_file}: {err}[/red]")
-            raise typer.Exit(code=1) from None
-
+    stored = _load_stored_baseline(target_session, baseline_file, test_dir_id)
     if not stored or not stored.get("suite_hash"):
         console.print(
             "[red]❌ Fail-closed: Chưa có baseline đã ký để đối chiếu. "
@@ -1641,56 +1629,15 @@ def verify_tests_command(
         stored.get("signature"),
     )
     if check.status != BASELINE_OK:
-        if target_storage and target_session:
-            record_gate_result(
-                target_session,
-                "Test_Integrity_Gate",
-                {"passed": False, "baseline_status": check.status, "denial_reason": check.denial_reason},
-                verdict="FAIL",
-                sink=functools.partial(target_storage.append_event, target_session.session_id),
-            )
-            target_session.log_action(
-                "TestIntegrityCLI", "TEST_INTEGRITY_BASELINE_REJECTED", {"status": check.status, "reason": check.denial_reason}
-            )
-            target_storage.save(target_session)
-        if check.status == APPROVER_KEY_NOT_REGISTERED:
-            console.print(
-                f"[bold red]🛑 {APPROVER_KEY_NOT_REGISTERED}: không có khoá công khai đã đăng ký khớp chữ ký Baseline "
-                f"({check.denial_reason}). Không kiểm được nên không có PASS. Kiểm luna-approvers.json.[/bold red]"
-            )
-        else:
-            console.print(
-                f"[bold red]🛑 {TAMPERED_BASELINE}: Baseline thiếu chữ ký, chữ ký sai hoặc nội dung đã bị sửa "
-                f"({check.denial_reason}).[/bold red]"
-            )
-        raise typer.Exit(code=1)
+        _reject_baseline(check, target_storage, target_session)
 
     result = TestIntegrityGuard.verify(
         test_dir=test_dir,
         expected_hash=str(stored.get("suite_hash")),
         expected_file_map=stored_map,
     )
-
     if target_storage and target_session:
-        record_gate_result(
-            target_session,
-            "Test_Integrity_Gate",
-            {
-                "passed": result.is_valid,
-                "expected_hash": result.expected_hash,
-                "actual_hash": result.actual_hash,
-                "tampered_files": result.tampered_files,
-                "key_fingerprint": check.key_fingerprint,
-            },
-            verdict="PASS" if result.is_valid else "FAIL",
-            sink=functools.partial(target_storage.append_event, target_session.session_id),
-        )
-        target_session.log_action(
-            "TestIntegrityCLI",
-            "TEST_INTEGRITY_VERIFIED",
-            {"passed": result.is_valid, "actual_hash": result.actual_hash, "key_fingerprint": check.key_fingerprint},
-        )
-        target_storage.save(target_session)
+        _record_integrity_verdict(result, check, target_storage, target_session)
 
     if result.is_valid:
         console.print(f"[bold green]{result.message}[/bold green]")
@@ -1705,8 +1652,158 @@ def verify_tests_command(
     raise typer.Exit(code=1)
 
 
+def _snapshot_signed_baseline(
+    test_dir: Path,
+    test_dir_id: str,
+    target_storage: SessionStorage | None,
+    target_session: SessionState | None,
+    baseline_file: Path,
+) -> None:
+    """`verify-tests snapshot`: hash the suite, have the approver sign it, store it (session or file)."""
+    suite_hash = TestIntegrityGuard.compute_suite_hash(test_dir)
+    file_map = TestIntegrityGuard.get_test_files_map(test_dir)
+    print_approval_request(baseline_request(test_dir_id, suite_hash, file_map))
+    try:
+        signature = sign_baseline(wiring.make_approver(), test_dir_id, suite_hash, file_map)
+    except (ApproverUnavailableError, OSError, ValueError) as err:
+        detail = getattr(err, "message", str(err))
+        console.print(
+            f"[red]❌ Không ký được Baseline ({detail}). Không ghi gì; Baseline đang có giữ nguyên. "
+            "Cần người duyệt gõ passphrase trên console; chưa có khoá thì chạy `luna approver keygen` "
+            "rồi `luna approver register`.[/red]",
+            highlight=False,
+        )
+        raise typer.Exit(code=1) from None
+    fingerprint = signature.payload.key_fingerprint
+    signature_data = signature.model_dump(mode="json")
+    if target_storage and target_session:
+        target_session.artifacts["baseline_test_dir"] = test_dir_id
+        target_session.artifacts["baseline_test_suite_hash"] = suite_hash
+        target_session.artifacts["baseline_test_files_map"] = file_map
+        target_session.artifacts["baseline_test_signature"] = signature_data
+        target_session.log_action(
+            "TestIntegrityCLI",
+            "TEST_INTEGRITY_SNAPSHOT_SIGNED",
+            {"test_dir": test_dir_id, "suite_hash": suite_hash, "file_count": len(file_map), "key_fingerprint": fingerprint},
+        )
+        saved_path = target_storage.save(target_session)
+        console.print(
+            f"[green]🔒 Đã ký baseline SHA-256 ({len(file_map)} file test) vào phiên {target_session.session_id}:[/green] [bold]{suite_hash}[/bold]\n"
+            f"[dim]   Key_Fingerprint: {fingerprint} | File phiên: {saved_path}[/dim]"
+        )
+        return
+    baseline_payload = {
+        "test_dir": test_dir_id,
+        "suite_hash": suite_hash,
+        "files_map": file_map,
+        "signature": signature_data,
+        "audit": {"key_fingerprint": fingerprint, "signed_at": signature.payload.issued_at},
+    }
+    atomic_write_text(baseline_file, json.dumps(baseline_payload, indent=2, ensure_ascii=False))
+    console.print(
+        f"[green]🔒 Đã ký baseline SHA-256 ({len(file_map)} file test):[/green] [bold]{suite_hash}[/bold]\n"
+        f"[dim]   Key_Fingerprint: {fingerprint} | Lưu tại: {baseline_file.resolve()}[/dim]"
+    )
+
+
+def _load_stored_baseline(
+    target_session: SessionState | None, baseline_file: Path, test_dir_id: str
+) -> dict[str, Any] | None:
+    """Reads the stored baseline from the session artifacts, or from `baseline_file` without a session."""
+    if target_session:
+        if not target_session.artifacts.get("baseline_test_suite_hash"):
+            return None
+        return {
+            "test_dir": target_session.artifacts.get("baseline_test_dir", test_dir_id),
+            "suite_hash": target_session.artifacts.get("baseline_test_suite_hash"),
+            "files_map": target_session.artifacts.get("baseline_test_files_map") or {},
+            "signature": target_session.artifacts.get("baseline_test_signature"),
+        }
+    if not baseline_file.is_file():
+        return None
+    try:
+        return json.loads(baseline_file.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as err:
+        console.print(f"[red]❌ Không đọc được file baseline {baseline_file}: {err}[/red]")
+        raise typer.Exit(code=1) from None
+
+
+def _reject_baseline(check, target_storage: SessionStorage | None, target_session: SessionState | None) -> NoReturn:
+    """Records a failed Test_Integrity_Gate for an unsigned or altered baseline, prints why, and exits 1."""
+    if target_storage and target_session:
+        record_gate_result(
+            target_session,
+            "Test_Integrity_Gate",
+            {"passed": False, "baseline_status": check.status, "denial_reason": check.denial_reason},
+            verdict="FAIL",
+            sink=functools.partial(target_storage.append_event, target_session.session_id),
+        )
+        target_session.log_action(
+            "TestIntegrityCLI", "TEST_INTEGRITY_BASELINE_REJECTED", {"status": check.status, "reason": check.denial_reason}
+        )
+        target_storage.save(target_session)
+    if check.status == APPROVER_KEY_NOT_REGISTERED:
+        console.print(
+            f"[bold red]🛑 {APPROVER_KEY_NOT_REGISTERED}: không có khoá công khai đã đăng ký khớp chữ ký Baseline "
+            f"({check.denial_reason}). Không kiểm được nên không có PASS. Kiểm luna-approvers.json.[/bold red]"
+        )
+    else:
+        console.print(
+            f"[bold red]🛑 {TAMPERED_BASELINE}: Baseline thiếu chữ ký, chữ ký sai hoặc nội dung đã bị sửa "
+            f"({check.denial_reason}).[/bold red]"
+        )
+    raise typer.Exit(code=1)
+
+
+def _record_integrity_verdict(result, check, target_storage: SessionStorage, target_session: SessionState) -> None:
+    """Records the Test_Integrity_Gate result of a `verify` run in the session and saves it."""
+    record_gate_result(
+        target_session,
+        "Test_Integrity_Gate",
+        {
+            "passed": result.is_valid,
+            "expected_hash": result.expected_hash,
+            "actual_hash": result.actual_hash,
+            "tampered_files": result.tampered_files,
+            "key_fingerprint": check.key_fingerprint,
+        },
+        verdict="PASS" if result.is_valid else "FAIL",
+        sink=functools.partial(target_storage.append_event, target_session.session_id),
+    )
+    target_session.log_action(
+        "TestIntegrityCLI",
+        "TEST_INTEGRITY_VERIFIED",
+        {"passed": result.is_valid, "actual_hash": result.actual_hash, "key_fingerprint": check.key_fingerprint},
+    )
+    target_storage.save(target_session)
+
+
+def _print_live_defects(report) -> None:
+    """`test-live`: table of the scenarios that failed or broke the server."""
+    if report.failed_count > 0:
+        console.print("\n[bold red]⚠️ DANH SÁCH CÁC ĐÒN TẤN CÔNG ĐÃ HẠ GỤC HOẶC GÂY LỖI SERVER:[/bold red]")
+        defect_table = Table()
+        defect_table.add_column("Persona", style="magenta")
+        defect_table.add_column("Severity", style="bold")
+        defect_table.add_column("Method / Path", style="cyan")
+        defect_table.add_column("Status", justify="center")
+        defect_table.add_column("Lý Do Thất Bại & Khuyến Nghị", style="white")
+
+        for r in report.scenarios_results:
+            if not r.passed:
+                sev_col = "red" if r.failure_severity in (AttackRiskSeverity.CRITICAL_EXPLOIT, AttackRiskSeverity.REPUTATION_DISASTER) else "yellow"
+                defect_table.add_row(
+                    r.persona.value,
+                    f"[{sev_col}]{r.failure_severity.value}[/{sev_col}]",
+                    f"{r.method} {r.path}",
+                    str(r.response_status),
+                    r.failure_reason,
+                )
+        console.print(defect_table)
+
+
 @app.command("test-live")
-def test_live_command(
+def test_live_command(  # noqa: PLR0915  # listed in complexity-baseline.json
     entrypoint: str = typer.Argument(..., help="File script Python hoặc module server (ví dụ: 'server.py' hoặc 'main:app')"),
     port: int | None = typer.Option(None, "--port", "-p", help="Cổng TCP chạy server (nếu để trống, PortManager tự cấp phát cổng ngẫu nhiên khả dụng)"),
     timeout: float = typer.Option(5.0, "--timeout", "-t", help="Timeout (giây) tối đa cho mỗi HTTP request thử nghiệm"),
@@ -1808,26 +1905,7 @@ def test_live_command(
         table.add_row("🌐 Lỗi Kết Nối / Timeout Mạng", str(report.network_errors), "[red]ERROR[/red]" if report.network_errors > 0 else "[green]CLEAN[/green]")
         console.print(table)
 
-        if report.failed_count > 0:
-            console.print("\n[bold red]⚠️ DANH SÁCH CÁC ĐÒN TẤN CÔNG ĐÃ HẠ GỤC HOẶC GÂY LỖI SERVER:[/bold red]")
-            defect_table = Table()
-            defect_table.add_column("Persona", style="magenta")
-            defect_table.add_column("Severity", style="bold")
-            defect_table.add_column("Method / Path", style="cyan")
-            defect_table.add_column("Status", justify="center")
-            defect_table.add_column("Lý Do Thất Bại & Khuyến Nghị", style="white")
-
-            for r in report.scenarios_results:
-                if not r.passed:
-                    sev_col = "red" if r.failure_severity in (AttackRiskSeverity.CRITICAL_EXPLOIT, AttackRiskSeverity.REPUTATION_DISASTER) else "yellow"
-                    defect_table.add_row(
-                        r.persona.value,
-                        f"[{sev_col}]{r.failure_severity.value}[/{sev_col}]",
-                        f"{r.method} {r.path}",
-                        str(r.response_status),
-                        r.failure_reason,
-                    )
-            console.print(defect_table)
+        _print_live_defects(report)
 
         if target_storage and target_session:
             target_session.artifacts["live_execution_report"] = _dlp_sanitize_data(report.model_dump(), dlp)

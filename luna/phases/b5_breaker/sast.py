@@ -8,6 +8,7 @@ Addresses:
 
 import ast
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -77,6 +78,71 @@ class SASTScanner:
         return ""
 
     @classmethod
+    def _credential_name(cls, name: str) -> bool:
+        return bool(name) and bool(cls.CREDENTIAL_NAME_RE.search(name))
+
+    @classmethod
+    def _hits_in_assign(cls, node: ast.Assign) -> Iterator[tuple[int, str]]:
+        for target in node.targets:
+            elts = target.elts if isinstance(target, (ast.Tuple, ast.List)) else [target]
+            if any(cls._credential_name(cls._target_name(e)) for e in elts) and cls._is_credential_value(node.value):
+                yield node.lineno, f"assignment to '{cls._target_name(elts[0])}'"
+
+    @classmethod
+    def _hits_in_annotated_assign(cls, node: ast.AnnAssign | ast.AugAssign) -> Iterator[tuple[int, str]]:
+        if cls._credential_name(cls._target_name(node.target)) and cls._is_credential_value(node.value):
+            yield node.lineno, f"assignment to '{cls._target_name(node.target)}'"
+
+    @classmethod
+    def _hits_in_call(cls, node: ast.Call) -> Iterator[tuple[int, str]]:
+        for kw in node.keywords:
+            if kw.arg and cls._credential_name(kw.arg) and cls._is_credential_value(kw.value):
+                yield kw.value.lineno, f"keyword argument '{kw.arg}'"
+
+    @classmethod
+    def _hits_in_definition(cls, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> Iterator[tuple[int, str]]:
+        args = node.args
+        positional = args.posonlyargs + args.args
+        for arg, default in zip(positional[len(positional) - len(args.defaults):], args.defaults, strict=False):
+            if cls._credential_name(arg.arg) and cls._is_credential_value(default):
+                yield default.lineno, f"parameter default '{arg.arg}'"
+        for kw_arg, kw_default in zip(args.kwonlyargs, args.kw_defaults, strict=False):
+            if kw_default is not None and cls._credential_name(kw_arg.arg) and cls._is_credential_value(kw_default):
+                yield kw_default.lineno, f"parameter default '{kw_arg.arg}'"
+
+    @classmethod
+    def _hits_in_dict(cls, node: ast.Dict) -> Iterator[tuple[int, str]]:
+        for key, value in zip(node.keys, node.values, strict=False):
+            if (
+                isinstance(key, ast.Constant)
+                and isinstance(key.value, str)
+                and cls._credential_name(key.value)
+                and cls._is_credential_value(value)
+            ):
+                yield key.lineno, f"dict key '{key.value}'"
+
+    @classmethod
+    def _credential_hits(cls, node: ast.AST, docstring_ids: set[int]) -> Iterator[tuple[int, str]]:
+        """(line, reason) pairs for one AST node, in the same order the single-function scan used."""
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in docstring_ids
+            and cls.BEARER_LITERAL_RE.match(node.value)
+        ):
+            yield node.lineno, "Bearer token literal"
+        elif isinstance(node, ast.Assign):
+            yield from cls._hits_in_assign(node)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            yield from cls._hits_in_annotated_assign(node)
+        elif isinstance(node, ast.Call):
+            yield from cls._hits_in_call(node)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            yield from cls._hits_in_definition(node)
+        elif isinstance(node, ast.Dict):
+            yield from cls._hits_in_dict(node)
+
+    @classmethod
     def _scan_hardcoded_credentials(cls, tree: ast.AST, file_path: str) -> list[SASTFinding]:
         """HARDCODED_CREDENTIAL (D16), AST-based so comments and docstrings never match:
         (a) a string literal `Bearer <8+ chars>`; (b) an assignment, keyword argument, parameter
@@ -88,51 +154,9 @@ class SASTScanner:
                 docstring_ids.add(id(node.value))
 
         hits: dict[int, str] = {}
-
-        def hit(line: int, why: str) -> None:
-            hits.setdefault(line, why)
-
-        def credential_name(name: str) -> bool:
-            return bool(name) and bool(cls.CREDENTIAL_NAME_RE.search(name))
-
         for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-                and id(node) not in docstring_ids
-                and cls.BEARER_LITERAL_RE.match(node.value)
-            ):
-                hit(node.lineno, "Bearer token literal")
-            elif isinstance(node, ast.Assign):
-                for target in node.targets:
-                    elts = target.elts if isinstance(target, (ast.Tuple, ast.List)) else [target]
-                    if any(credential_name(cls._target_name(e)) for e in elts) and cls._is_credential_value(node.value):
-                        hit(node.lineno, f"assignment to '{cls._target_name(elts[0])}'")
-            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
-                if credential_name(cls._target_name(node.target)) and cls._is_credential_value(node.value):
-                    hit(node.lineno, f"assignment to '{cls._target_name(node.target)}'")
-            elif isinstance(node, ast.Call):
-                for kw in node.keywords:
-                    if kw.arg and credential_name(kw.arg) and cls._is_credential_value(kw.value):
-                        hit(kw.value.lineno, f"keyword argument '{kw.arg}'")
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                args = node.args
-                positional = args.posonlyargs + args.args
-                for arg, default in zip(positional[len(positional) - len(args.defaults):], args.defaults, strict=False):
-                    if credential_name(arg.arg) and cls._is_credential_value(default):
-                        hit(default.lineno, f"parameter default '{arg.arg}'")
-                for kw_arg, kw_default in zip(args.kwonlyargs, args.kw_defaults, strict=False):
-                    if kw_default is not None and credential_name(kw_arg.arg) and cls._is_credential_value(kw_default):
-                        hit(kw_default.lineno, f"parameter default '{kw_arg.arg}'")
-            elif isinstance(node, ast.Dict):
-                for key, value in zip(node.keys, node.values, strict=False):
-                    if (
-                        isinstance(key, ast.Constant)
-                        and isinstance(key.value, str)
-                        and credential_name(key.value)
-                        and cls._is_credential_value(value)
-                    ):
-                        hit(key.lineno, f"dict key '{key.value}'")
+            for line, why in cls._credential_hits(node, docstring_ids):
+                hits.setdefault(line, why)
 
         return [
             SASTFinding(
@@ -149,7 +173,7 @@ class SASTScanner:
         ]
 
     @classmethod
-    def scan_source(cls, source_code: str, file_path: str = "source.py") -> list[SASTFinding]:
+    def scan_source(cls, source_code: str, file_path: str = "source.py") -> list[SASTFinding]:  # noqa: C901, PLR0912  # listed in complexity-baseline.json
         """Scans code string using AST traversal and regex rules."""
         findings: list[SASTFinding] = []
 

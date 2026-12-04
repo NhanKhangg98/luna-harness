@@ -24,7 +24,7 @@ class LiveHTTPDispatcher:
         self.timeout = timeout_seconds
         self._custom_client = client
 
-    def execute_scenario(self, base_url: str, scenario: HTTPTestScenario) -> HTTPTestResult:
+    def execute_scenario(self, base_url: str, scenario: HTTPTestScenario) -> HTTPTestResult:  # noqa: PLR0912  # listed in complexity-baseline.json
         """Executes a single HTTP scenario and evaluates server response."""
         url = f"{base_url.rstrip('/')}{scenario.path}"
         method = scenario.method.upper()
