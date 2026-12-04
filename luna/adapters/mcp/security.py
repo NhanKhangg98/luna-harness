@@ -99,16 +99,19 @@ def mcp_error(
     *,
     hint: str = "",
     dlp: ZeroTrustDLP | None = None,
+    fields: dict[str, Any] | None = None,
 ) -> str:
-    """Builds a DLP-sanitized structured JSON error envelope (no raw tracebacks — V-02)."""
+    """Builds a DLP-sanitized structured JSON error envelope (no raw tracebacks — V-02).
+
+    `fields` adds structured keys to the error object (e.g. checkpoint_id, status)."""
     active_dlp = dlp or ZeroTrustDLP()
-    payload = {
-        "ok": False,
-        "data": None,
-        "error": {
-            "code": code,
-            "message": active_dlp.sanitize(message).clean_text,
-            "hint": active_dlp.sanitize(hint).clean_text if hint else "",
-        },
+    error: dict[str, Any] = {
+        "code": code,
+        "message": active_dlp.sanitize(message).clean_text,
+        "hint": active_dlp.sanitize(hint).clean_text if hint else "",
     }
+    for key, value in (fields or {}).items():
+        if key not in error:
+            error[key] = sanitize_for_mcp(value, active_dlp)
+    payload = {"ok": False, "data": None, "error": error}
     return json.dumps(payload, ensure_ascii=False)

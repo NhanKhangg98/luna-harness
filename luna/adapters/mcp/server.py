@@ -50,6 +50,15 @@ MCP_INSTRUCTIONS = (
     "Type-1 CR approval requires a human via CLI; KB writes are forbidden over MCP."
 )
 
+# Requirement 4 / D9: one text for the tool description and the denial hint. English because
+# the reader is an agent (OD-4). It tells the agent to report and stop, never to run the CLI.
+TYPE1_REQUIRED_ROLE = "Owner or Lead"
+TYPE1_MCP_GUIDANCE = (
+    "Type-1 approval needs a human approver (Owner or Lead). Report the pending checkpoint to the Owner "
+    "and stop there. The checkpoint stays in HITL_PENDING until the Owner approves it with their signing key. "
+    "Do not run the approval command yourself."
+)
+
 
 def _import_fastmcp() -> Any:
     """Lazily imports FastMCP so core Luna works cleanly without optional `[mcp]` extra."""
@@ -500,11 +509,17 @@ class LunaMCPService:
             )
         except HumanApprovalRequiredError as err:
             self._emit_invocation("luna_ticket_manage", session_id, ok=False)
+            checkpoint_id = str(err.details.get("checkpoint_id") or f"cr-{ticket_id.strip().lower()}")
             return mcp_error(
                 "HUMAN_APPROVAL_REQUIRED",
                 str(err),
-                hint=f'Have the Owner approve manually via CLI: luna cr approve {ticket_id} --reason "<reason>"',
+                hint=TYPE1_MCP_GUIDANCE,
                 dlp=self.dlp,
+                fields={
+                    "checkpoint_id": checkpoint_id,
+                    "status": "HITL_PENDING",
+                    "required_role": TYPE1_REQUIRED_ROLE,
+                },
             )
         except ValueError as err:
             self._emit_invocation("luna_ticket_manage", session_id, ok=False)
@@ -839,7 +854,7 @@ def create_mcp_server(
 
     @mcp.tool(
         name="luna_ticket_manage",
-        description="Manage CR-xxx and BUG-xxx tickets. Type-1 CR approval is forbidden on MCP and requires CLI human sign-off.",
+        description="Manage CR-xxx and BUG-xxx tickets. " + TYPE1_MCP_GUIDANCE,
     )
     async def luna_ticket_manage(
         ticket_kind: str,
