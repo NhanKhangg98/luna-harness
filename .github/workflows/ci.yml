@@ -46,6 +46,9 @@ jobs:
       - name: Type check (mypy)
         shell: bash
         run: '"$VENV_PY" -m mypy luna'
+      - name: Import contract (import-linter)
+        shell: bash
+        run: '"$VENV_PY" -c "from importlinter.cli import lint_imports_command; lint_imports_command()"'
 
       - name: Tests with coverage gate
         shell: bash

@@ -105,3 +105,10 @@ def test_failing_tests_are_reported_as_annotations():
     assert "if: failure()" in step
     assert "::error" in step and "pytest-output.txt" in step
     assert "tee pytest-output.txt" in text and "set -o pipefail" in text
+
+
+def test_ci_runs_import_contract():
+    text = _text()
+    assert "Import contract (import-linter)" in text
+    assert "lint_imports_command" in text
+    assert _pos("mypy luna") < _pos("lint_imports_command") < _pos("pytest --cov=luna")

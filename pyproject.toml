@@ -34,6 +34,7 @@ dev = [
     "ruff>=0.5.0",
     "mypy>=1.10,<3",
     "hypothesis>=6,<7",
+    "import-linter>=2,<3",
     "mcp>=1.20.0,<2",
 ]
 
@@ -78,3 +79,34 @@ asyncio_default_fixture_loop_scope = "function"
 
 [tool.mypy]
 ignore_missing_imports = true
+
+# Import_Contract (Requirement 18.2 to 18.4). Run with `lint-imports`; CI runs it as a step.
+# Forbidden contracts also reject indirect chains, so a hidden path through another package fails too.
+[tool.importlinter]
+root_package = "luna"
+
+[[tool.importlinter.contracts]]
+name = "luna.core imports no other luna package (18.2)"
+type = "forbidden"
+source_modules = ["luna.core"]
+forbidden_modules = [
+    "luna.adapters",
+    "luna.agents",
+    "luna.capability",
+    "luna.cli",
+    "luna.execution",
+    "luna.flywheel",
+    "luna.phases",
+]
+
+[[tool.importlinter.contracts]]
+name = "luna.phases and luna.agents do not import luna.adapters (18.3)"
+type = "forbidden"
+source_modules = ["luna.phases", "luna.agents"]
+forbidden_modules = ["luna.adapters"]
+
+[[tool.importlinter.contracts]]
+name = "luna.adapters does not import luna.agents (18.4)"
+type = "forbidden"
+source_modules = ["luna.adapters"]
+forbidden_modules = ["luna.agents"]
