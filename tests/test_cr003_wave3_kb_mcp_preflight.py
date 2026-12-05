@@ -176,7 +176,9 @@ async def test_adversarial_mcp_kb_dlp_and_corrupt_fail_closed(tmp_path: Path) ->
         await mcp.call_tool("luna_kb_search", {"query": f"leak {secret}", "top_k": 999, "max_tokens": 99999})
     )
     assert res["ok"] is False
-    assert res["error"]["code"] == "KB_SEARCH_ERROR"
+    # cũ → mới (task 27.4): cũ mã tự đặt KB_SEARCH_ERROR cho mọi lỗi KB; mới tool dùng chung ánh xạ lỗi với CLI,
+    # nên KB hỏng báo mã miền KB_DB_CORRUPT (cùng mã `luna kb status` báo).
+    assert res["error"]["code"] == "KB_DB_CORRUPT"
     assert secret not in json.dumps(res)
 
 

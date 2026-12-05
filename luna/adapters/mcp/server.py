@@ -23,7 +23,7 @@ from pydantic import ValidationError
 from luna.adapters.approval import wiring
 from luna.adapters.mcp.security import WorkspaceGuard, mcp_error, mcp_ok
 from luna.application.container import build_container
-from luna.application.error_codes import error_code
+from luna.application.error_codes import to_domain_error
 from luna.application.governance import GovernanceService
 from luna.application.intake import IntakeService
 from luna.application.verification import MISSING_BASELINE, VerificationService
@@ -33,6 +33,7 @@ from luna.core.errors import (
     LunaError,
     NotFoundError,
     SessionSchemaInvalidError,
+    WorkspaceAccessDeniedError,
 )
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.kb import KBSearchRequest, SQLiteKBStore, build_context_pack
@@ -175,7 +176,7 @@ class LunaMCPService:
             )
         except InvalidSessionIdError as err:
             self._emit_invocation("luna_evaluate_intake", None, ok=False)
-            return mcp_error("INVALID_SESSION_ID", str(err), dlp=self.dlp)
+            return self._error_envelope(err)
         session, result = evaluation.session, evaluation.result
         self._emit_invocation("luna_evaluate_intake", session.session_id, ok=True)
 
@@ -201,9 +202,9 @@ class LunaMCPService:
         """Returns full session state, quality gates, PlanTask progress, and open CR/BUG tickets."""
         try:
             session = self.session_storage.get(session_id)
-        except ValueError as err:
+        except InvalidSessionIdError as err:
             self._emit_invocation("luna_session_status", None, ok=False)
-            return mcp_error("INVALID_SESSION_ID", str(err), dlp=self.dlp)
+            return self._error_envelope(err)
 
         if session is None:
             self._emit_invocation("luna_session_status", None, ok=False)
@@ -386,10 +387,12 @@ class LunaMCPService:
         self._emit_invocation("luna_ticket_manage", session_id if act == "create" else outcome.session_id, ok=True)
         return mcp_ok({"ticket": outcome.model_dump(mode="json")}, self.dlp)
 
-    def _error_envelope(self, err: Exception) -> str:
-        """Same code rule as the CLI (luna.application.error_codes); a domain error keeps its details."""
-        fields = err.details if isinstance(err, LunaError) else None
-        return mcp_error(error_code(err), str(err), dlp=self.dlp, fields=fields)
+    def _error_envelope(self, err: BaseException) -> str:
+        """The one place an exception becomes an error envelope: the same rule as the CLI
+        (`luna.application.error_codes.to_domain_error`), so a failure has the same code in both channels
+        and a domain error keeps its details (Requirement 22.4, 22.5)."""
+        domain = to_domain_error(err)
+        return mcp_error(domain.code, domain.message, dlp=self.dlp, fields=domain.details)
 
     def _type1_denial(self, err: HumanApprovalRequiredError, ticket_id: str) -> str:
         """Envelope for a refused Type-1 approval: names the checkpoint, status and required role."""
@@ -419,9 +422,9 @@ class LunaMCPService:
         """Runs deterministic SASTScanner on a Python file strictly inside workspace_root."""
         try:
             target = self.guard.resolve_path(file_path, must_exist=True, allowed_suffixes=(".py",))
-        except ValueError as err:
+        except WorkspaceAccessDeniedError as err:
             self._emit_invocation("luna_sast_scan", session_id, ok=False)
-            return mcp_error("WORKSPACE_ACCESS_DENIED", str(err), dlp=self.dlp)
+            return self._error_envelope(err)
 
         try:
             outcome = VerificationService(session_storage=self.session_storage, dlp=self.dlp, actor="MCPAdapter").sast_scan(
@@ -429,10 +432,10 @@ class LunaMCPService:
             )
         except InvalidSessionIdError as err:
             self._emit_invocation("luna_sast_scan", None, ok=False)
-            return mcp_error("INVALID_SESSION_ID", str(err), dlp=self.dlp)
+            return self._error_envelope(err)
         except NotFoundError as err:
             self._emit_invocation("luna_sast_scan", None, ok=False)
-            return mcp_error("NOT_FOUND", str(err), dlp=self.dlp)
+            return self._error_envelope(err)
         report, findings, verdict = outcome.report, outcome.findings, outcome.verdict
         score, critical_count, high_count = report.robustness_score, report.sast_critical_count, report.sast_high_count
 
@@ -478,9 +481,9 @@ class LunaMCPService:
 
         try:
             target_dir = self.guard.resolve_path(test_dir, must_exist=True, expect_dir=True)
-        except ValueError as err:
+        except WorkspaceAccessDeniedError as err:
             self._emit_invocation("luna_verify_tests", session_id, ok=False)
-            return mcp_error("WORKSPACE_ACCESS_DENIED", str(err), dlp=self.dlp)
+            return self._error_envelope(err)
 
         if act == "snapshot":
             self._emit_invocation("luna_verify_tests", session_id, ok=False)
@@ -505,9 +508,9 @@ class LunaMCPService:
                 entry_point="mcp",
             )
         except InvalidSessionIdError as err:
-            return mcp_error("INVALID_SESSION_ID", str(err), dlp=self.dlp)
+            return self._error_envelope(err)
         except NotFoundError as err:
-            return mcp_error("NOT_FOUND", str(err), dlp=self.dlp)
+            return self._error_envelope(err)
 
         if outcome.status == MISSING_BASELINE:
             self._emit_invocation("luna_verify_tests", session_id, ok=False)
@@ -548,9 +551,9 @@ class LunaMCPService:
         """Read-only search over `.luna/kb/kb.sqlite` inside workspace_root."""
         try:
             confined_kb = self.guard.resolve_path(str(self.kb_path), must_exist=False)
-        except ValueError as exc:
+        except WorkspaceAccessDeniedError as exc:
             self._emit_invocation("luna_kb_search", ok=False)
-            return mcp_error("WORKSPACE_CONFINEMENT_ERROR", str(exc), dlp=self.dlp)
+            return self._error_envelope(exc)
 
         clean_query = self.dlp.sanitize(query or "").clean_text
         if not confined_kb.is_file():
@@ -583,7 +586,7 @@ class LunaMCPService:
                 pack = build_context_pack(store, req, dlp=self.dlp)
         except Exception as exc:  # noqa: BLE001 — fail-closed on corrupt/unreadable KB
             self._emit_invocation("luna_kb_search", ok=False)
-            return mcp_error("KB_SEARCH_ERROR", str(exc), dlp=self.dlp)
+            return self._error_envelope(exc)
 
         self._emit_invocation("luna_kb_search", ok=True)
         return mcp_ok(pack.model_dump(mode="json"), self.dlp)
@@ -623,10 +626,8 @@ def create_mcp_server(
                 asyncio.to_thread(fn, *args, **kwargs),
                 task_name=f"MCP-{tool_name}",
             )
-        except LunaError as exc:  # stable code + details (e.g. CONCURRENT_MODIFICATION + session_id)
-            return mcp_error(exc.code, exc.message, dlp=service.dlp, fields=exc.details)
-        except Exception as exc:  # noqa: BLE001 — fail-closed structured envelope
-            return mcp_error("TOOL_EXECUTION_ERROR", str(exc), dlp=service.dlp)
+        except Exception as exc:  # noqa: BLE001 — fail-closed: every tool reports through the one envelope
+            return service._error_envelope(exc)
 
     @mcp.tool(
         name="luna_evaluate_intake",

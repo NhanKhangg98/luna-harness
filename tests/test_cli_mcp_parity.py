@@ -22,10 +22,12 @@ from luna.adapters.approval import wiring
 from luna.adapters.mcp.server import LunaMCPService
 from luna.application.governance import GovernanceService
 from luna.cli import app
+from luna.core.errors import LunaError
 from luna.core.persistence import SessionStorage
 from luna.core.state import SessionState
 from luna.core.tickets import TicketStorage
 from tests.approval_fakes import HmacFakeApprover
+from tests.test_errors import CLASSES
 
 SID = "par-1"
 PLAN = {
@@ -313,3 +315,71 @@ def test_only_one_parse_enum_is_left() -> None:
         if isinstance(n, ast.FunctionDef) and n.name in ("_parse_enum", "parse_enum")
     ]
     assert defs == ["application/parsing.py:parse_enum"]
+# ---- 27.4: the MCP server reports the same catalog code as the CLI (Requirement 22.4, 22.5) ----------
+
+
+def _mcp_call(tmp_path: Path, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    import asyncio
+
+    from luna.adapters.mcp.server import create_mcp_server
+
+    server = create_mcp_server(workspace_root=tmp_path, sessions_dir=tmp_path / "sessions", tickets_dir=tmp_path / "tickets")
+    result = asyncio.run(server.call_tool(tool, arguments))
+    blocks = result[0] if isinstance(result, tuple) else result
+    return json.loads(blocks[0].text)
+
+
+@pytest.mark.parametrize("cls", CLASSES, ids=[c.__name__ for c in CLASSES])
+def test_cli_and_mcp_return_same_code_for_same_domain_error(
+    cls: type[LunaError], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same exception, raised below the adapters, has the same code in `luna cr show --json` and in the
+    MCP tool `luna_ticket_manage` (a catalog error keeps its code and its details in both)."""
+    from luna.application.governance import GovernanceService
+
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setenv("LUNA_TICKETS_DIR", str(tmp_path / "tickets"))
+    error = cls(f"{cls.code}: raised for the parity test", details={"ticket_id": "CR-001"})
+
+    def boom(self: GovernanceService, *args: object, **kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(GovernanceService, "show_cr", boom)
+    cli = CliRunner().invoke(app, ["cr", "show", "CR-001", "--json"])
+    mcp = _mcp_call(tmp_path, "luna_ticket_manage", {"ticket_kind": "cr", "action": "show", "ticket_id": "CR-001"})
+    cli_error = json.loads(cli.stdout)["error"]
+    assert cli.exit_code == 1
+    assert mcp["ok"] is False
+    assert cli_error["code"] == mcp["error"]["code"] == cls.code
+    if cls.code != "HUMAN_APPROVAL_REQUIRED":  # the Type-1 envelope has its own fields (checkpoint_id, status, role)
+        assert mcp["error"]["ticket_id"] == "CR-001"  # details are spread into the MCP error object
+        assert cli_error["details"]["ticket_id"] == "CR-001"
+
+
+@pytest.mark.parametrize(
+    ("exc", "code"),
+    [(ValueError("bad value"), "VALIDATION_ERROR"), (RuntimeError("boom"), "INTERNAL_ERROR"), (KeyError("k"), "INTERNAL_ERROR")],
+    ids=["ValueError", "RuntimeError", "KeyError"],
+)
+def test_cli_and_mcp_return_same_code_for_an_exception_outside_the_domain(
+    exc: Exception, code: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from luna.application.governance import GovernanceService
+
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setenv("LUNA_TICKETS_DIR", str(tmp_path / "tickets"))
+
+    def boom(self: GovernanceService, *args: object, **kwargs: object) -> None:
+        raise exc
+
+    monkeypatch.setattr(GovernanceService, "show_cr", boom)
+    cli = CliRunner().invoke(app, ["cr", "show", "CR-001", "--json"])
+    mcp = _mcp_call(tmp_path, "luna_ticket_manage", {"ticket_kind": "cr", "action": "show", "ticket_id": "CR-001"})
+    assert json.loads(cli.stdout)["error"]["code"] == mcp["error"]["code"] == code
+
+
+def test_mcp_has_no_error_code_of_its_own_left_for_unexpected_failures() -> None:
+    """The three self-made catch-all codes are gone from the MCP server."""
+    source = (Path(__file__).resolve().parents[1] / "luna" / "adapters" / "mcp" / "server.py").read_text(encoding="utf-8")
+    for retired in ("TOOL_EXECUTION_ERROR", "KB_SEARCH_ERROR", "WORKSPACE_CONFINEMENT_ERROR"):
+        assert retired not in source

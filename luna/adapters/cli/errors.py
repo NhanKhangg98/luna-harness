@@ -5,9 +5,10 @@ Every registered Typer command is wrapped once at start-up (`wrap_luna_errors`),
 outside a command callback. Both use `report_exception`, so a failure looks the same wherever it is caught:
 
 - A `LunaError` prints its stable code, message and details and the command exits 1.
-- Any other exception becomes `INTERNAL_ERROR`; its text has passed the DLP filter, so a key or an e-mail
-  inside an exception message does not reach the terminal or a CI log. The original exception stays as
-  `__cause__`.
+- A plain `ValueError` is `VALIDATION_ERROR` and any other exception becomes `INTERNAL_ERROR`; the rule is
+  `luna.application.error_codes.to_domain_error`, shared with the MCP server, and the text has passed the DLP
+  filter, so a key or an e-mail inside an exception message does not reach the terminal or a CI log. The
+  original exception stays as `__cause__`.
 - With `--json` the error is `{"ok": false, "error": {"code", "message", "details"}}`.
 
 Exit codes of the CLI contract: 0 success, 1 failure, 2 a pipeline that stopped at a HITL checkpoint. Exit 2
@@ -26,15 +27,14 @@ import click
 import typer
 from rich.markup import escape
 
-from luna.core.errors import InternalError, LunaError
-from luna.core.security.dlp import ZeroTrustDLP
+from luna.application.error_codes import to_domain_error
+from luna.core.errors import LunaError
 
 _WRAPPED_FLAG = "__luna_errors_wrapped__"
 # Typer 0.29 defines its own `Exit` and `Abort` (they are no longer Click's); Click's stay for older Typer.
 _NOT_AN_ERROR = (typer.Exit, typer.Abort, click.exceptions.Exit, click.ClickException, click.Abort)
 EXIT_FAILURE = 1
 JSON_FLAG_NAMES = ("json_output", "json_out", "as_json")
-_dlp = ZeroTrustDLP()
 
 
 def exit_code_for(err: LunaError) -> int:
@@ -43,11 +43,8 @@ def exit_code_for(err: LunaError) -> int:
 
 
 def as_luna_error(exc: BaseException) -> LunaError:
-    """`exc` itself when it is a domain error, otherwise `INTERNAL_ERROR` with a DLP-filtered message."""
-    if isinstance(exc, LunaError):
-        return exc
-    text = f"{type(exc).__name__}: {exc}".strip().rstrip(":")
-    return InternalError(_dlp.sanitize(text).clean_text, details={"exception": type(exc).__name__})
+    """The catalog error for `exc`: the shared rule of both adapters (see the module docstring)."""
+    return to_domain_error(exc)
 
 
 def _display_message(err: LunaError) -> str:

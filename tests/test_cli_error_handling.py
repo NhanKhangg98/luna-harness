@@ -194,3 +194,22 @@ def test_kb_commands_report_catalog_codes_through_the_shared_boundary(tmp_path: 
     assert bad_status.exit_code == 1
     error = json.loads(bad_status.stdout)["error"]
     assert error["code"] == "VALIDATION_ERROR" and "pending" in error["details"]["allowed"]
+
+# ---- 27.4: the MCP server's catch-all (Requirement 22.4, 22.5) ----
+
+
+def test_mcp_unexpected_exception_becomes_internal_error_with_dlp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An exception no tool handler expects (here: from the session store) is INTERNAL_ERROR in the shared envelope,
+    with the key and the e-mail address removed, for every tool that goes through `_guarded`."""
+    from luna.core.persistence import SessionStorage
+    from tests.test_cli_mcp_parity import _mcp_call
+
+    def boom(self: SessionStorage, session_id: str) -> None:
+        raise RuntimeError(f"upstream said: key={SECRET} user={EMAIL}")
+
+    monkeypatch.setattr(SessionStorage, "get", boom)
+    reply = _mcp_call(tmp_path, "luna_session_status", {"session_id": "abc-1"})
+    text = json.dumps(reply, ensure_ascii=False)
+    assert reply["ok"] is False and reply["error"]["code"] == "INTERNAL_ERROR"
+    assert "RuntimeError" in reply["error"]["message"]
+    assert SECRET not in text and EMAIL not in text

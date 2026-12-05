@@ -25,7 +25,7 @@ Cách một lỗi tới người dùng:
 | `CR_SESSION_BLOCKED` | Phiên gắn với CR không tồn tại, đã ở trạng thái cuối hoặc chưa được xác minh, nên bước CR bị từ chối. |
 | `EVENT_LOG_WRITE_FAILED` | Không ghi được dòng vào Event_Log của phiên. |
 | `HUMAN_APPROVAL_REQUIRED` | Approval_Guard từ chối một thao tác Type-1: cần người duyệt có credential hợp lệ. Agent không tự duyệt được. |
-| `INTERNAL_ERROR` | Một exception ngoài hệ miền lọt tới điểm vào (đã qua bộ lọc DLP). Báo lỗi này kèm cách tái hiện. |
+| `INTERNAL_ERROR` | Một exception ngoài hệ miền (không phải `ValueError`) lọt tới điểm vào của CLI hoặc MCP; thông điệp là `<TênExceptionType>: <nội dung>` sau bộ lọc DLP. Báo lỗi này kèm cách tái hiện. |
 | `INTERNAL_STATE_ERROR` | Một giá trị phải tồn tại ở bước này nhưng là `None` (bất biến nội bộ bị phá). |
 | `INVALID_SESSION_ID` | `session_id` không đúng quy tắc: chỉ chữ, số, `_`, `-`, dài 1 đến 64 ký tự. |
 | `INVALID_TARGET_TIER` | Đề xuất Knowledge Base được chấp nhận phải nhắm Tier 1 hoặc Tier 2. |
@@ -41,13 +41,16 @@ Cách một lỗi tới người dùng:
 | `TAMPERED_BASELINE` | Baseline test thiếu chữ ký, chữ ký sai hoặc hỏng, hoặc khoá nằm ngoài khoá ghim của CI. |
 | `TIER1_CAP_EXCEEDED` | Knowledge Base đã đủ số Owner Principle Tier 1 đang hoạt động; thay thế một mục cũ trước. |
 | `TRUST_PROMOTION_BLOCKED` | Đơn vị Knowledge Base bị gán mức tin cậy mà tier hoặc tác giả không được có (chống đầu độc bộ nhớ). |
-| `VALIDATION_ERROR` | Đầu vào sai (rỗng, sai định dạng, chuyển trạng thái không hợp lệ). Mọi `ValueError` chưa có mã riêng cũng báo mã này. |
+| `VALIDATION_ERROR` | Đầu vào sai (rỗng, sai định dạng, chuyển trạng thái không hợp lệ). Mọi `ValueError` chưa có mã riêng, kể cả `ValidationError` của Pydantic, cũng báo mã này ở cả CLI và MCP. |
 | `WORKSPACE_ACCESS_DENIED` | Đường dẫn rỗng, ngoài `workspace_root`, là URI, không tồn tại hoặc sai loại (T-03). |
 
 ## Mã do adapter tự đặt (chưa là lớp miền)
 
-Các mã dưới đây do CLI hoặc MCP tự ghi vào phản hồi, chưa có lớp trong `luna/core/errors.py`.
-Task 27.3 và 27.4 quyết định giữ hay gom chúng. Chúng nằm ngoài phép so sánh với code ở trên.
+Các mã dưới đây do CLI hoặc MCP tự ghi vào phản hồi, chưa có lớp trong `luna/core/errors.py`. Mỗi mã là một kiểm tra đầu vào
+riêng của một adapter, không có tương đương ở kênh kia (ví dụ `INVALID_ACTION` chỉ có ở tool MCP, `KEY_FILE_EXISTS` chỉ có ở CLI).
+Mọi lỗi còn lại, kể cả mọi exception bất ngờ trong tool MCP, đi qua `to_domain_error` và dùng mã ở bảng trên.
+Ba mã tự đặt cũ của MCP (`TOOL_EXECUTION_ERROR`, `KB_SEARCH_ERROR`, `WORKSPACE_CONFINEMENT_ERROR`) đã bỏ ở task 27.4.
+Chúng nằm ngoài phép so sánh với code ở trên.
 
 | Mã | Ý nghĩa |
 |---|---|
@@ -55,8 +58,5 @@ Task 27.3 và 27.4 quyết định giữ hay gom chúng. Chúng nằm ngoài ph�
 | `INVALID_ACTION` | Tool MCP nhận `action` không thuộc tập hỗ trợ của tool đó (ví dụ `luna_task_update`, `luna_ticket_manage`, `luna_verify_tests`). |
 | `INVALID_INTAKE_PAYLOAD` | `luna_evaluate_intake` nhận payload không phải JSON hoặc không khớp schema 6 chiều. |
 | `INVALID_TICKET_KIND` | `luna_ticket_manage` nhận `ticket_kind` khác `cr` hoặc `bug`. |
-| `KB_SEARCH_ERROR` | Tool MCP `luna_kb_search` lỗi khi đọc hoặc truy vấn Knowledge Base (tệp hỏng, không đọc được). |
 | `KEY_FILE_EXISTS` | `luna approver init` không ghi đè khoá đã có khi thiếu `--force`. |
 | `MISSING_BASELINE` | Chưa có baseline test đã ký để kiểm (`verify-tests verify`, `luna_verify_tests`). |
-| `TOOL_EXECUTION_ERROR` | Một tool MCP gặp exception ngoài hệ miền (sẽ chuyển sang `INTERNAL_ERROR` ở task 27.4). |
-| `WORKSPACE_CONFINEMENT_ERROR` | Tool MCP `luna_kb_search`: đường dẫn tệp Knowledge Base nằm ngoài `workspace_root`. |
