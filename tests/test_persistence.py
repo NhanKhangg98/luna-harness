@@ -16,7 +16,7 @@ def test_session_storage_lifecycle(tmp_path: Path):
         title="Tính năng hoàn tiền VietQR",
         status=PipelineStatus.RUNNING,
         current_phase=PhaseName.INTAKE,
-        artifacts={"spec": "Chi tiết yêu cầu hoàn tiền"},
+        artifacts={"requirement": "Chi tiết yêu cầu hoàn tiền"},
         gate_results={"Readiness_Gate": {"score": 4.2, "verdict": "PASS"}},
     )
     session.log_action("TestActor", "ACTION_START", {"step": 1})
@@ -29,8 +29,8 @@ def test_session_storage_lifecycle(tmp_path: Path):
     assert loaded.session_id == "test-session-001"
     assert loaded.title == "Tính năng hoàn tiền VietQR"
     assert loaded.status == PipelineStatus.RUNNING
-    assert loaded.artifacts["spec"] == "Chi tiết yêu cầu hoàn tiền"
-    assert loaded.gate_results["Readiness_Gate"]["score"] == 4.2
+    assert loaded.artifacts.requirement == "Chi tiết yêu cầu hoàn tiền"
+    assert loaded.gate_results["Readiness_Gate"].score == 4.2
     assert len(loaded.audit_log) == 1
 
     # 3. List sessions

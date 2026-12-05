@@ -85,7 +85,7 @@ def test_cr_type1_full_lifecycle_and_spec_version_bump(tmp_path: Path, signing_k
     updated_session = sess_storage.get(session.session_id)
     assert updated_session is not None
     assert updated_session.spec_version == "1.1"
-    assert any(entry["action"] == "CR_APPLIED" for entry in updated_session.audit_log)
+    assert any(entry.action == "CR_APPLIED" for entry in updated_session.audit_log)
     assert ticket_storage.list_open_for_session(session.session_id) == []
 
     event_types = [ev.event_type for ev in bus.history]

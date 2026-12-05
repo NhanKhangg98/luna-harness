@@ -57,7 +57,7 @@ from luna.core.errors import HumanApprovalRequiredError
 from luna.core.persistence import SessionStorage, create_session_event_bus
 from luna.core.ports.approver import ApproverUnavailableError
 from luna.core.ports.llm import BaseLLMProvider
-from luna.core.rework import HITLAction, ReworkCircuitBreaker, ReworkRoundRecord
+from luna.core.rework import HITLAction, ReworkCircuitBreaker
 from luna.core.security.approval_requests import session_approval_request, session_is_type1_pending
 from luna.core.security.dlp import ZeroTrustDLP, sanitize_data
 from luna.core.security.test_integrity import (
@@ -66,8 +66,8 @@ from luna.core.security.test_integrity import (
     TAMPERED_BASELINE,
     baseline_object_id,
 )
+from luna.core.session_models import GateResult
 from luna.core.state import PipelineStatus, SessionState, SessionTrustLevel
-from luna.core.tasks import TaskExecutionRecord
 from luna.core.tickets import TicketManager
 from luna.execution import (
     APIEndpointSpec,
@@ -277,7 +277,7 @@ def _print_settings(settings: LunaSettings) -> None:
 
 def _display_hitl_checkpoint(session: SessionState) -> None:
     """Displays pending HITL checkpoint details, debate transcript, and next CLI commands."""
-    cp = session.pending_checkpoint or {}
+    cp = session.pending_checkpoint.model_dump(mode="json") if session.pending_checkpoint else {}
     console.print("\n[bold yellow]🛑 PIPELINE TẠM DỪNG — CHỜ PHÊ DUYỆT CON NGƯỜI (HITL_PENDING)[/bold yellow]")
     console.print(f"  • Session ID: [bold cyan]{session.session_id}[/bold cyan]")
     console.print(f"  • Checkpoint: [bold]{cp.get('checkpoint_id', 'unknown')}[/bold] ({cp.get('gate_type', '')})")
@@ -427,16 +427,16 @@ def intake(
         dlp = ZeroTrustDLP()
         session.title = dlp.sanitize(session.title).clean_text or "Untitled Intake"
         session.status = PipelineStatus.COMPLETED if result.verdict.value == "PASS" else PipelineStatus.RUNNING
-        session.artifacts["requirement"] = dlp.sanitize(content).clean_text
+        session.artifacts.requirement = dlp.sanitize(content).clean_text
         if getattr(llm_provider, "is_synthetic", False):
             session.is_synthetic = True
-            session.artifacts["synthetic"] = True
-        session.artifacts["intake_analysis"] = sanitize_data(result.model_dump())  # 8.1: DLP before storing
-        session.gate_results["Readiness_Gate_6Dim"] = {
-            "score": result.weighted_score,
-            "verdict": result.verdict.value,
-            "threshold": threshold,
-        }
+            session.artifacts.synthetic = True
+        session.artifacts.intake_analysis = sanitize_data(result.model_dump(mode="json"))  # 8.1: DLP before storing
+        session.gate_results["Readiness_Gate_6Dim"] = GateResult(
+            score=result.weighted_score,
+            verdict=result.verdict.value,
+            threshold=threshold,
+        )
         session.log_action("IntakeAnalyzer", "B0_INTAKE_ANALYZED", {"verdict": result.verdict.value, "score": result.weighted_score})
         saved_path = storage.save(session)
         console.print(f"[dim]📁 Đã lưu trạng thái phiên: {session.session_id} ([bold]{saved_path}[/bold])[/dim]")
@@ -707,7 +707,7 @@ def show(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
 
     events = storage.get_events(session_id)
     tel_summary = _aggregate_session_telemetry(events)
-    tracked_tasks = [TaskExecutionRecord.model_validate(raw) for raw in session.task_executions.values()]
+    tracked_tasks = list(session.task_executions.values())
     open_tickets = ticket_storage().list_open_for_session(session.session_id)
 
     if json_output:
@@ -748,14 +748,14 @@ def show(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
             lineage_parts.append(f"SupersededBy={session.superseded_by}")
         console.print(f"  • Lineage: [cyan]{' | '.join(lineage_parts)}[/cyan]")
     console.print(f"  • Phase hiện tại: [blue]{session.current_phase.value}[/blue] (Đã hoàn tất: {', '.join(session.completed_phases) or 'chưa có'})")
-    if session.is_synthetic or session.artifacts.get("synthetic"):
+    if session.is_synthetic or session.artifacts.synthetic:
         console.print("  • Nhãn dữ liệu: [bold yellow]SYNTHETIC / OFFLINE DEMO[/bold yellow]")
     console.print(f"  • Cập nhật: [dim]{session.updated_at.isoformat()}[/dim]")
 
     if session.gate_results:
         console.print("\n[bold]Quality Gates:[/bold]")
         for gate_name, gate_info in session.gate_results.items():
-            console.print(f"  • {gate_name}: {gate_info}")
+            console.print(f"  • {gate_name}: {gate_info.model_dump(mode='json')}")
 
     if session.pending_checkpoint and session.status == PipelineStatus.HITL_PENDING:
         _display_hitl_checkpoint(session)
@@ -775,7 +775,7 @@ def show(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
 
     if debate and session.rework_history:
         console.print("\n[bold magenta]🗣️ BIÊN BẢN PHẢN BIỆN & REWORK HISTORY:[/bold magenta]")
-        rounds = [ReworkRoundRecord.model_validate(r) for r in session.rework_history]
+        rounds = list(session.rework_history)
         console.print(ReworkCircuitBreaker.summarize_debate(rounds))
 
     if tel_summary:
@@ -794,13 +794,13 @@ def _render_pipeline_outcome(session: SessionState, save_plan: Path | None = Non
     console.print(f"\n[bold green]🏁 Quá trình điều phối kết thúc! Trạng thái: {session.status.value}[/bold green]")
     console.print(f"  • Phase đạt được: [bold cyan]{session.current_phase.value}[/bold cyan]")
 
-    diversity = session.artifacts.get("model_diversity", {})
+    diversity = session.artifacts.model_diversity or {}
     for pair_name, info in diversity.items():
-        if isinstance(info, dict) and info.get("warning"):
-            console.print(f"  [yellow]⚠️ [{pair_name}] {info['warning']}[/yellow]")
+        if info.warning:
+            console.print(f"  [yellow]⚠️ [{pair_name}] {info.warning}[/yellow]")
 
-    if "planning_spec" in session.artifacts:
-        spec = PlanningSpec.model_validate(session.artifacts["planning_spec"])
+    if session.artifacts.planning_spec is not None:
+        spec = PlanningSpec.model_validate(session.artifacts.planning_spec)
         display_planning_result(spec)
         if save_plan:
             save_plan.parent.mkdir(parents=True, exist_ok=True)
@@ -983,7 +983,7 @@ def approve_command(
     event_bus = create_session_event_bus(storage, session_id)
     event_bus.subscribe(console_event_listener)
 
-    cp_gate_type = (existing.pending_checkpoint or {}).get("gate_type", "")
+    cp_gate_type = existing.pending_checkpoint.gate_type if existing.pending_checkpoint else ""
     effective_no_resume = no_resume or (cp_gate_type == "intake_self_evaluated")
     use_demo = offline_demo or existing.is_synthetic
     llm = AntigravityNativeProvider(allow_demo_fallback=True) if effective_no_resume else _resolve_cli_provider(provider, offline_demo=use_demo)
@@ -1116,7 +1116,7 @@ def resume_command(
     try:
         session = asyncio.run(
             manager.run_isolated(
-                {"requirement": existing.artifacts.get("requirement", ""), "title": existing.title},
+                {"requirement": existing.artifacts.requirement or "", "title": existing.title},
                 session_id=session_id,
             )
         )

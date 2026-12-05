@@ -186,7 +186,7 @@ async def test_w3_bounded_rework_converges_on_round_2_with_blind_review(tmp_path
     assert llm.review_calls == 2
     assert "Thiếu cơ chế idempotency" in llm.last_intake_prompt
     assert "ORIGINAL REQUIREMENT (GROUND TRUTH" in llm.last_review_prompt
-    assert "VietQR" in session.artifacts["requirement"]
+    assert "VietQR" in session.artifacts.requirement
     assert len(session.rework_history) == 3  # 2 intake rounds + 1 planning round
 
 
@@ -215,7 +215,7 @@ async def test_w3_hitl_feedback_approve_and_reject_with_exact_checkpoint_resume(
         session_id="w3-hitl-01",
     )
     assert sess.status == PipelineStatus.HITL_PENDING
-    assert sess.pending_checkpoint["gate_type"] == "intake_gate"
+    assert sess.pending_checkpoint.gate_type == "intake_gate"
     assert llm.intake_calls == 2
 
     # 2. Human sends FEEDBACK -> Intake passes, advances to Planning, pauses at Type-1 Bezos Door
@@ -229,7 +229,7 @@ async def test_w3_hitl_feedback_approve_and_reject_with_exact_checkpoint_resume(
         resume=True,
     )
     assert sess_fb.status == PipelineStatus.HITL_PENDING
-    assert sess_fb.pending_checkpoint["gate_type"] == "type1_door"
+    assert sess_fb.pending_checkpoint.gate_type == "type1_door"
     assert PhaseName.INTAKE.value in sess_fb.completed_phases
     intake_before = llm.intake_calls
     planning_before = llm.planning_calls
@@ -268,7 +268,7 @@ async def test_w3_slopsquatting_in_plan_blocks_for_hitl_and_reject_cancels(tmp_p
 
     sess = await dm.run_isolated({"requirement": "Build payment utility"}, session_id="w3-slop-01")
     assert sess.status == PipelineStatus.HITL_PENDING
-    assert sess.pending_checkpoint["gate_type"] == "dependency_audit"
+    assert sess.pending_checkpoint.gate_type == "dependency_audit"
 
     cancelled = await dm.resolve_hitl("w3-slop-01", HITLAction.REJECT, reason="Từ chối package lạ", resume=False)
     assert cancelled.status == PipelineStatus.CANCELLED

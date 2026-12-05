@@ -39,7 +39,7 @@ from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.security.test_integrity import (
     baseline_object_id,
 )
-from luna.core.tasks import TaskExecutionRecord, TaskStatus
+from luna.core.tasks import TaskStatus
 from luna.core.tickets import (
     DoorType,
 )
@@ -211,7 +211,7 @@ class LunaMCPService:
                 dlp=self.dlp,
             )
 
-        tracked = [TaskExecutionRecord.model_validate(raw) for raw in session.task_executions.values()]
+        tracked = list(session.task_executions.values())
         open_tickets = self.ticket_storage.list_open_for_session(session.session_id)
         self._emit_invocation("luna_session_status", session.session_id, ok=True)
 

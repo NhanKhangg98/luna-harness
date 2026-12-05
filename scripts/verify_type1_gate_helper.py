@@ -150,13 +150,15 @@ def check_session(session_id: str) -> int:
     if session is None:
         print(json.dumps({"found": False}))
         return 1
-    actors = [e.get("actor") for e in session.audit_log] + [e.get("actor") for e in session.human_feedback_history]
+    audit = [e.model_dump(mode="json") for e in session.audit_log]
+    feedback = [e.model_dump(mode="json") for e in session.human_feedback_history]
+    actors = [e.get("actor") for e in audit] + [e.get("actor") for e in feedback]
     print(json.dumps({
         "found": True,
         "status": session.status.value,
-        "gate_type": (session.pending_checkpoint or {}).get("gate_type"),
-        "audit": _approval_entries(session.audit_log),
-        "feedback": _approval_entries(session.human_feedback_history),
+        "gate_type": session.pending_checkpoint.gate_type if session.pending_checkpoint else None,
+        "audit": _approval_entries(audit),
+        "feedback": _approval_entries(feedback),
         "all_actors": actors,
     }, ensure_ascii=False))
     return 0

@@ -211,7 +211,7 @@ def test_channel_actor_is_recorded_and_core_defaults_are_kept(tmp_path: Path) ->
 def planned(svc: GovernanceService) -> GovernanceService:
     session = svc.session_storage.get("s1")
     assert session is not None
-    session.artifacts["planning_spec"] = {
+    session.artifacts.planning_spec = {
         "feature_name": "F",
         "architecture_overview": "A",
         "tasks_breakdown": [
@@ -299,8 +299,8 @@ def test_type1_session_approval_with_credential_resolves_without_resuming(
     resolved = asyncio.run(svc.resolve_session_checkpoint("h2", "APPROVE", reason="owner", credential=credential))
     assert resolved.action == HITLAction.APPROVE and resolved.resumable
     assert resolved.session.status == PipelineStatus.RUNNING
-    assert resolved.session.artifacts["type1_door_approved"] is True
-    assert resolved.session.human_feedback_history[-1]["identity"] == "fake-owner"
+    assert resolved.session.artifacts.type1_door_approved is True
+    assert resolved.session.human_feedback_history[-1].identity == "fake-owner"
     assert any(isinstance(e, HITLResolvedEvent) for e in svc.event_bus.history)
 
 
@@ -317,7 +317,7 @@ def test_session_feedback_appends_to_requirement(svc: GovernanceService) -> None
         svc.resolve_session_checkpoint("h4", HITLAction.FEEDBACK, feedback="thêm OTP", claimed_name="lukas")
     )
     assert resolved.resumable
-    assert "[BỔ SUNG TỪ LUKAS]: thêm OTP" in resolved.session.artifacts["requirement"]
+    assert "[BỔ SUNG TỪ LUKAS]: thêm OTP" in resolved.session.artifacts.requirement
 
 
 def test_resolving_a_session_that_is_not_pending_fails(svc: GovernanceService) -> None:

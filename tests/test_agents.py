@@ -164,8 +164,8 @@ async def test_delivery_manager_orchestration_pass(tmp_path):
     )
     assert session.status == PipelineStatus.COMPLETED
     assert session.current_phase in (PhaseName.PLANNING, PhaseName.BUILD)
-    assert "intake_analysis" in session.artifacts
-    assert "independent_review" in session.artifacts
+    assert session.artifacts.intake_analysis is not None
+    assert session.artifacts.independent_review is not None
 
     # Verify independent task events emitted
     task_start_events = [e for e in events if e.event_type == EventType.TASK_STARTED]

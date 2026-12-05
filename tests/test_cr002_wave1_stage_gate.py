@@ -79,9 +79,9 @@ def test_evaluate_pass_marks_self_evaluated_and_stops_at_hitl_pending(
     assert sess.status == PipelineStatus.HITL_PENDING
     assert sess.trust_level == SessionTrustLevel.SELF_EVALUATED
     assert sess.pending_checkpoint is not None
-    assert sess.pending_checkpoint["gate_type"] == "intake_self_evaluated"
-    assert sess.gate_results["Readiness_Gate_6Dim"]["verified"] is False
-    assert sess.gate_results["Readiness_Gate_6Dim"]["trust_level"] == "self_evaluated"
+    assert sess.pending_checkpoint.gate_type == "intake_self_evaluated"
+    assert sess.gate_results["Readiness_Gate_6Dim"].verified is False
+    assert sess.gate_results["Readiness_Gate_6Dim"].trust_level == "self_evaluated"
 
 
 def test_evaluate_fail_and_warn_states(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -131,8 +131,8 @@ def test_approve_self_evaluated_session_works_without_api_key(
     assert sess.status == PipelineStatus.RUNNING
     assert sess.pending_checkpoint is None
     assert PhaseName.INTAKE.value in sess.completed_phases
-    assert sess.gate_results["Readiness_Gate_6Dim"]["verified"] is True
-    assert sess.gate_results["Readiness_Gate_6Dim"]["trust_level"] == "human_verified"
+    assert sess.gate_results["Readiness_Gate_6Dim"].verified is True
+    assert sess.gate_results["Readiness_Gate_6Dim"].trust_level == "human_verified"
 
 
 def test_adversarial_task_init_blocks_self_evaluated_hitl_and_terminal_sessions(tmp_path: Path) -> None:

@@ -84,8 +84,8 @@ def test_snapshot_stores_signature_with_baseline(ws: Path, monkeypatch) -> None:
     r = RUNNER.invoke(app, ["verify-tests", "snapshot", "suite", "--session-id", "bl-sess"])
     assert r.exit_code == 0, r.stdout
     artifacts = env_session_storage().get("bl-sess").artifacts
-    assert artifacts["baseline_test_dir"] == "suite"
-    assert artifacts["baseline_test_signature"]["payload"]["purpose"] == "baseline"
+    assert artifacts.baseline_test_dir == "suite"
+    assert artifacts.baseline_test_signature["payload"]["purpose"] == "baseline"
 
 
 def test_missing_or_invalid_signature_is_tampered(ws: Path, monkeypatch) -> None:
@@ -153,8 +153,8 @@ def test_snapshot_audit_records_key_fingerprint(ws: Path, monkeypatch) -> None:
     env_session_storage().save(SessionState(session_id="bl-audit", title="t"))
     assert RUNNER.invoke(app, ["verify-tests", "snapshot", "suite", "--session-id", "bl-audit"]).exit_code == 0
     entry = env_session_storage().get("bl-audit").audit_log[-1]
-    assert entry["action"] == "TEST_INTEGRITY_SNAPSHOT_SIGNED"
-    assert entry["details"]["key_fingerprint"] == fp
+    assert entry.action == "TEST_INTEGRITY_SNAPSHOT_SIGNED"
+    assert entry.details["key_fingerprint"] == fp
 
 
 def test_approve_credential_cannot_sign_baseline_and_vice_versa(ws: Path, monkeypatch) -> None:
@@ -222,7 +222,7 @@ def test_cli_snapshot_without_signer_writes_nothing_and_keeps_existing_baseline(
     env_session_storage().save(SessionState(session_id="bl-keep", title="t"))
     r2 = RUNNER.invoke(app, ["verify-tests", "snapshot", "suite", "--session-id", "bl-keep"])
     assert r2.exit_code != 0
-    assert "baseline_test_suite_hash" not in env_session_storage().get("bl-keep").artifacts
+    assert env_session_storage().get("bl-keep").artifacts.baseline_test_suite_hash is None
 
 
 def test_cli_verify_lists_modified_and_deleted_files_with_nonzero_exit(ws: Path, monkeypatch) -> None:
@@ -274,7 +274,7 @@ def test_mcp_snapshot_is_always_refused(ws: Path, monkeypatch) -> None:
         out = json.loads(service.verify_tests("snapshot", "suite", session_id=sid))
         assert out["ok"] is False
         assert out["error"]["code"] == "HUMAN_APPROVAL_REQUIRED"
-    assert "baseline_test_suite_hash" not in env_session_storage().get("mcp-bl").artifacts
+    assert env_session_storage().get("mcp-bl").artifacts.baseline_test_suite_hash is None
     assert not (ws / ".luna" / "test_baseline.json").exists()
     denied = json.loads(service.verify_tests("snapshot", ".."))
     assert denied["error"]["code"] == "WORKSPACE_ACCESS_DENIED"  # path check still first
@@ -296,7 +296,8 @@ def test_mcp_verify_reports_tampered_baseline(ws: Path, monkeypatch) -> None:
     ok = json.loads(service.verify_tests("verify", "suite", session_id="mcp-tamper"))
     assert ok["ok"] is True and ok["data"]["is_valid"] is True
     session = storage.get("mcp-tamper")
-    session.artifacts["baseline_test_files_map"]["test_a.py"] = "0" * 64
+    assert session.artifacts.baseline_test_files_map is not None
+    session.artifacts.baseline_test_files_map["test_a.py"] = "0" * 64
     storage.save(session)
     out = json.loads(service.verify_tests("verify", "suite", session_id="mcp-tamper"))
     assert out["ok"] is False
@@ -315,8 +316,8 @@ async def test_delivery_manager_does_not_write_unsigned_baseline_and_logs_skip(w
     session = await dm.run_isolated(
         {"requirement": "Demo requirement", "test_dir": str(ws / "suite")}, session_id="dm-skip"
     )
-    assert "baseline_test_suite_hash" not in session.artifacts
-    assert "baseline_test_signature" not in session.artifacts
-    skips = [e for e in session.audit_log if e["action"] == "TEST_INTEGRITY_SNAPSHOT_SKIPPED"]
+    assert session.artifacts.baseline_test_suite_hash is None
+    assert session.artifacts.baseline_test_signature is None
+    skips = [e for e in session.audit_log if e.action == "TEST_INTEGRITY_SNAPSHOT_SKIPPED"]
     assert len(skips) == 1
-    assert skips[0]["details"]["test_dir"].endswith("suite")
+    assert skips[0].details["test_dir"].endswith("suite")

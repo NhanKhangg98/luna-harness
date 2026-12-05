@@ -15,6 +15,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from luna.core.security.dlp import ZeroTrustDLP
+from luna.core.session_models import AuditLogEntry, HumanFeedbackEntry
 
 EntryPoint = Literal["cli", "mcp"]
 Outcome = Literal["approved", "rejected", "denied"]
@@ -150,19 +151,19 @@ def write_session_audit(
         "gate_type": checkpoint.get("gate_type", ""),
     }
     session.audit_log.append(
-        {"timestamp": record.decided_at, "actor": record.identity, "action": action, "details": details}
+        AuditLogEntry(timestamp=record.decided_at, actor=record.identity, action=action, details=details)
     )
     if include_feedback_history:
         session.human_feedback_history.append(
-            {
+            HumanFeedbackEntry(
                 **record.model_dump(),
-                "checkpoint_id": checkpoint.get("checkpoint_id", ""),
-                "phase": checkpoint.get("phase", ""),
-                "action": action_value(action),
-                "actor": record.identity,
-                "feedback": feedback,
-                "timestamp": record.decided_at,
-            }
+                checkpoint_id=checkpoint.get("checkpoint_id", ""),
+                phase=checkpoint.get("phase", ""),
+                action=action_value(action),
+                actor=record.identity,
+                feedback=feedback,
+                timestamp=record.decided_at,
+            )
         )
     session.updated_at = datetime.now(UTC)
 

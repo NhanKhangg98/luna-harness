@@ -14,6 +14,7 @@ from luna.core.security.content_hash import (
     is_type1_session_checkpoint,
     session_checkpoint_content_sha256,
 )
+from luna.core.session_models import GateResult, HumanFeedbackEntry
 from luna.core.state import PipelineStatus, SessionState
 from luna.core.tickets import ChangeRequest, CRStatus, DoorType
 
@@ -37,7 +38,7 @@ def _session(**artifact_overrides: Any) -> SessionState:
         "requirement": "Xây cổng VietQR",
         "planning_spec": {"tasks_breakdown": [{"task_id": "T-1"}]},
         "bezos_door_classification": {"door_type": "type_1_one_way", "reasons": ["DB"]},
-        "other": "ignored",
+        "synthetic": True,
     }
     artifacts.update(artifact_overrides)
     return SessionState(session_id="s-1", title="t", artifacts=artifacts)
@@ -62,9 +63,9 @@ def test_hash_ignores_status_history_and_decision_fields() -> None:
     s_base = session_checkpoint_content_sha256(sess, CHECKPOINT)
     sess.status = PipelineStatus.HITL_PENDING
     sess.log_action("a", "b")
-    sess.human_feedback_history.append({"x": 1})
-    sess.artifacts["type1_door_approved"] = True
-    sess.gate_results["g"] = {"verdict": "PASS"}
+    sess.human_feedback_history.append(HumanFeedbackEntry(action="x", actor="y"))
+    sess.artifacts.type1_door_approved = True
+    sess.gate_results["g"] = GateResult(verdict="PASS")
     cp = dict(CHECKPOINT, title="other", resolved_by="Lead", pending=False)
     assert session_checkpoint_content_sha256(sess, cp) == s_base
 
@@ -82,7 +83,7 @@ def _session_case(field: str, value: Any) -> tuple[str, str]:
     elif field in ("checkpoint_id", "gate_type"):
         cp[field] = "changed"
     else:
-        sess.artifacts[field] = value
+        setattr(sess.artifacts, field, value)
     return base, session_checkpoint_content_sha256(sess, cp)
 
 

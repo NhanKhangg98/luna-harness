@@ -143,7 +143,7 @@ def test_delivery_manager_preflight_kb_injection_preserves_raw_requirement(tmp_p
         assert "Infrastructure Over Prompt" in kb_ctx
         assert "Chosen: SQLite WAL" in kb_ctx
         assert "Multi-tenant SaaS scale" in kb_ctx
-        assert session.artifacts["kb_preflight_context"]["active_principles_count"] == 1
+        assert session.artifacts.kb_preflight_context.active_principles_count == 1
         # mở rộng (task 10.2): mỗi mục của pack mang nhãn mức tin cậy
         item_lines = [ln for ln in kb_ctx.splitlines() if ln.startswith("- ") and "revisit when" not in ln]
         assert item_lines

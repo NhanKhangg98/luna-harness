@@ -8,12 +8,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from pydantic import BaseModel
+
 from luna.core.ports.approver import ApprovalRequest
 from luna.core.security.content_hash import (
     baseline_content_sha256,
     cr_content_sha256,
     is_type1_session_checkpoint,
     session_checkpoint_content_sha256,
+    session_door_reasons,
 )
 
 
@@ -36,8 +39,18 @@ def cr_approval_request(cr: Any) -> ApprovalRequest:
 
 
 def session_pending_checkpoint(session: Any) -> Mapping[str, Any] | None:
+    """The pending checkpoint of a session as a plain mapping (JSON form), or None.
+
+    A session holds a typed `HITLCheckpoint`; plain mappings are accepted for callers that build one by hand.
+    Returning None for the typed form would let a Type-1 checkpoint through unguarded, so both forms are
+    handled here and `tests/test_session_schema.py` pins the typed one.
+    """
     checkpoint = getattr(session, "pending_checkpoint", None)
-    return checkpoint if isinstance(checkpoint, Mapping) else None
+    if isinstance(checkpoint, Mapping):
+        return checkpoint
+    if isinstance(checkpoint, BaseModel):
+        return checkpoint.model_dump(mode="json")
+    return None
 
 
 def session_is_type1_pending(session: Any) -> bool:
@@ -49,8 +62,7 @@ def session_approval_request(session: Any, checkpoint: Mapping[str, Any] | None 
     cp = checkpoint if checkpoint is not None else session_pending_checkpoint(session)
     if cp is None:
         raise ValueError(f"Session '{getattr(session, 'session_id', '')}' has no pending checkpoint.")
-    door = (getattr(session, "artifacts", {}) or {}).get("bezos_door_classification") or {}
-    reasons = door.get("reasons") or []
+    reasons = session_door_reasons(session)
     title = str(cp.get("title", "") or "")
     summary = f"{title} | Lý do Type-1: {'; '.join(str(r) for r in reasons)}" if reasons else title
     return ApprovalRequest(

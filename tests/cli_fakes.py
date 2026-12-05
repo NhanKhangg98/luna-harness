@@ -100,9 +100,9 @@ def seed_signed_baseline(storage, session_id: str, test_dir, workspace, approver
     suite_hash = TestIntegrityGuard.compute_suite_hash(test_dir)
     files_map = TestIntegrityGuard.get_test_files_map(test_dir)
     signature = sign_baseline(approver, test_dir_id, suite_hash, files_map)
-    session.artifacts["baseline_test_dir"] = test_dir_id
-    session.artifacts["baseline_test_suite_hash"] = suite_hash
-    session.artifacts["baseline_test_files_map"] = files_map
-    session.artifacts["baseline_test_signature"] = signature.model_dump(mode="json")
+    session.artifacts.baseline_test_dir = test_dir_id
+    session.artifacts.baseline_test_suite_hash = suite_hash
+    session.artifacts.baseline_test_files_map = files_map
+    session.artifacts.baseline_test_signature = signature.model_dump(mode="json")
     storage.save(session)
     return suite_hash

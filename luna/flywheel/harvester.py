@@ -10,12 +10,25 @@ import json
 from pathlib import Path
 from typing import Any
 
+from pydantic import JsonValue
+
 from luna.core.errors import require_dependency
 from luna.core.persistence import SessionStorage
+from luna.core.session_models import JsonObject
 from luna.core.state import PipelineStatus, SessionState
 from luna.flywheel.models import GoldenSample, TaskType
 from luna.phases.b0_intake.models import IntakeAnalysisResult, IntakeVerdict
 from luna.phases.b0_planning.models import PlanningSpec
+
+
+def _number(report: JsonObject, key: str, default: float = 0.0) -> float:
+    """A numeric field of a stored report; anything that is not a number counts as `default`."""
+    value = report.get(key, default)
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else default
+
+
+def _count(value: JsonValue) -> int:
+    return len(value) if isinstance(value, (list, dict, str)) else 0
 
 
 class GoldenDataHarvester:
@@ -45,7 +58,7 @@ class GoldenDataHarvester:
     def is_session_golden(self, session: SessionState) -> tuple[bool, str]:  # noqa: C901, PLR0912  # listed in complexity-baseline.json
         """Validates if a session meets strict quality & anti-model-collapse criteria (H8)."""
         # 0. Reject synthetic / offline demo sessions
-        if session.artifacts.get("synthetic") or getattr(session, "is_synthetic", False):
+        if session.artifacts.synthetic or session.is_synthetic:
             return False, "Phiên chạy ở chế độ synthetic/demo, cấm đưa vào Golden Dataset"
 
         # 1. Pipeline Status check
@@ -53,17 +66,16 @@ class GoldenDataHarvester:
             return False, f"Trạng thái phiên chưa hoàn thành: {session.status.value}"
 
         # 2. Full requirement provenance check (never train on 50-char truncated title!)
-        raw_req = str(session.artifacts.get("requirement", "")).strip()
+        raw_req = (session.artifacts.requirement or "").strip()
         if len(raw_req) < 20:
             return False, "Thiếu artifacts['requirement'] đầy đủ (>= 20 ký tự); từ chối dùng title bị cắt ngắn"
 
         # 3. Intake Gate check
-        if "intake_analysis" not in session.artifacts:
+        if session.artifacts.intake_analysis is None:
             return False, "Thiếu artifact khảo sát intake_analysis"
 
         try:
-            intake_raw = session.artifacts["intake_analysis"]
-            intake = IntakeAnalysisResult.model_validate(intake_raw)
+            intake = IntakeAnalysisResult.model_validate(session.artifacts.intake_analysis)
             if intake.verdict != IntakeVerdict.PASS:
                 return False, f"Intake verdict không đạt: {intake.verdict.value}"
             if intake.weighted_score < self.min_quality_score:
@@ -72,43 +84,43 @@ class GoldenDataHarvester:
             return False, "Dữ liệu intake không hợp lệ"
 
         # 4. Independent Review Gate check (if present)
-        if "independent_review" in session.artifacts:
-            review = session.artifacts["independent_review"]
+        if session.artifacts.independent_review is not None:
+            review = session.artifacts.independent_review
             if not review.get("approved"):
                 return False, "Đánh giá kiểm thử độc lập (Independent Review) bị từ chối (REJECTED)"
             if review.get("critical_findings"):
-                return False, f"Tồn tại {len(review['critical_findings'])} lỗi nghiêm trọng trong review"
+                return False, f"Tồn tại {_count(review['critical_findings'])} lỗi nghiêm trọng trong review"
 
         # 5. Planning Review Gate check (if present)
-        if "planning_review" in session.artifacts:
-            p_review = session.artifacts["planning_review"]
+        if session.artifacts.planning_review is not None:
+            p_review = session.artifacts.planning_review
             if not p_review.get("approved"):
                 return False, "Đánh giá kiến trúc (Planning Review) bị từ chối"
             if p_review.get("architectural_risks"):
                 return False, f"Tồn tại rủi ro kiến trúc: {p_review['architectural_risks']}"
 
         # 6. Execution evidence requirement (prevents LLM-only self-praise model collapse)
-        has_breaker = "breaker_report" in session.artifacts
-        has_live = "live_execution_report" in session.artifacts
+        has_breaker = session.artifacts.breaker_report is not None
+        has_live = session.artifacts.live_execution_report is not None
         if self.require_execution_evidence and not (has_breaker or has_live):
             return False, "Thiếu bằng chứng thực thi thật (breaker_report hoặc live_execution_report)"
 
         # 7. Breaker / SAST Gate check (if present)
-        if has_breaker:
-            breaker = session.artifacts["breaker_report"]
-            if breaker.get("sast_critical_count", 0) > 0:
+        if session.artifacts.breaker_report is not None:
+            breaker = session.artifacts.breaker_report
+            if _number(breaker, "sast_critical_count") > 0:
                 return False, f"Phát hiện {breaker['sast_critical_count']} lỗ hổng SAST Critical"
-            if breaker.get("robustness_score", 0.0) < self.min_quality_score:
+            if _number(breaker, "robustness_score") < self.min_quality_score:
                 return False, "Điểm Robustness Breaker thấp hơn tiêu chuẩn vàng"
 
         # 8. Live Execution / Red Team Gate check (if present)
-        if has_live:
-            live_rep = session.artifacts["live_execution_report"]
-            if live_rep.get("critical_exploits", 0) > 0:
+        if session.artifacts.live_execution_report is not None:
+            live_rep = session.artifacts.live_execution_report
+            if _number(live_rep, "critical_exploits") > 0:
                 return False, f"Phát hiện {live_rep['critical_exploits']} lỗ hổng Hacker khai thác"
-            if live_rep.get("unhandled_500_errors", 0) > 0:
+            if _number(live_rep, "unhandled_500_errors") > 0:
                 return False, f"Phát hiện {live_rep['unhandled_500_errors']} lỗi sập server 500"
-            if live_rep.get("reputation_disasters", 0) > 0:
+            if _number(live_rep, "reputation_disasters") > 0:
                 return False, "Phát hiện thảm họa mất uy tín / thâm hụt tiền tệ"
 
         return True, "Đạt chuẩn chất lượng vàng (Golden Standard)"
@@ -120,12 +132,11 @@ class GoldenDataHarvester:
             return []
 
         samples: list[GoldenSample] = []
-        raw_req = str(session.artifacts["requirement"])
+        raw_req = session.artifacts.requirement or ""
 
         # 1. Intake Trajectory
-        if "intake_analysis" in session.artifacts:
-            intake_raw = session.artifacts["intake_analysis"]
-            intake = IntakeAnalysisResult.model_validate(intake_raw)
+        if session.artifacts.intake_analysis is not None:
+            intake = IntakeAnalysisResult.model_validate(session.artifacts.intake_analysis)
             intake_sample = GoldenSample.create(
                 session_id=session.session_id,
                 task_type=TaskType.INTAKE_ANALYSIS,
@@ -138,12 +149,11 @@ class GoldenDataHarvester:
             samples.append(intake_sample)
 
         # 2. Planning Trajectory
-        if "planning_spec" in session.artifacts:
-            spec_raw = session.artifacts["planning_spec"]
-            spec = PlanningSpec.model_validate(spec_raw)
+        if session.artifacts.planning_spec is not None:
+            spec = PlanningSpec.model_validate(session.artifacts.planning_spec)
             plan_score = 4.5
-            if "planning_review" in session.artifacts:
-                plan_score = session.artifacts["planning_review"].get("score", 4.5)
+            if session.artifacts.planning_review is not None:
+                plan_score = _number(session.artifacts.planning_review, "score", default=4.5)
 
             plan_sample = GoldenSample.create(
                 session_id=session.session_id,
@@ -157,16 +167,17 @@ class GoldenDataHarvester:
             samples.append(plan_sample)
 
         # 3. Live Adversarial Test Trajectory
-        if "live_execution_report" in session.artifacts:
-            live_rep = session.artifacts["live_execution_report"]
-            if live_rep.get("scenarios_results"):
+        if session.artifacts.live_execution_report is not None:
+            live_rep = session.artifacts.live_execution_report
+            scenarios = live_rep.get("scenarios_results")
+            if isinstance(scenarios, list) and scenarios:
                 test_sample = GoldenSample.create(
                     session_id=session.session_id,
                     task_type=TaskType.ADVERSARIAL_TESTING,
                     instruction=f"Sinh kịch bản tấn công phá hoại công thái học và kiểm thử xâm nhập cho dịch vụ:\n\nTarget: {live_rep.get('target_name')}",
                     system_prompt="You are Lead QA & Red Team Hacker. Generate Vietnamese diacritics, currency boundary, and mass assignment vectors.",
-                    output=json.dumps(live_rep.get("scenarios_results", [])[:10], ensure_ascii=False, indent=2),
-                    quality_score=live_rep.get("overall_score", 4.5),
+                    output=json.dumps(scenarios[:10], ensure_ascii=False, indent=2),
+                    quality_score=_number(live_rep, "overall_score", default=4.5),
                     metadata={"target_name": live_rep.get("target_name")},
                 )
                 samples.append(test_sample)

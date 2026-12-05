@@ -36,6 +36,7 @@ from luna.core.security.approval_guard import ApprovalGuard
 from luna.core.security.approval_requests import session_approval_request
 from luna.core.security.content_hash import is_type1_session_checkpoint
 from luna.core.security.dlp import ZeroTrustDLP
+from luna.core.session_models import HumanFeedbackEntry
 from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.tasks import TaskExecutionRecord, TaskStatus, TaskTracker
 from luna.core.tickets import (
@@ -417,7 +418,7 @@ class GovernanceService:
 
         if resolved_action == HITLAction.REJECT:
             session.status = PipelineStatus.CANCELLED
-            session.pending_checkpoint = checkpoint.model_dump()
+            session.pending_checkpoint = checkpoint
             self.session_storage.save(session)
         elif resolved_action == HITLAction.APPROVE:
             self._apply_approval(session, checkpoint)
@@ -434,7 +435,7 @@ class GovernanceService:
             raise ValueError(
                 f"Phiên '{session_id}' không ở trạng thái HITL_PENDING (hiện tại: {session.status.value})."
             )
-        return session, dict(session.pending_checkpoint)
+        return session, session.pending_checkpoint.model_dump(mode="json")
 
     async def _decision_record(
         self,
@@ -552,16 +553,16 @@ class GovernanceService:
             return
         clean_claimed = self.dlp.sanitize(claimed_name).clean_text.strip() if claimed_name else ""
         session.human_feedback_history.append(
-            {
-                "checkpoint_id": checkpoint.checkpoint_id,
-                "phase": checkpoint.phase,
-                "action": resolved_action.value,
-                "actor": decided_by,
-                "claimed_name": clean_claimed,
-                "reason": clean_reason,
-                "feedback": checkpoint.human_feedback,
-                "timestamp": checkpoint.resolved_at,
-            }
+            HumanFeedbackEntry(
+                checkpoint_id=checkpoint.checkpoint_id,
+                phase=checkpoint.phase,
+                action=resolved_action.value,
+                actor=decided_by,
+                claimed_name=clean_claimed,
+                reason=clean_reason,
+                feedback=checkpoint.human_feedback,
+                timestamp=checkpoint.resolved_at,
+            )
         )
         session.log_action(
             decided_by,
@@ -580,12 +581,12 @@ class GovernanceService:
             if session.trust_level != SessionTrustLevel.BLIND_REVIEWED:
                 session.trust_level = SessionTrustLevel.HUMAN_VERIFIED
             readiness = session.gate_results.get("Readiness_Gate_6Dim")
-            if isinstance(readiness, dict):
-                readiness["trust_level"] = session.trust_level.value
-                readiness["verified"] = True
+            if readiness is not None:
+                readiness.trust_level = session.trust_level.value
+                readiness.verified = True
             session.mark_phase_completed(PhaseName.INTAKE)
         elif checkpoint.gate_type in ("type1_door", "dependency_audit", "planning_gate"):
-            session.artifacts["type1_door_approved"] = True
+            session.artifacts.type1_door_approved = True
             session.mark_phase_completed(PhaseName.PLANNING)
         session.pending_checkpoint = None
         session.status = PipelineStatus.RUNNING
@@ -596,8 +597,8 @@ class GovernanceService:
         clean_label = self.dlp.sanitize(claimed_name).clean_text.strip() if claimed_name else ""
         feedback_label = clean_label.upper() if clean_label else "NGƯỜI DÙNG"
         if checkpoint.human_feedback:
-            prev_req = str(session.artifacts.get("requirement", ""))
-            session.artifacts["requirement"] = (
+            prev_req = session.artifacts.requirement or ""
+            session.artifacts.requirement = (
                 f"{prev_req}\n\n[BỔ SUNG TỪ {feedback_label}]: {checkpoint.human_feedback}"
                 if prev_req
                 else checkpoint.human_feedback

@@ -106,9 +106,9 @@ def test_denied_attempt_records_time_entry_point_and_reason() -> None:
     session = SimpleNamespace(audit_log=[], human_feedback_history=[], updated_at=None)
     write_session_audit(session, rec, action="HITL_APPROVAL_DENIED", checkpoint={"checkpoint_id": "c"},
                         include_feedback_history=False)
-    assert session.audit_log[-1]["details"]["denial_reason"] == "ENTRY_POINT_FORBIDDEN"
-    assert session.audit_log[-1]["details"]["entry_point"] == "mcp"
-    assert session.audit_log[-1]["timestamp"] == moment.isoformat()
+    assert session.audit_log[-1].details["denial_reason"] == "ENTRY_POINT_FORBIDDEN"
+    assert session.audit_log[-1].details["entry_point"] == "mcp"
+    assert session.audit_log[-1].timestamp == moment.isoformat()
     assert session.human_feedback_history == []
 
 

@@ -78,7 +78,7 @@ def test_approve_type1_session_without_credential_exits_1_with_code(env: Path, m
     assert "HUMAN_APPROVAL_REQUIRED" in result.stdout
     stored = _stored(env)
     assert stored.status == PipelineStatus.HITL_PENDING
-    assert stored.audit_log[-1]["details"]["denial_reason"] == "APPROVER_UNAVAILABLE"
+    assert stored.audit_log[-1].details["denial_reason"] == "APPROVER_UNAVAILABLE"
 
 
 def test_approve_type1_session_with_presigned_token_exits_0(env: Path, monkeypatch) -> None:
@@ -94,9 +94,9 @@ def test_approve_type1_session_with_presigned_token_exits_0(env: Path, monkeypat
     stored = _stored(env)
     assert stored.status == PipelineStatus.RUNNING
     entry = stored.human_feedback_history[-1]
-    assert entry["channel"] == "presigned_token"
-    assert entry["identity_verification"] == "verified"
-    assert entry["key_fingerprint"] == approver.fingerprint
+    assert entry.channel == "presigned_token"
+    assert entry.identity_verification == "verified"
+    assert entry.key_fingerprint == approver.fingerprint
 
 
 def test_token_from_env_var_is_accepted(env: Path, monkeypatch) -> None:
@@ -112,7 +112,7 @@ def test_token_from_env_var_is_accepted(env: Path, monkeypatch) -> None:
     with settings_context.inject(LunaSettings(luna_approval_token=token)):
         result = RUNNER.invoke(app, ["approve", "cli-t1", "--reason", "owner", "--no-resume"])
     assert result.exit_code == 0, result.stdout
-    assert _stored(env).human_feedback_history[-1]["channel"] == "presigned_token"
+    assert _stored(env).human_feedback_history[-1].channel == "presigned_token"
 
 
 def test_cr_approve_type1_without_credential_exits_1_with_code(env: Path, monkeypatch) -> None:
@@ -157,7 +157,7 @@ def test_isatty_true_alone_is_denied(env: Path, monkeypatch) -> None:
     assert seen_tty == [True, True]  # the CLI really ran with a TTY stdin
     assert r_cr.exit_code == 1 and r_sess.exit_code == 1
     assert TicketStorage(env / "tickets").get_cr(cr_id).history[-1]["details"]["channel"] == "cli_unverified"
-    assert _stored(env).audit_log[-1]["details"]["channel"] == "cli_unverified"
+    assert _stored(env).audit_log[-1].details["channel"] == "cli_unverified"
 
 
 def test_run_interactive_approve_choice_requests_credential(env: Path, monkeypatch) -> None:
@@ -173,7 +173,7 @@ def test_run_interactive_approve_choice_requests_credential(env: Path, monkeypat
     assert "HUMAN_APPROVAL_REQUIRED" in result.stdout
     stored = SessionStorage(env / "sessions").get("cli-run-i")
     assert stored.status == PipelineStatus.CANCELLED
-    actions = [e["action"] for e in stored.audit_log]
+    actions = [e.action for e in stored.audit_log]
     assert "HITL_APPROVAL_DENIED" in actions
     assert "HITL_APPROVE" not in actions
 
@@ -196,7 +196,7 @@ def test_interactive_approval_shows_id_summary_hash_before_prompt(env: Path, mon
     assert "Phê duyệt quyết định Type-1" in seen[0] and "Public API mới" in seen[0]
     assert request.content_sha256 in seen[0]
     entry = _stored(env).human_feedback_history[-1]
-    assert (entry["identity"], entry["channel"]) == ("lukas", "signed_key")
+    assert (entry.identity, entry.channel) == ("lukas", "signed_key")
 
 
 def test_non_type1_objects_never_prompt(env: Path, monkeypatch) -> None:
@@ -240,5 +240,5 @@ def test_approve_and_cr_approve_write_same_audit_field_set(env: Path, monkeypatc
     assert RUNNER.invoke(app, ["cr", "approve", cr_id, "--reason", "ok", "--approval-token", cr_token]).exit_code == 0
     assert RUNNER.invoke(app, ["approve", "cli-t1", "--reason", "ok", "--no-resume", "--approval-token", s_token]).exit_code == 0
     cr_keys = set(TicketStorage(env / "tickets").get_cr(cr_id).history[-1]["details"])
-    sess_keys = set(_stored(env).audit_log[-1]["details"]) - {"checkpoint_id", "gate_type"}
+    sess_keys = set(_stored(env).audit_log[-1].details) - {"checkpoint_id", "gate_type"}
     assert cr_keys == sess_keys == set(ApprovalAuditRecord.model_fields)

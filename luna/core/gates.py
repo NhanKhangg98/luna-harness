@@ -7,16 +7,16 @@ verdict. Verdicts are computed by the caller in pure Python (AGENTS.md principle
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 from luna.core.events import BaseEvent, GateEvaluatedEvent
+from luna.core.session_models import GateResult
 from luna.core.state import SessionState
 
 
 def record_gate_result(
     session: SessionState,
     gate_name: str,
-    result: dict[str, Any],
+    result: GateResult,
     *,
     verdict: str,
     score: float = 0.0,
@@ -25,9 +25,7 @@ def record_gate_result(
     sink: Callable[[BaseEvent], None] | None = None,
 ) -> GateEvaluatedEvent:
     """Sets `session.gate_results[gate_name]` (with `verdict`) and emits the gate event to `sink`."""
-    entry = dict(result)
-    entry["verdict"] = verdict
-    session.gate_results[gate_name] = entry
+    session.gate_results[gate_name] = result.model_copy(update={"verdict": verdict})
     event = GateEvaluatedEvent(
         session_id=session.session_id,
         gate_name=gate_name,

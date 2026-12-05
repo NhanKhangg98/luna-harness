@@ -51,10 +51,10 @@ def test_intake_service_evaluates_and_persists(storage: SessionStorage) -> None:
     assert evaluation.verdict == "PASS"
     assert stored.status == PipelineStatus.HITL_PENDING
     assert stored.trust_level == SessionTrustLevel.SELF_EVALUATED
-    assert stored.gate_results["Readiness_Gate_6Dim"]["verified"] is False
-    assert stored.pending_checkpoint["gate_type"] == "intake_self_evaluated"
-    assert stored.pending_checkpoint["title"] == SELF_EVALUATED_CHECKPOINT_TITLE
-    assert stored.audit_log[-1]["actor"] == "NativeScaffold"
+    assert stored.gate_results["Readiness_Gate_6Dim"].verified is False
+    assert stored.pending_checkpoint.gate_type == "intake_self_evaluated"
+    assert stored.pending_checkpoint.title == SELF_EVALUATED_CHECKPOINT_TITLE
+    assert stored.audit_log[-1].actor == "NativeScaffold"
     # the deterministic gate event is in the session Event_Log, in both channels (Requirement 11)
     assert any(e["event_type"] == "gate_evaluated" for e in storage.get_events("in-1"))
 
@@ -110,10 +110,10 @@ def test_verification_service_sast_scan(tmp_path: Path, storage: SessionStorage)
     outcome = service.sast_scan(_py(tmp_path, "import os\ndef run(x):\n    os.system(x)\n"), session_id="v-1")
     assert outcome.verdict == "FAIL" and outcome.report.sast_critical_count >= 1
     stored = storage.get("v-1")
-    assert stored.artifacts["breaker_report"]["verdict"] == "FAIL"
-    assert stored.gate_results["Adversarial_Breaker_Gate"]["verdict"] == "FAIL"
-    assert stored.audit_log[-1]["action"] == "BREAKER_REPORT_ATTACHED"
-    assert stored.artifacts["breaker_report"]["summary"].startswith("SAST phát hiện")
+    assert stored.artifacts.breaker_report["verdict"] == "FAIL"
+    assert stored.gate_results["Adversarial_Breaker_Gate"].verdict == "FAIL"
+    assert stored.audit_log[-1].action == "BREAKER_REPORT_ATTACHED"
+    assert stored.artifacts.breaker_report["summary"].startswith("SAST phát hiện")
     clean = service.sast_scan(_py(tmp_path, "def add(a, b):\n    return a + b\n"))
     assert clean.verdict == "PASS" and clean.session is None
 
@@ -150,18 +150,18 @@ def test_verification_service_verify_tests(tmp_path: Path, storage: SessionStora
         suite, tid, approver, session_id="v-2", baseline_file=baseline_file, announce=announced.append
     )
     assert announced and announced[0].object_id == tid
-    assert storage.get("v-2").artifacts["baseline_test_suite_hash"] == signed.suite_hash
+    assert storage.get("v-2").artifacts.baseline_test_suite_hash == signed.suite_hash
 
     ok = service.verify_baseline(suite, tid, ApprovalGuard(approver), session_id="v-2", baseline_file=baseline_file)
     assert ok.status == BASELINE_OK and ok.passed
     verified = storage.get("v-2").audit_log[-1]
-    assert verified["action"] == "TEST_INTEGRITY_VERIFIED"
-    assert set(verified["details"]) >= {"passed", "is_valid", "actual_hash", "tampered_count", "key_fingerprint"}
+    assert verified.action == "TEST_INTEGRITY_VERIFIED"
+    assert set(verified.details) >= {"passed", "is_valid", "actual_hash", "tampered_count", "key_fingerprint"}
 
     (suite / "test_a.py").write_text("def test_a():\n    assert 1\n", encoding="utf-8")
     tampered = service.verify_baseline(suite, tid, ApprovalGuard(approver), session_id="v-2", baseline_file=baseline_file)
     assert tampered.status == BASELINE_OK and not tampered.passed
-    assert storage.get("v-2").gate_results["Test_Integrity_Gate"]["verdict"] == "FAIL"
+    assert storage.get("v-2").gate_results["Test_Integrity_Gate"].verdict == "FAIL"
 
 
 def test_verification_service_rejects_a_baseline_signed_by_an_unknown_key(tmp_path: Path, storage: SessionStorage) -> None:
@@ -174,8 +174,8 @@ def test_verification_service_rejects_a_baseline_signed_by_an_unknown_key(tmp_pa
     rejected = service.verify_baseline(suite, tid, ApprovalGuard(other), session_id="v-3", baseline_file=tmp_path / "b.json")
     assert rejected.status != BASELINE_OK and rejected.result is None
     stored = storage.get("v-3")
-    assert stored.audit_log[-1]["action"] == "TEST_INTEGRITY_BASELINE_REJECTED"  # decision 5: both channels log it
-    assert stored.gate_results["Test_Integrity_Gate"]["verdict"] == "FAIL"
+    assert stored.audit_log[-1].action == "TEST_INTEGRITY_BASELINE_REJECTED"  # decision 5: both channels log it
+    assert stored.gate_results["Test_Integrity_Gate"].verdict == "FAIL"
 
 
 def test_unreadable_baseline_file_counts_as_missing(tmp_path: Path, storage: SessionStorage) -> None:
@@ -214,6 +214,6 @@ def test_cli_and_mcp_evaluate_store_the_same_session(tmp_path: Path, monkeypatch
     assert CliRunner().invoke(app, ["evaluate", str(tmp_path / "p.json"), "--session-id", "same"]).exit_code == 2
     LunaMCPService(workspace_root=tmp_path, sessions_dir=mcp_dir).evaluate_intake(payload, session_id="same")
     cli_session, mcp_session = SessionStorage(cli_dir).get("same"), SessionStorage(mcp_dir).get("same")
-    assert cli_session.audit_log[-1]["actor"] == "NativeScaffold"
-    assert mcp_session.audit_log[-1]["actor"] == "MCPAdapter"
+    assert cli_session.audit_log[-1].actor == "NativeScaffold"
+    assert mcp_session.audit_log[-1].actor == "MCPAdapter"
     assert _without_volatile(cli_session) == _without_volatile(mcp_session)

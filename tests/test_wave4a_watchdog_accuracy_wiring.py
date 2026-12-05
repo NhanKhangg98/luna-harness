@@ -208,7 +208,7 @@ async def test_m02_delivery_manager_removes_dead_breaker_and_implicit_cwd_test_h
     assert not hasattr(dm, "breaker_agent")
 
     session = await dm.run_isolated({"requirement": "Demo requirement"}, session_id="w4a-no-cwd-hash")
-    assert "baseline_test_suite_hash" not in session.artifacts
+    assert session.artifacts.baseline_test_suite_hash is None
 
 
 def test_m03_cli_session_attachment_and_verify_tests_tamper_detection(tmp_path: Path, monkeypatch):
@@ -236,8 +236,8 @@ def test_m03_cli_session_attachment_and_verify_tests_tamper_detection(tmp_path: 
     assert res_attach.exit_code == 0
     updated = storage.get("valid-sess-01")
     assert updated is not None
-    assert "breaker_report" in updated.artifacts
-    assert updated.artifacts["breaker_report"]["verdict"] == "PASS"
+    assert updated.artifacts.breaker_report is not None
+    assert updated.artifacts.breaker_report["verdict"] == "PASS"
 
     # 4. Standalone `luna verify-tests snapshot` + `verify` + tamper detection (Q-07)
     test_suite_dir = tmp_path / "target_tests"
@@ -258,7 +258,7 @@ def test_m03_cli_session_attachment_and_verify_tests_tamper_detection(tmp_path: 
         ["verify-tests", "snapshot", str(test_suite_dir), "--session-id", "valid-sess-01"],
     )
     assert res_no_key.exit_code != 0
-    assert "baseline_test_suite_hash" not in storage.get("valid-sess-01").artifacts
+    assert storage.get("valid-sess-01").artifacts.baseline_test_suite_hash is None
     patch_verify_tests_signer(monkeypatch, tmp_path)
 
     res_snap = runner.invoke(

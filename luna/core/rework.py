@@ -12,11 +12,13 @@ Addresses Pain Points:
 - H10: Persistent HITLCheckpoint & HITLAction enable true pause/resume without re-running passed phases.
 """
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Any
 
 from pydantic import BaseModel, Field
+
+from luna.core.session_models import HumanFeedbackEntry
 
 
 class HITLAction(str, Enum):
@@ -110,7 +112,7 @@ class ReworkCircuitBreaker:
     @staticmethod
     def build_reflexion_context(
         rounds: list[ReworkRoundRecord],
-        human_feedback: list[dict[str, Any]] | None = None,
+        human_feedback: Sequence[HumanFeedbackEntry] | None = None,
     ) -> str:
         """Builds episodic Reflexion feedback instructing Producer to fix or rebut each finding."""
         lines: list[str] = []
@@ -118,8 +120,8 @@ class ReworkCircuitBreaker:
         if human_feedback:
             lines.append("=== PHẢN HỒI / BỔ SUNG TRỰC TIẾP TỪ CON NGƯỜI (ƯU TIÊN CAO NHẤT) ===")
             for idx, entry in enumerate(human_feedback, 1):
-                action = entry.get("action", "feedback")
-                text = entry.get("feedback", "") or entry.get("reason", "")
+                action = entry.action or "feedback"
+                text = entry.feedback or entry.reason or ""
                 if text:
                     lines.append(f"{idx}. [{action.upper()}] {text}")
             lines.append("")

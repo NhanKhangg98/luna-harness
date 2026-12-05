@@ -58,7 +58,13 @@ def _type1_session(tmp_path: Path, sid: str = "sess-t1") -> SessionState:
         title="t",
         status=PipelineStatus.HITL_PENDING,
         artifacts={"requirement": "r", "bezos_door_classification": {"door_type": "type_1_one_way", "reasons": ["DB"]}},
-        pending_checkpoint={"checkpoint_id": f"hitl-type1-approval-{sid}", "gate_type": "type1_door", "title": "Type-1"},
+        pending_checkpoint={
+            "checkpoint_id": f"hitl-type1-approval-{sid}",
+            "phase": "b0_planning",
+            "gate_type": "type1_door",
+            "title": "Type-1",
+            "description": "d",
+        },
     )
     storage.save(session)
     return session

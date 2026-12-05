@@ -80,9 +80,9 @@ def session_checkpoint_content_sha256(session: Any, checkpoint: Any) -> str:
             "session_id": _get(session, "session_id", ""),
             "checkpoint_id": _get(checkpoint, "checkpoint_id", ""),
             "gate_type": _get(checkpoint, "gate_type", ""),
-            "requirement": artifacts.get("requirement"),
-            "planning_spec": artifacts.get("planning_spec"),
-            "bezos_door_classification": artifacts.get("bezos_door_classification"),
+            "requirement": _get(artifacts, "requirement"),
+            "planning_spec": _get(artifacts, "planning_spec"),
+            "bezos_door_classification": _get(artifacts, "bezos_door_classification"),
         }
     )
 
@@ -98,13 +98,13 @@ def baseline_content_sha256(test_dir: str, suite_hash: str, files_map: Mapping[s
     )
 
 
-def is_type1_checkpoint(gate_type: str, door_classification: Mapping[str, Any] | None) -> bool:
+def is_type1_checkpoint(gate_type: str, door_classification: Any) -> bool:
     """D3: `type1_door`, or `planning_gate`/`dependency_audit` when the plan is Type-1."""
     gate = str(gate_type or "")
     if gate == TYPE1_DOOR_GATE:
         return True
     if gate in PLAN_DEPENDENT_GATES:
-        door = (door_classification or {}).get("door_type")
+        door = _get(door_classification, "door_type") if door_classification is not None else None
         return str(_plain(door)) == TYPE1_PLAN_DOOR
     return False
 
@@ -113,8 +113,15 @@ def is_type1_session_checkpoint(session: Any, checkpoint: Any) -> bool:
     artifacts = _get(session, "artifacts") or {}
     return is_type1_checkpoint(
         str(_get(checkpoint, "gate_type", "")),
-        artifacts.get("bezos_door_classification"),
+        _get(artifacts, "bezos_door_classification"),
     )
+
+
+def session_door_reasons(session: Any) -> list[str]:
+    """Type-1 reasons stored with the plan's door classification (typed model or plain mapping)."""
+    artifacts = _get(session, "artifacts") or {}
+    door = _get(artifacts, "bezos_door_classification")
+    return [str(r) for r in (_get(door, "reasons") or [])] if door is not None else []
 
 
 __all__ = [
@@ -124,4 +131,5 @@ __all__ = [
     "is_type1_checkpoint",
     "is_type1_session_checkpoint",
     "session_checkpoint_content_sha256",
+    "session_door_reasons",
 ]

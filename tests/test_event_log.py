@@ -351,7 +351,7 @@ def test_gate_commands_with_session_id_log_gate_event(surface, name, gate, p13_e
     assert gate_events, f"{name}: no gate_evaluated event"
     last = gate_events[-1]
     assert last["gate_name"] == gate
-    verdict = env_session_storage().get(sid).gate_results[gate]["verdict"]
+    verdict = env_session_storage().get(sid).gate_results[gate].verdict
     assert last["evidence"]["verdict"] == verdict == last["payload"]["verdict"]
     assert verdict in ("PASS", "WARN", "FAIL")
 

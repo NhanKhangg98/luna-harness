@@ -268,7 +268,7 @@ def test_cli_load_then_mcp_task_update_then_cli_save_keeps_mcp_update(tmp_path: 
     assert "CONCURRENT_MODIFICATION" in result.stdout
     on_disk = env_session_storage().get("cm-mix")
     assert "TASK-01" in on_disk.task_executions
-    assert "breaker_report" not in on_disk.artifacts
+    assert on_disk.artifacts.breaker_report is None
 
 
 # --- 7.4: deliberate overwrites carry the current revision -------------------------------

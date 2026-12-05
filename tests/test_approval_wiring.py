@@ -174,10 +174,10 @@ async def _expect_credential_required(tmp_path: Path, gate_type: str) -> None:
     done = await dm.resolve_hitl(sid, HITLAction.APPROVE, reason="owner", credential=credential, resume=False)
     assert done.status == PipelineStatus.RUNNING
     assert done.pending_checkpoint is None
-    assert done.artifacts["type1_door_approved"] is True
+    assert done.artifacts.type1_door_approved is True
     entry = done.human_feedback_history[-1]
-    assert entry["identity"] == "fake-owner" and entry["identity_verification"] == "verified"
-    assert entry["key_fingerprint"] == approver.fingerprint
+    assert entry.identity == "fake-owner" and entry.identity_verification == "verified"
+    assert entry.key_fingerprint == approver.fingerprint
 
 
 async def test_session_type1_door_requires_credential(tmp_path: Path) -> None:
@@ -196,7 +196,7 @@ async def test_planning_gate_with_type2_plan_needs_no_credential(tmp_path: Path)
     _, _, dm, sid = _session_env(tmp_path, "planning_gate", "type2", ApprovalGuard(HmacFakeApprover()))
     done = await dm.resolve_hitl(sid, HITLAction.APPROVE, reason="ok", resume=False)
     assert done.status == PipelineStatus.RUNNING
-    assert done.human_feedback_history[-1]["identity_verification"] == "unverified"
+    assert done.human_feedback_history[-1].identity_verification == "unverified"
 
 
 @pytest.mark.parametrize("gate_type", ["intake_gate", "intake_self_evaluated"])
@@ -205,19 +205,19 @@ async def test_intake_checkpoints_need_no_credential_and_record_unverified(tmp_p
     done = await dm.resolve_hitl(sid, HITLAction.APPROVE, reason="ok", claimed_name="Lukas", resume=False)
     assert done.status == PipelineStatus.RUNNING
     entry = done.human_feedback_history[-1]
-    assert entry["identity"] == "unknown"
-    assert entry["identity_verification"] == "unverified"
-    assert entry["channel"] == "cli_unverified"
-    assert entry["claimed_name"] == "Lukas"
-    assert done.audit_log[-1]["action"] == "HITL_APPROVE"
+    assert entry.identity == "unknown"
+    assert entry.identity_verification == "unverified"
+    assert entry.channel == "cli_unverified"
+    assert entry.claimed_name == "Lukas"
+    assert done.audit_log[-1].action == "HITL_APPROVE"
 
 
 async def test_session_reject_records_rejected_audit(tmp_path: Path) -> None:
     _, _, dm, sid = _session_env(tmp_path, "type1_door", "type1", None)
     done = await dm.resolve_hitl(sid, HITLAction.REJECT, reason="no", resume=False)
     assert done.status == PipelineStatus.CANCELLED
-    assert done.human_feedback_history[-1]["outcome"] == "rejected"
-    assert done.human_feedback_history[-1]["identity"] == "unknown"
+    assert done.human_feedback_history[-1].outcome == "rejected"
+    assert done.human_feedback_history[-1].identity == "unknown"
 
 
 async def test_denied_session_approval_changes_nothing_but_audit(tmp_path: Path) -> None:
@@ -231,8 +231,8 @@ async def test_denied_session_approval_changes_nothing_but_audit(tmp_path: Path)
         after.pop(key)
     assert before == after
     log = storage.get(sid).audit_log
-    assert log[-1]["action"] == "HITL_APPROVAL_DENIED"
-    assert log[-1]["details"]["outcome"] == "denied"
+    assert log[-1].action == "HITL_APPROVAL_DENIED"
+    assert log[-1].details["outcome"] == "denied"
     assert not any(isinstance(e, HITLResolvedEvent) for e in bus.history)
     assert [e.event_type for e in bus.history] == [EventType.APPROVAL_DENIED]
 

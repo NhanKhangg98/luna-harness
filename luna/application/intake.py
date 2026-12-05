@@ -21,6 +21,7 @@ from luna.core.events import BaseEvent
 from luna.core.persistence import SessionStorage, create_session_event_bus
 from luna.core.rework import HITLCheckpoint
 from luna.core.security.dlp import ZeroTrustDLP, sanitize_data
+from luna.core.session_models import GateResult
 from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.tickets import TicketManager, TicketStorage
 from luna.phases.b0_intake.analyzer import IntakeAnalyzer
@@ -101,14 +102,14 @@ class IntakeService:
         )
 
         session.trust_level = SessionTrustLevel.SELF_EVALUATED
-        session.artifacts["intake_analysis"] = sanitize_data(result.model_dump(), self.dlp)  # 8.1: DLP before storing
-        session.gate_results["Readiness_Gate_6Dim"] = {
-            "score": result.weighted_score,
-            "verdict": result.verdict.value,
-            "threshold": threshold,
-            "trust_level": SessionTrustLevel.SELF_EVALUATED.value,
-            "verified": False,
-        }
+        session.artifacts.intake_analysis = sanitize_data(result.model_dump(mode="json"), self.dlp)  # 8.1: DLP before storing
+        session.gate_results["Readiness_Gate_6Dim"] = GateResult(
+            score=result.weighted_score,
+            verdict=result.verdict.value,
+            threshold=threshold,
+            trust_level=SessionTrustLevel.SELF_EVALUATED.value,
+            verified=False,
+        )
         self._apply_outcome(session, result, threshold)
         session.log_action(
             self.actor,
@@ -146,7 +147,7 @@ class IntakeService:
                 description=self_evaluated_checkpoint_description(session.session_id, result.weighted_score, threshold),
             )
             session.status = PipelineStatus.HITL_PENDING
-            session.pending_checkpoint = checkpoint.model_dump()
+            session.pending_checkpoint = checkpoint
         elif result.verdict.value == "FAIL":
             session.status = PipelineStatus.FAILED
             session.pending_checkpoint = None

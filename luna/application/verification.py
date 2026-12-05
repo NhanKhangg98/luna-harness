@@ -36,6 +36,7 @@ from luna.core.security.test_integrity import (
     check_baseline_signature,
     sign_baseline,
 )
+from luna.core.session_models import GateResult
 from luna.core.state import SessionState
 from luna.phases.b5_breaker import BreakerReport, SASTScanner
 from luna.phases.b5_breaker.models import SASTFinding
@@ -113,11 +114,11 @@ class VerificationService:
             summary=breaker_summary(len(findings), critical, high),
         )
         if session is not None:
-            session.artifacts["breaker_report"] = sanitize_data(report.model_dump(), self.dlp)
+            session.artifacts.breaker_report = sanitize_data(report.model_dump(mode="json"), self.dlp)
             record_gate_result(
                 session,
                 "Adversarial_Breaker_Gate",
-                {"score": report.robustness_score, "threshold": threshold, "target": file_path.name},
+                GateResult(score=report.robustness_score, threshold=threshold, target=file_path.name),
                 verdict=report.verdict,
                 score=report.robustness_score,
                 threshold=threshold,
@@ -153,10 +154,10 @@ class VerificationService:
         fingerprint = signature.payload.key_fingerprint
         signature_data = signature.model_dump(mode="json")
         if session is not None:
-            session.artifacts["baseline_test_dir"] = test_dir_id
-            session.artifacts["baseline_test_suite_hash"] = suite_hash
-            session.artifacts["baseline_test_files_map"] = file_map
-            session.artifacts["baseline_test_signature"] = signature_data
+            session.artifacts.baseline_test_dir = test_dir_id
+            session.artifacts.baseline_test_suite_hash = suite_hash
+            session.artifacts.baseline_test_files_map = file_map
+            session.artifacts.baseline_test_signature = signature_data
             session.log_action(
                 self.actor,
                 "TEST_INTEGRITY_SNAPSHOT_SIGNED",
@@ -211,7 +212,7 @@ class VerificationService:
         record_gate_result(
             session,
             "Test_Integrity_Gate",
-            {"passed": False, "baseline_status": check.status, "denial_reason": check.denial_reason},
+            GateResult(passed=False, baseline_status=check.status, denial_reason=check.denial_reason),
             verdict="FAIL",
             sink=self._sink(session),
         )
@@ -224,13 +225,13 @@ class VerificationService:
         record_gate_result(
             session,
             "Test_Integrity_Gate",
-            {
-                "passed": result.is_valid,
-                "expected_hash": result.expected_hash,
-                "actual_hash": result.actual_hash,
-                "tampered_files": result.tampered_files,
-                "key_fingerprint": check.key_fingerprint,
-            },
+            GateResult(
+                passed=result.is_valid,
+                expected_hash=result.expected_hash,
+                actual_hash=result.actual_hash,
+                tampered_files=list(result.tampered_files),
+                key_fingerprint=check.key_fingerprint,
+            ),
             verdict="PASS" if result.is_valid else "FAIL",
             sink=self._sink(session),
         )
@@ -250,17 +251,17 @@ class VerificationService:
     # ------------------------------------------------------------------ live test report
     def attach_live_report(self, session: SessionState, report: Any, *, target: str, threshold: float) -> Path:
         """Stores a `LiveExecutionReport` in the session with its gate result (`luna test-live --session-id`)."""
-        session.artifacts["live_execution_report"] = sanitize_data(report.model_dump(), self.dlp)
+        session.artifacts.live_execution_report = sanitize_data(report.model_dump(mode="json"), self.dlp)
         record_gate_result(
             session,
             "Live_Execution_Gate",
-            {
-                "score": report.overall_score,
-                "threshold": threshold,
-                "target": target,
-                "unhandled_500_errors": report.unhandled_500_errors,
-                "network_errors": report.network_errors,
-            },
+            GateResult(
+                score=report.overall_score,
+                threshold=threshold,
+                target=target,
+                unhandled_500_errors=report.unhandled_500_errors,
+                network_errors=report.network_errors,
+            ),
             verdict=report.verdict,
             score=report.overall_score,
             threshold=threshold,
@@ -285,13 +286,14 @@ def _load_stored_baseline(
     An unreadable file counts as "no signed baseline" in both channels; the reason is returned.
     """
     if session is not None:
-        if not session.artifacts.get("baseline_test_suite_hash"):
+        artifacts = session.artifacts
+        if not artifacts.baseline_test_suite_hash:
             return None, ""
         return {
-            "test_dir": session.artifacts.get("baseline_test_dir", test_dir_id),
-            "suite_hash": session.artifacts.get("baseline_test_suite_hash"),
-            "files_map": session.artifacts.get("baseline_test_files_map") or {},
-            "signature": session.artifacts.get("baseline_test_signature"),
+            "test_dir": artifacts.baseline_test_dir if artifacts.baseline_test_dir is not None else test_dir_id,
+            "suite_hash": artifacts.baseline_test_suite_hash,
+            "files_map": artifacts.baseline_test_files_map or {},
+            "signature": artifacts.baseline_test_signature,
         }, ""
     if not baseline_file.is_file():
         return None, ""

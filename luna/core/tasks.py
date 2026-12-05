@@ -11,15 +11,15 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
-from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import JsonValue
 
 from luna.core.errors import require_dependency
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.persistence import SessionStorage
 from luna.core.security.dlp import ZeroTrustDLP
+from luna.core.session_models import JsonObject, TaskExecutionRecord, TaskStatus
 from luna.core.state import PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.tickets import validate_ticket_id
 
@@ -35,29 +35,8 @@ def validate_task_id(task_id: str) -> str:
     return task_id
 
 
-class TaskStatus(str, Enum):
-    PENDING = "PENDING"
-    IN_PROGRESS = "IN_PROGRESS"
-    BLOCKED = "BLOCKED"
-    DONE = "DONE"
-
-
-class TaskExecutionRecord(BaseModel):
-    """Execution tracking record for a single PlanningSpec PlanTask."""
-
-    task_id: str
-    title: str
-    layer: str = "core"
-    dependencies: list[str] = Field(default_factory=list)
-    acceptance_criteria: list[str] = Field(default_factory=list)
-    status: TaskStatus = TaskStatus.PENDING
-    owner: str = ""
-    evidence_refs: list[str] = Field(default_factory=list)
-    blocked_reason: str = ""
-    linked_ticket_ids: list[str] = Field(default_factory=list)
-    started_at: datetime | None = None
-    completed_at: datetime | None = None
-    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+def _as_list(value: JsonValue) -> list[JsonValue]:
+    return value if isinstance(value, list) else []
 
 
 def validate_task_dag(records: dict[str, TaskExecutionRecord]) -> None:
@@ -124,8 +103,8 @@ class TaskTracker:
     @staticmethod
     def _load_records(session: SessionState) -> dict[str, TaskExecutionRecord]:
         records: dict[str, TaskExecutionRecord] = {}
-        for tid, raw in session.task_executions.items():
-            rec = TaskExecutionRecord.model_validate(raw)
+        for tid, stored in session.task_executions.items():
+            rec = stored.model_copy(deep=True)  # callers edit the copy; the session changes only in _persist
             records[rec.task_id or tid] = rec
         return records
 
@@ -138,9 +117,7 @@ class TaskTracker:
         action: str,
         details: dict[str, Any],
     ) -> None:
-        session.task_executions = {
-            tid: rec.model_dump(mode="json") for tid, rec in records.items()
-        }
+        session.task_executions = dict(records)
         session.log_action(actor, action, details)
         self.session_storage.save(session)
 
@@ -185,8 +162,13 @@ class TaskTracker:
                 "Pass overwrite=True to re-initialize."
             )
 
-        planning_spec = session.artifacts.get("planning_spec") or {}
-        tasks_breakdown = planning_spec.get("tasks_breakdown") or []
+        planning_spec = session.artifacts.planning_spec or {}
+        raw_breakdown = planning_spec.get("tasks_breakdown") or []
+        tasks_breakdown: list[JsonObject] = []
+        for raw_item in raw_breakdown if isinstance(raw_breakdown, list) else []:
+            if not isinstance(raw_item, dict):
+                raise ValueError(f"Fail-Closed: Session '{session_id}' has a malformed planning_spec.tasks_breakdown entry.")
+            tasks_breakdown.append(raw_item)
         if not tasks_breakdown:
             raise ValueError(
                 f"Fail-Closed: Session '{session_id}' has no planning_spec.tasks_breakdown to initialize."
@@ -201,8 +183,8 @@ class TaskTracker:
             if not title:
                 raise ValueError(f"Task '{tid}' has an empty title.")
             layer = self._clean(str(item.get("layer", "core"))) or "core"
-            deps = [validate_task_id(str(d).strip()) for d in (item.get("dependencies") or []) if str(d).strip()]
-            acs = [self._clean(str(ac)) for ac in (item.get("acceptance_criteria") or []) if str(ac).strip()]
+            deps = [validate_task_id(str(d).strip()) for d in _as_list(item.get("dependencies")) if str(d).strip()]
+            acs = [self._clean(str(ac)) for ac in _as_list(item.get("acceptance_criteria")) if str(ac).strip()]
             records[tid] = TaskExecutionRecord(
                 task_id=tid,
                 title=title,

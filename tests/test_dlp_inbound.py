@@ -76,7 +76,7 @@ def test_legacy_helpers_delegate_to_core(monkeypatch, tmp_path: Path) -> None:
 
     def spy(value, dlp=None):
         calls.append("core")
-        return "CLEANED"
+        return {"cleaned": True} if isinstance(value, dict) else "CLEANED"
 
     monkeypatch.setattr(verification, "sanitize_data", spy)
     monkeypatch.setattr(mcp_security, "sanitize_data", spy)
@@ -85,7 +85,7 @@ def test_legacy_helpers_delegate_to_core(monkeypatch, tmp_path: Path) -> None:
     class _Report:
         overall_score, unhandled_500_errors, network_errors, verdict = 4.0, 0, 0, "PASS"
 
-        def model_dump(self):
+        def model_dump(self, mode="python"):
             return {"x": "y"}
 
     from luna.core.persistence import SessionStorage
@@ -97,7 +97,7 @@ def test_legacy_helpers_delegate_to_core(monkeypatch, tmp_path: Path) -> None:
     verification.VerificationService(session_storage=storage, actor="t").attach_live_report(
         session, _Report(), target="x", threshold=3.5
     )
-    assert session.artifacts["live_execution_report"] == "CLEANED"
+    assert session.artifacts.live_execution_report == {"cleaned": True}
     assert calls == ["core", "core"]
     from luna import cli
 
@@ -313,5 +313,5 @@ def test_test_live_response_body_is_sanitized_before_session_write(tmp_path: Pat
     assert "live_execution_report" in raw
     assert secret not in raw
     assert "a.b@example.com" not in raw
-    stored = env_session_storage().get("live-dlp").artifacts["live_execution_report"]["scenarios_results"][0]
+    stored = env_session_storage().get("live-dlp").artifacts.live_execution_report["scenarios_results"][0]
     assert "REDACTED" in stored["response_body_snippet"]

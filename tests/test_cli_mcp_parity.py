@@ -51,7 +51,7 @@ class Side:
         self.sessions = SessionStorage(self.root / "sessions")
         self.tickets = TicketStorage(self.root / "tickets")
         session = SessionState(session_id=SID, title="t")
-        session.artifacts["planning_spec"] = PLAN
+        session.artifacts.planning_spec = PLAN
         self.sessions.save(session)
 
     def service(self) -> GovernanceService:
