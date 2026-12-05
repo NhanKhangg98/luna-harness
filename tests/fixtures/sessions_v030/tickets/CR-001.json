@@ -1,0 +1,58 @@
+{
+  "ticket_id": "CR-001",
+  "ticket_type": "cr",
+  "title": "Thêm hoàn tiền một phần",
+  "description": "Mở rộng webhook để hỗ trợ partial refund",
+  "status": "APPLIED",
+  "door_type": "type_2",
+  "session_id": "v030-run-demo",
+  "session_history": [
+    "v030-run-demo"
+  ],
+  "affected_task_ids": [
+    "TASK-02"
+  ],
+  "impact_summary": "Chỉ đụng TASK-02, không đổi API công khai",
+  "spec_version": "1.1",
+  "decision_actor": "Lead",
+  "decision_reason": "Thay đổi nội bộ, đảo ngược được",
+  "approval_channel": "cli_tty",
+  "human_signoff_ref": "",
+  "created_at": "2026-12-05T11:49:26.167371Z",
+  "updated_at": "2026-12-05T11:50:12.384481Z",
+  "history": [
+    {
+      "timestamp": "2026-12-05T11:49:26.167381+00:00",
+      "actor": "User",
+      "action": "CR_CREATED",
+      "details": {
+        "door_type": "type_2"
+      }
+    },
+    {
+      "timestamp": "2026-12-05T11:50:10.868629+00:00",
+      "actor": "Lead",
+      "action": "CR_IMPACT_ASSESSED",
+      "details": {
+        "door_type": "type_2"
+      }
+    },
+    {
+      "timestamp": "2026-12-05T11:50:11.623326+00:00",
+      "actor": "Lead",
+      "action": "CR_APPROVED",
+      "details": {
+        "reason": "Thay đổi nội bộ, đảo ngược được",
+        "approval_channel": "cli_tty"
+      }
+    },
+    {
+      "timestamp": "2026-12-05T11:50:12.384465+00:00",
+      "actor": "Lead",
+      "action": "CR_APPLIED",
+      "details": {
+        "spec_version": "1.1"
+      }
+    }
+  ]
+}

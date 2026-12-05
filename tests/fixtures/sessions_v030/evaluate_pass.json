@@ -1,0 +1,128 @@
+{
+  "session_id": "v030-eval-pass",
+  "title": "Hoàn tiền VietQR",
+  "status": "hitl_pending",
+  "current_phase": "b0_intake",
+  "trust_level": "self_evaluated",
+  "ticket_id": null,
+  "parent_session_id": null,
+  "superseded_by": null,
+  "supersede_reason": "",
+  "is_synthetic": false,
+  "created_at": "2026-12-05T11:50:26.772860Z",
+  "updated_at": "2026-12-05T11:50:26.781767Z",
+  "completed_phases": [],
+  "artifacts": {
+    "intake_analysis": {
+      "topic": "Hoàn tiền VietQR",
+      "dimensions": [
+        {
+          "dimension_key": "scope_context",
+          "dimension_name": "scope_context",
+          "score": 4.2,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": []
+        },
+        {
+          "dimension_key": "business_flow",
+          "dimension_name": "business_flow",
+          "score": 4.2,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": []
+        },
+        {
+          "dimension_key": "data_validation",
+          "dimension_name": "data_validation",
+          "score": 4.2,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": []
+        },
+        {
+          "dimension_key": "integration_api",
+          "dimension_name": "integration_api",
+          "score": 4.2,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": []
+        },
+        {
+          "dimension_key": "security_nfr",
+          "dimension_name": "security_nfr",
+          "score": 4.2,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": []
+        },
+        {
+          "dimension_key": "ui_behavior",
+          "dimension_name": "ui_behavior",
+          "score": 4.2,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": []
+        }
+      ],
+      "weighted_score": 4.2,
+      "verdict": "PASS",
+      "follow_up_questions": [],
+      "next_steps": [
+        "Tiếp"
+      ]
+    }
+  },
+  "gate_results": {
+    "Readiness_Gate_6Dim": {
+      "score": 4.2,
+      "verdict": "PASS",
+      "threshold": 3.5,
+      "trust_level": "self_evaluated",
+      "verified": false
+    }
+  },
+  "rework_history": [],
+  "pending_checkpoint": {
+    "checkpoint_id": "intake-self-eval-v030-eval-pass",
+    "phase": "b0_intake",
+    "gate_type": "intake_self_evaluated",
+    "title": "B0 Intake Self-Evaluated (Unverified) — Chờ Owner Xác Nhận",
+    "description": "Phiên 'v030-eval-pass' đạt 4.20/3.50 qua `luna evaluate` (chưa qua Blind Reviewer độc lập). Dừng tại HITL_PENDING — chỉ mở khóa Gate 2 sau khi Owner xác nhận hoặc chạy `luna run` qua Blind Reviewer.",
+    "options": [
+      "approve",
+      "edit",
+      "feedback",
+      "reject"
+    ],
+    "debate_summary": "",
+    "pending": true,
+    "resolved_action": null,
+    "resolved_by": "",
+    "resolved_reason": "",
+    "human_feedback": "",
+    "resolved_at": null
+  },
+  "human_feedback_history": [],
+  "spec_version": "1.0",
+  "task_executions": {},
+  "audit_log": [
+    {
+      "timestamp": "2026-12-05T11:50:26.781757+00:00",
+      "actor": "NativeScaffold",
+      "action": "B0_EVALUATED_DETERMINISTICALLY",
+      "details": {
+        "verdict": "PASS",
+        "score": 4.2,
+        "trust_level": "self_evaluated",
+        "verified": false
+      }
+    }
+  ]
+}

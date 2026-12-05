@@ -21,6 +21,11 @@ from pydantic import ValidationError
 from luna.core.errors import ConcurrentModificationError, EventLogWriteError
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.security.dlp import sanitize_data
+from luna.core.session_migrations import (
+    CURRENT_SCHEMA_VERSION,
+    SessionMigrationError,
+    migrate_session_data,
+)
 from luna.core.state import SessionState
 
 SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -177,9 +182,13 @@ class SessionStorage:
                     },
                 )
             new_revision = session.revision + 1
-            payload = session.model_copy(update={"revision": new_revision}).model_dump_json(indent=2)
+            # Every write is stamped with the schema version of this code (Requirement 21.2).
+            payload = session.model_copy(
+                update={"revision": new_revision, "schema_version": CURRENT_SCHEMA_VERSION}
+            ).model_dump_json(indent=2)
             _write_atomic_unlocked(target_path, payload)
             session.revision = new_revision
+            session.schema_version = CURRENT_SCHEMA_VERSION
             written = json.loads(payload)
             gate_results = written.get("gate_results") or {}
             changed_gates = [
@@ -207,14 +216,17 @@ class SessionStorage:
         return target_path
 
     def get(self, session_id: str) -> SessionState | None:
-        """Loads session state by session_id."""
+        """Loads session state by session_id.
+
+        The raw JSON is migrated to the current schema version before validation (Requirement 21.3, D27).
+        """
         target_path = self._session_file(session_id)
         if not target_path.is_file():
             return None
         try:
-            content = target_path.read_text(encoding="utf-8")
-            return SessionState.model_validate_json(content)
-        except (ValidationError, json.JSONDecodeError):
+            raw = json.loads(target_path.read_text(encoding="utf-8"))
+            return SessionState.model_validate(migrate_session_data(raw))
+        except (ValidationError, json.JSONDecodeError, SessionMigrationError):
             return None
 
     def list_sessions(self) -> list[dict[str, Any]]:

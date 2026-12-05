@@ -8,6 +8,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from luna.core.rework import HITLCheckpoint, ReworkRoundRecord
+from luna.core.session_migrations import CURRENT_SCHEMA_VERSION
 from luna.core.session_models import (
     AuditLogEntry,
     GateResult,
@@ -76,6 +77,9 @@ class SessionState(BaseModel):
     audit_log: list[AuditLogEntry] = Field(default_factory=list)
     # Optimistic concurrency (Requirement 6, D13). Files without the field read as 0.
     revision: int = 0
+    # Schema version of the file (Requirement 21.2). `SessionStorage.get` migrates older files to the current
+    # version before validation (luna/core/session_migrations.py); a file without the key is version 0.
+    schema_version: int = Field(default=CURRENT_SCHEMA_VERSION, ge=0)
 
     def mark_phase_completed(self, phase: PhaseName | str) -> None:
         phase_val = phase.value if isinstance(phase, PhaseName) else str(phase)

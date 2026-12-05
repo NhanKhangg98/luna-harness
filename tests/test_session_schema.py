@@ -213,3 +213,158 @@ def test_malformed_stored_signature_is_tampered_baseline_not_an_unreadable_sessi
         tmp_path, "suite", ApprovalGuard(None), session_id="tamper-1", baseline_file=tmp_path / "unused.json"
     )
     assert outcome.status == TAMPERED_BASELINE
+
+
+# ---- 26.2: schema_version and the migration table (Requirement 21.2, 21.3, 21.4) ------------
+
+FIXTURES_V030 = Path(__file__).parent / "fixtures" / "sessions_v030"
+V030_FILES = sorted(FIXTURES_V030.glob("*.json"))
+
+
+def _store_raw(directory: Path, raw: dict[str, Any]) -> str:
+    """Writes a raw session dict the way an older Luna left it on disk; returns its id."""
+    session_id = str(raw["session_id"])
+    (directory / f"{session_id}.json").write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+    return session_id
+
+
+def _diff_paths(before: Any, after: Any, path: str = "$") -> list[str]:
+    """Paths of `before` that are missing or different in `after` (keys only `after` has are ignored)."""
+    if isinstance(before, dict) and isinstance(after, dict):
+        out: list[str] = []
+        for key, value in before.items():
+            if key not in after:
+                out.append(f"{path}.{key} missing")
+            else:
+                out.extend(_diff_paths(value, after[key], f"{path}.{key}"))
+        return out
+    if isinstance(before, list) and isinstance(after, list):
+        if len(before) != len(after):
+            return [f"{path} length {len(before)} -> {len(after)}"]
+        return [p for i, (x, y) in enumerate(zip(before, after, strict=True)) for p in _diff_paths(x, y, f"{path}[{i}]")]
+    return [] if before == after else [f"{path}: {before!r} -> {after!r}"]
+
+
+def test_v030_fixtures_are_present_and_were_written_by_v030() -> None:
+    """The fixture is the output of commit 9ed70d2 (README), not hand-written: no file has the keys added later."""
+    assert len(V030_FILES) >= 10
+    assert (FIXTURES_V030 / "README.md").is_file()
+    for path in V030_FILES:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        assert "schema_version" not in raw and "revision" not in raw, path.name
+
+
+def test_save_writes_schema_version(tmp_path: Path) -> None:
+    from luna.core.persistence import SessionStorage
+    from luna.core.session_migrations import CURRENT_SCHEMA_VERSION
+
+    storage = SessionStorage(tmp_path)
+    session = SessionState(session_id="ver-1", title="t", schema_version=0)
+    storage.save(session)
+    on_disk = json.loads((tmp_path / "ver-1.json").read_text(encoding="utf-8"))
+    assert on_disk["schema_version"] == CURRENT_SCHEMA_VERSION
+    assert session.schema_version == CURRENT_SCHEMA_VERSION
+    assert on_disk["revision"] == 1  # the concurrency counter keeps its own meaning (task 7.1)
+
+
+@pytest.mark.parametrize("path", V030_FILES, ids=[p.stem for p in V030_FILES])
+def test_v030_session_files_load_as_valid_state(path: Path, tmp_path: Path) -> None:
+    """Requirement 21.4: every file Luna v0.3.0 wrote loads; nothing it held is lost on load and save."""
+    from luna.core.persistence import SessionStorage
+    from luna.core.session_migrations import CURRENT_SCHEMA_VERSION
+
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    session_id = _store_raw(tmp_path, raw)
+    storage = SessionStorage(tmp_path)
+    loaded = storage.get(session_id)
+    assert loaded is not None, f"{path.name} did not load"
+    assert loaded.schema_version == CURRENT_SCHEMA_VERSION
+    assert loaded.revision == 0
+
+    assert _diff_paths(raw, json.loads(loaded.model_dump_json())) == []
+    storage.save(loaded)
+    rewritten = json.loads((tmp_path / f"{session_id}.json").read_text(encoding="utf-8"))
+    assert _diff_paths(raw, rewritten) == []
+    assert set(rewritten) - set(raw) == {"schema_version", "revision"}
+
+
+def test_v030_type1_checkpoint_still_needs_a_credential_after_load(tmp_path: Path) -> None:
+    """A Type-1 checkpoint written by v0.3.0 is still Type-1 once migrated (the guard must still ask)."""
+    from luna.core.persistence import SessionStorage
+
+    raw = json.loads((FIXTURES_V030 / "run_offline_demo_type1_hitl_pending.json").read_text(encoding="utf-8"))
+    loaded = SessionStorage(tmp_path).get(_store_raw(tmp_path, raw))
+    assert loaded is not None and loaded.pending_checkpoint is not None
+    assert loaded.pending_checkpoint.gate_type == "type1_door"
+    assert session_is_type1_pending(loaded) is True
+
+
+def test_older_schema_is_migrated_to_current(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement 21.3: a file of an older version runs every step of the table, in order, before validation."""
+    from luna.core import session_migrations
+    from luna.core.persistence import SessionStorage
+
+    calls: list[int] = []
+
+    def v1_to_v2(data: dict[str, Any]) -> dict[str, Any]:
+        calls.append(1)
+        assert data["schema_version"] == 1, "steps must run in order"
+        data["title"] = f"{data['title']} (v2)"
+        return data
+
+    monkeypatch.setattr(session_migrations, "CURRENT_SCHEMA_VERSION", 2)
+    monkeypatch.setitem(session_migrations.MIGRATIONS, 1, v1_to_v2)
+    raw = json.loads((FIXTURES_V030 / "evaluate_warn.json").read_text(encoding="utf-8"))
+    original = json.loads(json.dumps(raw))
+    migrated = session_migrations.migrate_session_data(raw)
+    assert migrated["schema_version"] == 2 and migrated["title"].endswith("(v2)")
+    assert raw == original, "the input dict is not changed"
+    assert calls == [1]
+
+    loaded = SessionStorage(tmp_path).get(_store_raw(tmp_path, original))
+    assert loaded is not None and loaded.title.endswith("(v2)") and loaded.schema_version == 2
+    assert calls == [1, 1]
+
+
+def test_current_version_file_is_not_migrated(monkeypatch: pytest.MonkeyPatch) -> None:
+    from luna.core import session_migrations
+
+    def boom(data: dict[str, Any]) -> dict[str, Any]:
+        raise AssertionError("must not run")
+
+    monkeypatch.setitem(session_migrations.MIGRATIONS, 0, boom)
+    data = {"session_id": "s", "title": "t", "schema_version": session_migrations.CURRENT_SCHEMA_VERSION}
+    assert session_migrations.migrate_session_data(data) == data
+
+
+@pytest.mark.parametrize(
+    "value",
+    [99, -1, "1", 1.0, True, None],
+    ids=["newer-than-code", "negative", "string", "float", "bool", "null"],
+)
+def test_unusable_schema_version_is_refused(value: Any, tmp_path: Path) -> None:
+    """A file newer than the code (or with a nonsense version) is refused instead of read with fields dropped."""
+    from luna.core.persistence import SessionStorage
+    from luna.core.session_migrations import SessionMigrationError, migrate_session_data
+
+    raw = {"session_id": "bad-ver", "title": "t", "schema_version": value}
+    with pytest.raises(SessionMigrationError) as err:
+        migrate_session_data(raw)
+    assert err.value.details["field"] == "schema_version"
+    _store_raw(tmp_path, raw)
+    assert SessionStorage(tmp_path).get("bad-ver") is None  # task 26.3 turns this into SESSION_SCHEMA_INVALID
+
+
+def test_gap_in_migration_table_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    from luna.core import session_migrations
+
+    monkeypatch.setattr(session_migrations, "CURRENT_SCHEMA_VERSION", 3)
+    monkeypatch.setitem(session_migrations.MIGRATIONS, 1, lambda d: d)  # no step 2 -> 3
+    with pytest.raises(session_migrations.SessionMigrationError, match="No migration from schema_version 2"):
+        session_migrations.migrate_session_data({"session_id": "s", "title": "t"})
+
+
+def test_migration_table_reaches_the_current_version_without_gaps() -> None:
+    from luna.core.session_migrations import CURRENT_SCHEMA_VERSION, MIGRATIONS
+
+    assert sorted(MIGRATIONS) == list(range(CURRENT_SCHEMA_VERSION))

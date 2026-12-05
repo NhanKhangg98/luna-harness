@@ -1,0 +1,180 @@
+{
+  "session_id": "v030-eval-warn",
+  "title": "Hoàn tiền VietQR",
+  "status": "running",
+  "current_phase": "b0_intake",
+  "trust_level": "self_evaluated",
+  "ticket_id": null,
+  "parent_session_id": null,
+  "superseded_by": null,
+  "supersede_reason": "",
+  "is_synthetic": false,
+  "created_at": "2026-12-05T11:50:36.923536Z",
+  "updated_at": "2026-12-05T11:50:51.297605Z",
+  "completed_phases": [],
+  "artifacts": {
+    "intake_analysis": {
+      "topic": "Hoàn tiền VietQR",
+      "dimensions": [
+        {
+          "dimension_key": "scope_context",
+          "dimension_name": "scope_context",
+          "score": 3.0,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": [
+            "Thiếu SLA"
+          ]
+        },
+        {
+          "dimension_key": "business_flow",
+          "dimension_name": "business_flow",
+          "score": 3.0,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": [
+            "Thiếu SLA"
+          ]
+        },
+        {
+          "dimension_key": "data_validation",
+          "dimension_name": "data_validation",
+          "score": 3.0,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": [
+            "Thiếu SLA"
+          ]
+        },
+        {
+          "dimension_key": "integration_api",
+          "dimension_name": "integration_api",
+          "score": 3.0,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": [
+            "Thiếu SLA"
+          ]
+        },
+        {
+          "dimension_key": "security_nfr",
+          "dimension_name": "security_nfr",
+          "score": 3.0,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": [
+            "Thiếu SLA"
+          ]
+        },
+        {
+          "dimension_key": "ui_behavior",
+          "dimension_name": "ui_behavior",
+          "score": 3.0,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": [
+            "Thiếu SLA"
+          ]
+        }
+      ],
+      "weighted_score": 3.0,
+      "verdict": "WARN",
+      "follow_up_questions": [],
+      "next_steps": [
+        "Tiếp"
+      ]
+    },
+    "breaker_report": {
+      "target_name": "vietqr_service",
+      "fuzz_cases_total": 0,
+      "fuzz_cases_passed": 0,
+      "fuzz_cases_failed": 0,
+      "fuzz_results": [],
+      "sast_findings": [],
+      "sast_critical_count": 0,
+      "sast_high_count": 0,
+      "test_integrity_valid": true,
+      "robustness_score": 5.0,
+      "verdict": "PASS",
+      "summary": "SAST phát hiện 0 lỗ hổng (0 Critical, 0 High)."
+    },
+    "baseline_test_suite_hash": "c7f1f62b1940ac45b330ca9fa58d99328ac4a07cc1232efe452587c063101340",
+    "baseline_test_files_map": {
+      "test_a.py": "d64dd4bae169e8af6330efb864bf5fa7b825fa80e0c63c74c8e57d9a70f4fe42"
+    }
+  },
+  "gate_results": {
+    "Readiness_Gate_6Dim": {
+      "score": 3.0,
+      "verdict": "WARN",
+      "threshold": 3.5,
+      "trust_level": "self_evaluated",
+      "verified": false
+    },
+    "Adversarial_Breaker_Gate": {
+      "score": 5.0,
+      "verdict": "PASS",
+      "threshold": 3.5,
+      "target": "vietqr_service.py"
+    },
+    "Test_Integrity_Gate": {
+      "passed": true,
+      "expected_hash": "c7f1f62b1940ac45b330ca9fa58d99328ac4a07cc1232efe452587c063101340",
+      "actual_hash": "c7f1f62b1940ac45b330ca9fa58d99328ac4a07cc1232efe452587c063101340",
+      "tampered_files": []
+    }
+  },
+  "rework_history": [],
+  "pending_checkpoint": null,
+  "human_feedback_history": [],
+  "spec_version": "1.0",
+  "task_executions": {},
+  "audit_log": [
+    {
+      "timestamp": "2026-12-05T11:50:36.936035+00:00",
+      "actor": "NativeScaffold",
+      "action": "B0_EVALUATED_DETERMINISTICALLY",
+      "details": {
+        "verdict": "WARN",
+        "score": 3.0,
+        "trust_level": "self_evaluated",
+        "verified": false
+      }
+    },
+    {
+      "timestamp": "2026-12-05T11:50:49.767332+00:00",
+      "actor": "BreakerCLI",
+      "action": "BREAKER_REPORT_ATTACHED",
+      "details": {
+        "target": "vietqr_service.py",
+        "score": 5.0,
+        "verdict": "PASS"
+      }
+    },
+    {
+      "timestamp": "2026-12-05T11:50:50.550245+00:00",
+      "actor": "TestIntegrityCLI",
+      "action": "TEST_INTEGRITY_SNAPSHOT_CAPTURED",
+      "details": {
+        "test_dir": "suite",
+        "suite_hash": "c7f1f62b1940ac45b330ca9fa58d99328ac4a07cc1232efe452587c063101340",
+        "file_count": 1
+      }
+    },
+    {
+      "timestamp": "2026-12-05T11:50:51.297596+00:00",
+      "actor": "TestIntegrityCLI",
+      "action": "TEST_INTEGRITY_VERIFIED",
+      "details": {
+        "passed": true,
+        "actual_hash": "c7f1f62b1940ac45b330ca9fa58d99328ac4a07cc1232efe452587c063101340"
+      }
+    }
+  ]
+}
