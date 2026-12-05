@@ -75,6 +75,8 @@ python -m luna.cli verify-tests snapshot tests --session-id demo-01
 python -m luna.cli verify-tests verify tests --session-id demo-01
 ```
 
+`luna test-live` chạy dịch vụ cần kiểm bằng chính Python của Luna: tệp `.py` chạy trực tiếp, đích dạng `main:app` chạy qua `python -m uvicorn`. Vì vậy dịch vụ đó và các thư viện của nó (ví dụ `fastapi`) phải được cài cùng môi trường với Luna. Luna chỉ mang sẵn `uvicorn`.
+
 ---
 
 ## 🧪 Kiểm Thử & Chất Lượng Kỹ Thuật

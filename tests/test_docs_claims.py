@@ -41,3 +41,12 @@ def test_readme_describes_approver_mechanism_and_known_limits() -> None:
     # The old TTY sentence is gone
     assert "dựa trên phát hiện TTY" not in text
     assert "Giới hạn hiện tại của cổng duyệt Type-1" not in text
+
+
+def test_readme_says_test_live_targets_need_their_own_dependencies() -> None:
+    """17.2 (Owner option a, 2026-12-05): fastapi is no longer installed with Luna, so the README
+    says a `test-live` target and its libraries must live in Luna's environment."""
+    text = README.read_text(encoding="utf-8")
+    assert "python -m uvicorn" in text
+    assert "phải được cài cùng môi trường với Luna" in text
+    assert "`fastapi`" in text
