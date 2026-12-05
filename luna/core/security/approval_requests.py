@@ -10,6 +10,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from luna.core.errors import InvalidInputError
 from luna.core.ports.approver import ApprovalRequest
 from luna.core.security.content_hash import (
     baseline_content_sha256,
@@ -61,7 +62,7 @@ def session_is_type1_pending(session: Any) -> bool:
 def session_approval_request(session: Any, checkpoint: Mapping[str, Any] | None = None) -> ApprovalRequest:
     cp = checkpoint if checkpoint is not None else session_pending_checkpoint(session)
     if cp is None:
-        raise ValueError(f"Session '{getattr(session, 'session_id', '')}' has no pending checkpoint.")
+        raise InvalidInputError(f"Session '{getattr(session, 'session_id', '')}' has no pending checkpoint.")
     reasons = session_door_reasons(session)
     title = str(cp.get("title", "") or "")
     summary = f"{title} | Lý do Type-1: {'; '.join(str(r) for r in reasons)}" if reasons else title

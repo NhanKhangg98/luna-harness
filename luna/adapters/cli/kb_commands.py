@@ -13,6 +13,7 @@ import typer
 from rich.table import Table
 
 from luna.adapters.cli.console import console
+from luna.application.parsing import parse_enum
 from luna.core.kb import (
     KBSearchRequest,
     KBWorker,
@@ -48,16 +49,9 @@ def kb_sync_command(
 ) -> None:
     """Đồng bộ theo lô (Batch Sync) docs/, .luna/plans/, tickets/, AST facts và kiểm tra drift."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            worker = KBWorker(workspace_root=workspace, store=store)
-            report = worker.sync(bootstrap=bootstrap)
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ KB Sync thất bại:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        worker = KBWorker(workspace_root=workspace, store=store)
+        report = worker.sync(bootstrap=bootstrap)
 
     if json_out:
         _emit_json({"ok": True, "db_path": str(db_path), "report": report.model_dump()})
@@ -94,23 +88,16 @@ def kb_search_command(
 ) -> None:
     """Truy vấn Decision Context Pack phân 4 tầng (Contextual BM25 + Authority Precedence)."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            req = KBSearchRequest(
-                query=query,
-                domain=domain,
-                tiers=tier or None,
-                top_k=top_k,
-                include_stale=include_stale,
-                max_tokens=max_tokens,
-            )
-            pack = build_context_pack(store, req)
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ KB Search thất bại:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        req = KBSearchRequest(
+            query=query,
+            domain=domain,
+            tiers=tier or None,
+            top_k=top_k,
+            include_stale=include_stale,
+            max_tokens=max_tokens,
+        )
+        pack = build_context_pack(store, req)
 
     if json_out:
         _emit_json({"ok": True, "pack": pack.model_dump()})
@@ -147,16 +134,9 @@ def kb_inbox_command(
 ) -> None:
     """Xem hộp thư đề xuất nguyên tắc thụ động (kb_inbox) chờ Owner duyệt 1 chạm."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        st_enum = ProposalStatus(status.strip().lower())
-        with SQLiteKBStore(db_path) as store:
-            proposals = store.list_proposals(status=st_enum)
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ Lỗi đọc KB Inbox:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    st_enum = parse_enum(ProposalStatus, status, "status")
+    with SQLiteKBStore(db_path) as store:
+        proposals = store.list_proposals(status=st_enum)
 
     if json_out:
         _emit_json({"ok": True, "count": len(proposals), "proposals": [p.model_dump(mode="json") for p in proposals]})
@@ -181,20 +161,13 @@ def kb_accept_command(
 ) -> None:
     """Duyệt 1 chạm một proposal trong kb_inbox để nâng thành tri thức human_approved."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            prop, write_res = store.resolve_proposal(
-                proposal_id,
-                accept=True,
-                target_tier=KnowledgeTier(tier),
-                actor="human",
-            )
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ Không thể duyệt proposal:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        prop, write_res = store.resolve_proposal(
+            proposal_id,
+            accept=True,
+            target_tier=parse_enum(KnowledgeTier, str(tier), "tier"),
+            actor="human",
+        )
 
     if json_out:
         _emit_json(
@@ -219,15 +192,8 @@ def kb_dismiss_command(
 ) -> None:
     """Bỏ qua một proposal trong kb_inbox (không hỏi lại bản trùng)."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            prop, _ = store.resolve_proposal(proposal_id, accept=False, actor="human", reason=reason)
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ Không thể bỏ qua proposal:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        prop, _ = store.resolve_proposal(proposal_id, accept=False, actor="human", reason=reason)
 
     if json_out:
         _emit_json({"ok": True, "proposal": prop.model_dump(mode="json")})
@@ -249,24 +215,17 @@ def kb_add_decision_command(
 ) -> None:
     """Ghi nhận nhanh một quyết định ADR (Tầng 2, human_approved) kèm phương án loại & revisit trigger."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            worker = KBWorker(workspace_root=workspace, store=store)
-            res = worker.add_decision(
-                title=title,
-                problem=problem,
-                chosen=chosen,
-                rejected_alternatives=rejected or [],
-                revisit_when=revisit_when,
-                domain=domain,
-                content=content,
-            )
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ Lỗi ghi ADR:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        worker = KBWorker(workspace_root=workspace, store=store)
+        res = worker.add_decision(
+            title=title,
+            problem=problem,
+            chosen=chosen,
+            rejected_alternatives=rejected or [],
+            revisit_when=revisit_when,
+            domain=domain,
+            content=content,
+        )
 
     if json_out:
         _emit_json({"ok": True, "write_result": res.model_dump(mode="json")})
@@ -286,22 +245,15 @@ def kb_add_ref_command(
 ) -> None:
     """Nạp tài liệu tham khảo ngoài thị trường vào Tầng 4 (gắn nhãn untrusted_reference)."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            worker = KBWorker(workspace_root=workspace, store=store)
-            res = worker.add_external_ref(
-                title=title,
-                content=content,
-                source_uri=source,
-                domain=domain,
-                problem=problem,
-            )
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ Lỗi nạp tham khảo ngoài:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        worker = KBWorker(workspace_root=workspace, store=store)
+        res = worker.add_external_ref(
+            title=title,
+            content=content,
+            source_uri=source,
+            domain=domain,
+            problem=problem,
+        )
 
     if json_out:
         _emit_json({"ok": True, "write_result": res.model_dump(mode="json")})
@@ -316,16 +268,9 @@ def kb_compact_command(
 ) -> None:
     """Nén & dọn dẹp KB: tạo backup snapshot, archive Tier 3 hết hạn, tối ưu FTS5."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            worker = KBWorker(workspace_root=workspace, store=store)
-            report = worker.compact()
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ Lỗi KB Compact:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        worker = KBWorker(workspace_root=workspace, store=store)
+        report = worker.compact()
 
     if json_out:
         _emit_json({"ok": True, "report": report.model_dump()})
@@ -344,15 +289,8 @@ def kb_status_command(
 ) -> None:
     """Hiển thị tình trạng sức khỏe & thống kê các tầng tri thức trong KB."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            st = store.status()
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ Lỗi đọc KB Status:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        st = store.status()
 
     if json_out:
         _emit_json({"ok": True, "status": st.model_dump()})

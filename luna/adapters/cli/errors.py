@@ -1,25 +1,62 @@
-"""Wave A catch point for Luna domain errors in CLI commands (Requirements 6.5, 11.6).
+"""The one error boundary of Luna_CLI (Requirement 22.3, 22.5, 22.6; Wave A 6.5, 11.6).
 
-Every registered Typer command callback is wrapped once at start-up: a LunaError that
-escapes a command (CONCURRENT_MODIFICATION, EVENT_LOG_WRITE_FAILED, ...) is printed with its
-stable code and details, and the command exits 1. With `--json` the error is a JSON envelope.
-The full Error_Catalog and a single CLI-wide boundary belong to Requirement 22 (Wave C).
+Every registered Typer command is wrapped once at start-up (`wrap_luna_errors`), and the console script
+`luna = "luna.cli:main"` runs the app through `run_with_error_boundary`, which catches whatever escapes
+outside a command callback. Both use `report_exception`, so a failure looks the same wherever it is caught:
+
+- A `LunaError` prints its stable code, message and details and the command exits 1.
+- Any other exception becomes `INTERNAL_ERROR`; its text has passed the DLP filter, so a key or an e-mail
+  inside an exception message does not reach the terminal or a CI log. The original exception stays as
+  `__cause__`.
+- With `--json` the error is `{"ok": false, "error": {"code", "message", "details"}}`.
+
+Exit codes of the CLI contract: 0 success, 1 failure, 2 a pipeline that stopped at a HITL checkpoint. Exit 2
+is a result of `luna run` / `luna evaluate`, not an error, so no exception maps to it: every error exits 1.
+Typer's own exits (`typer.Exit`, usage errors, `Abort`) pass through untouched.
 """
 from __future__ import annotations
 
 import functools
 import json
-from collections.abc import Callable
-from typing import Any
+import sys
+from collections.abc import Callable, Sequence
+from typing import Any, NoReturn
 
+import click
 import typer
+from rich.markup import escape
 
-from luna.core.errors import LunaError
+from luna.core.errors import InternalError, LunaError
+from luna.core.security.dlp import ZeroTrustDLP
 
 _WRAPPED_FLAG = "__luna_errors_wrapped__"
+# Typer 0.29 defines its own `Exit` and `Abort` (they are no longer Click's); Click's stay for older Typer.
+_NOT_AN_ERROR = (typer.Exit, typer.Abort, click.exceptions.Exit, click.ClickException, click.Abort)
+EXIT_FAILURE = 1
+JSON_FLAG_NAMES = ("json_output", "json_out", "as_json")
+_dlp = ZeroTrustDLP()
 
 
-def report_luna_error(err: LunaError, *, json_output: bool = False) -> None:
+def exit_code_for(err: LunaError) -> int:
+    """Exit code of a command that failed with `err`. See the module docstring: always 1."""
+    return EXIT_FAILURE
+
+
+def as_luna_error(exc: BaseException) -> LunaError:
+    """`exc` itself when it is a domain error, otherwise `INTERNAL_ERROR` with a DLP-filtered message."""
+    if isinstance(exc, LunaError):
+        return exc
+    text = f"{type(exc).__name__}: {exc}".strip().rstrip(":")
+    return InternalError(_dlp.sanitize(text).clean_text, details={"exception": type(exc).__name__})
+
+
+def _display_message(err: LunaError) -> str:
+    """The message without a leading `CODE: ` (many messages carry it as a prefix; the code is printed once)."""
+    prefix = f"{err.code}:"
+    return err.message[len(prefix):].lstrip() if err.message.startswith(prefix) else err.message
+
+
+def report_luna_error(err: LunaError, *, json_output: bool = False) -> NoReturn:
     if json_output:
         typer.echo(
             json.dumps(
@@ -31,10 +68,27 @@ def report_luna_error(err: LunaError, *, json_output: bool = False) -> None:
     else:
         from luna.adapters.cli.console import console
 
-        sid = err.details.get("session_id")
-        where = f" (phiên '{sid}')" if sid else ""
-        console.print(f"[bold red]❌ {err.code}{where}: {err.message}[/bold red]", markup=True, highlight=False)
-    raise typer.Exit(code=1)
+        session_id = err.details.get("session_id")
+        where = f" (phiên '{session_id}')" if session_id else ""
+        console.print(
+            f"[bold red]❌ {err.code}{where}: {escape(_display_message(err))}[/bold red]", markup=True, highlight=False
+        )
+    raise typer.Exit(code=exit_code_for(err))
+
+
+def report_exception(exc: BaseException, *, json_output: bool = False) -> NoReturn:
+    """Print `exc` as a catalog error and exit. A non-domain exception is reported as INTERNAL_ERROR."""
+    err = as_luna_error(exc)
+    try:
+        report_luna_error(err, json_output=json_output)
+    except typer.Exit as done:
+        if err is not exc:
+            raise done from exc
+        raise
+
+
+def _wants_json(kwargs: dict[str, Any]) -> bool:
+    return any(bool(kwargs.get(name, False)) for name in JSON_FLAG_NAMES)
 
 
 def _wrap(callback: Callable[..., Any]) -> Callable[..., Any]:
@@ -45,8 +99,10 @@ def _wrap(callback: Callable[..., Any]) -> Callable[..., Any]:
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         try:
             return callback(*args, **kwargs)
-        except LunaError as err:
-            report_luna_error(err, json_output=bool(kwargs.get("json_output", False)))
+        except _NOT_AN_ERROR:
+            raise
+        except Exception as exc:
+            report_exception(exc, json_output=_wants_json(kwargs))
 
     setattr(wrapper, _WRAPPED_FLAG, True)
     return wrapper
@@ -62,4 +118,24 @@ def wrap_luna_errors(app: typer.Typer) -> None:
             wrap_luna_errors(group.typer_instance)
 
 
-__all__ = ["report_luna_error", "wrap_luna_errors"]
+def run_with_error_boundary(run: Callable[[], Any], argv: Sequence[str] | None = None) -> None:
+    """Run the CLI (`run`) and report whatever escapes it. `luna.cli.main` is this around `app()`."""
+    try:
+        run()
+    except Exception as exc:
+        try:
+            report_exception(exc, json_output="--json" in (sys.argv[1:] if argv is None else argv))
+        except (typer.Exit, click.exceptions.Exit) as done:
+            # Outside Click's own main loop an `Exit` is just an exception: turn it into the process exit code.
+            raise SystemExit(done.exit_code) from None
+
+
+__all__ = [
+    "EXIT_FAILURE",
+    "as_luna_error",
+    "exit_code_for",
+    "report_exception",
+    "report_luna_error",
+    "run_with_error_boundary",
+    "wrap_luna_errors",
+]

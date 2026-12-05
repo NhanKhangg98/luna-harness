@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from luna.core.errors import (
     ConcurrentModificationError,
     EventLogWriteError,
+    InvalidSessionIdError,
     SessionNotFoundError,
     SessionSchemaInvalidError,
 )
@@ -136,8 +137,9 @@ def _schema_invalid(
 def validate_session_id(session_id: str) -> str:
     """Validates session_id strictly to prevent path traversal attacks (C7)."""
     if not session_id or not SESSION_ID_PATTERN.match(session_id):
-        raise ValueError(
-            f"Invalid session_id '{session_id}'. Only alphanumeric, '_', and '-' (1-64 chars) are allowed."
+        raise InvalidSessionIdError(
+            f"Invalid session_id '{session_id}'. Only alphanumeric, '_', and '-' (1-64 chars) are allowed.",
+            details={"session_id": session_id},
         )
     return session_id
 
@@ -167,7 +169,9 @@ class SessionStorage:
         clean_id = validate_session_id(session_id)
         target = (self.storage_dir / f"{clean_id}{suffix}").resolve()
         if not target.is_relative_to(self._resolved_root):
-            raise ValueError(f"Path traversal detected for session_id '{session_id}'.")
+            raise InvalidSessionIdError(
+                f"Path traversal detected for session_id '{session_id}'.", details={"session_id": session_id}
+            )
         return target
 
     def _session_file(self, session_id: str) -> Path:

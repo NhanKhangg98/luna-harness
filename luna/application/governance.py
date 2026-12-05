@@ -20,7 +20,12 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from luna.application.parsing import parse_enum, parse_optional_enum
-from luna.core.errors import HumanApprovalRequiredError, NotFoundError
+from luna.core.errors import (
+    HumanApprovalRequiredError,
+    InvalidInputError,
+    LinkedSessionNotFoundError,
+    NotFoundError,
+)
 from luna.core.events import BaseEvent, EventBus, EventType, HITLResolvedEvent
 from luna.core.persistence import SessionStorage
 from luna.core.ports.approver import ApprovalCredential
@@ -430,9 +435,11 @@ class GovernanceService:
         """The session and a copy of its pending checkpoint; refuses a session that is not HITL_PENDING."""
         session = self.session_storage.get(session_id)
         if not session:
-            raise ValueError(f"Không tìm thấy phiên '{session_id}'.")
+            raise LinkedSessionNotFoundError(
+                f"Không tìm thấy phiên '{session_id}'.", details={"session_id": session_id}
+            )
         if session.status != PipelineStatus.HITL_PENDING or not session.pending_checkpoint:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Phiên '{session_id}' không ở trạng thái HITL_PENDING (hiện tại: {session.status.value})."
             )
         return session, session.pending_checkpoint.model_dump(mode="json")

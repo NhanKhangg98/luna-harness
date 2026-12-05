@@ -15,7 +15,12 @@ from typing import Any
 
 from pydantic import JsonValue
 
-from luna.core.errors import LinkedSessionNotFoundError, TaskNotFoundError, require_dependency
+from luna.core.errors import (
+    InvalidInputError,
+    LinkedSessionNotFoundError,
+    TaskNotFoundError,
+    require_dependency,
+)
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.persistence import SessionStorage
 from luna.core.security.dlp import ZeroTrustDLP
@@ -29,7 +34,7 @@ TASK_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{2,32}$")
 def validate_task_id(task_id: str) -> str:
     """Strictly validates PlanTask identifiers (e.g. TASK-01, TASK-5A-01)."""
     if not task_id or not TASK_ID_PATTERN.match(task_id):
-        raise ValueError(
+        raise InvalidInputError(
             f"Invalid task_id '{task_id}'. Only alphanumeric, '_', and '-' (2-32 chars) are allowed."
         )
     return task_id
@@ -44,9 +49,9 @@ def validate_task_dag(records: dict[str, TaskExecutionRecord]) -> None:
     for tid, rec in records.items():
         for dep in rec.dependencies:
             if dep == tid:
-                raise ValueError(f"Task '{tid}' cannot depend on itself.")
+                raise InvalidInputError(f"Task '{tid}' cannot depend on itself.")
             if dep not in records:
-                raise ValueError(f"Task '{tid}' depends on unknown task_id '{dep}'.")
+                raise InvalidInputError(f"Task '{tid}' depends on unknown task_id '{dep}'.")
 
     # 3-color DFS cycle detection (0=unvisited, 1=visiting, 2=visited)
     state: dict[str, int] = {tid: 0 for tid in records}
@@ -59,7 +64,7 @@ def validate_task_dag(records: dict[str, TaskExecutionRecord]) -> None:
             if state[dep] == 1:
                 cycle_start = stack.index(dep)
                 cycle_path = " -> ".join(stack[cycle_start:] + [dep])
-                raise ValueError(f"Circular task dependency detected: {cycle_path}")
+                raise InvalidInputError(f"Circular task dependency detected: {cycle_path}")
             if state[dep] == 0:
                 _dfs(dep)
         stack.pop()
@@ -143,23 +148,23 @@ class TaskTracker:
 
         # Fail-Closed Gate Guard (CR-002): block task decomposition on unverified/pending/failed sessions
         if session.trust_level == SessionTrustLevel.SELF_EVALUATED:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Fail-Closed (Gate Guard): Session '{session_id}' is SELF_EVALUATED (unverified). "
                 "Confirm via `luna approve` or run independent Blind Reviewer before initializing PlanTasks."
             )
         if session.status == PipelineStatus.HITL_PENDING:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Fail-Closed (Gate Guard): Session '{session_id}' is HITL_PENDING. "
                 "Wait for Owner approval before decomposing PlanTasks."
             )
         if session.status in (PipelineStatus.FAILED, PipelineStatus.CANCELLED, PipelineStatus.SUPERSEDED):
-            raise ValueError(
+            raise InvalidInputError(
                 f"Fail-Closed (Gate Guard): Cannot initialize PlanTasks for session '{session_id}' "
                 f"in terminal status '{session.status.value}'."
             )
 
         if session.task_executions and not overwrite:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Session '{session_id}' already has {len(session.task_executions)} tracked task(s). "
                 "Pass overwrite=True to re-initialize."
             )
@@ -169,10 +174,10 @@ class TaskTracker:
         tasks_breakdown: list[JsonObject] = []
         for raw_item in raw_breakdown if isinstance(raw_breakdown, list) else []:
             if not isinstance(raw_item, dict):
-                raise ValueError(f"Fail-Closed: Session '{session_id}' has a malformed planning_spec.tasks_breakdown entry.")
+                raise InvalidInputError(f"Fail-Closed: Session '{session_id}' has a malformed planning_spec.tasks_breakdown entry.")
             tasks_breakdown.append(raw_item)
         if not tasks_breakdown:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Fail-Closed: Session '{session_id}' has no planning_spec.tasks_breakdown to initialize."
             )
 
@@ -180,10 +185,10 @@ class TaskTracker:
         for item in tasks_breakdown:
             tid = validate_task_id(str(item.get("task_id", "")).strip())
             if tid in records:
-                raise ValueError(f"Duplicate task_id '{tid}' in planning_spec.")
+                raise InvalidInputError(f"Duplicate task_id '{tid}' in planning_spec.")
             title = self._clean(str(item.get("title", "")))
             if not title:
-                raise ValueError(f"Task '{tid}' has an empty title.")
+                raise InvalidInputError(f"Task '{tid}' has an empty title.")
             layer = self._clean(str(item.get("layer", "core"))) or "core"
             deps = [validate_task_id(str(d).strip()) for d in _as_list(item.get("dependencies")) if str(d).strip()]
             acs = [self._clean(str(ac)) for ac in _as_list(item.get("acceptance_criteria")) if str(ac).strip()]
@@ -222,11 +227,11 @@ class TaskTracker:
 
         clean_tid = validate_task_id(task_id.strip())
         if clean_tid in records:
-            raise ValueError(f"Task '{clean_tid}' already exists in session '{session_id}'.")
+            raise InvalidInputError(f"Task '{clean_tid}' already exists in session '{session_id}'.")
 
         clean_title = self._clean(title)
         if not clean_title:
-            raise ValueError("Task title cannot be empty.")
+            raise InvalidInputError("Task title cannot be empty.")
 
         clean_layer = self._clean(layer) or "core"
         clean_deps = [validate_task_id(d.strip()) for d in (dependencies or []) if d.strip()]
@@ -313,11 +318,11 @@ class TaskTracker:
             )
 
         if record.status == TaskStatus.DONE:
-            raise ValueError(f"Task '{clean_tid}' is already DONE and cannot be restarted.")
+            raise InvalidInputError(f"Task '{clean_tid}' is already DONE and cannot be restarted.")
 
         unsatisfied = self._unsatisfied_dependencies(record, records)
         if unsatisfied:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot start task '{clean_tid}': unfinished dependencies [{', '.join(unsatisfied)}]."
             )
 
@@ -359,23 +364,23 @@ class TaskTracker:
             )
 
         if record.status == TaskStatus.DONE:
-            raise ValueError(f"Task '{clean_tid}' is already DONE.")
+            raise InvalidInputError(f"Task '{clean_tid}' is already DONE.")
 
         if record.status == TaskStatus.BLOCKED:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Task '{clean_tid}' is currently BLOCKED ({record.blocked_reason or 'no reason'}). "
                 "Unblock it via `luna task start` before completing."
             )
 
         clean_evidence = self._clean(evidence)
         if not clean_evidence:
-            raise ValueError(
+            raise InvalidInputError(
                 "Fail-Closed (Q-06/Q-09): Verification evidence (`--evidence`) is required to mark a task DONE."
             )
 
         unsatisfied = self._unsatisfied_dependencies(record, records)
         if unsatisfied:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Fail-Closed: Cannot complete task '{clean_tid}' while dependencies "
                 f"[{', '.join(unsatisfied)}] are not DONE."
             )
@@ -417,11 +422,11 @@ class TaskTracker:
             )
 
         if record.status == TaskStatus.DONE:
-            raise ValueError(f"Task '{clean_tid}' is already DONE and cannot be blocked.")
+            raise InvalidInputError(f"Task '{clean_tid}' is already DONE and cannot be blocked.")
 
         clean_reason = self._clean(reason)
         if not clean_reason:
-            raise ValueError("Block reason (`--reason`) cannot be empty.")
+            raise InvalidInputError("Block reason (`--reason`) cannot be empty.")
 
         clean_ticket: str | None = None
         if ticket_id:

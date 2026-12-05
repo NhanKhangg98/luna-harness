@@ -23,6 +23,7 @@ from luna.core.errors import (
     CRBlockedByCriticalBugError,
     CRSessionBlockedError,
     HumanApprovalRequiredError,
+    InvalidInputError,
     LinkedSessionNotFoundError,
     SessionLineageViolationError,
     TicketNotFoundError,
@@ -51,7 +52,7 @@ TICKET_ID_PATTERN = re.compile(r"^(?:CR|BUG)-\d{3,6}$")
 def validate_ticket_id(ticket_id: str) -> str:
     """Strictly validates CR-xxx / BUG-xxx identifiers to block path traversal."""
     if not ticket_id or not TICKET_ID_PATTERN.match(ticket_id):
-        raise ValueError(
+        raise InvalidInputError(
             f"Invalid ticket_id '{ticket_id}'. Expected format CR-001 or BUG-001."
         )
     return ticket_id
@@ -215,7 +216,7 @@ class TicketStorage:
         clean_id = validate_ticket_id(ticket_id)
         target = (self.tickets_dir / f"{clean_id}.json").resolve()
         if not target.is_relative_to(self._resolved_root):
-            raise ValueError(f"Path traversal detected for ticket_id '{ticket_id}'.")
+            raise InvalidInputError(f"Path traversal detected for ticket_id '{ticket_id}'.")
         return target
 
     def allocate_and_save(
@@ -258,13 +259,13 @@ class TicketStorage:
 
     def get_cr(self, ticket_id: str) -> ChangeRequest | None:
         if not CR_ID_PATTERN.match(ticket_id):
-            raise ValueError(f"Invalid CR ticket_id '{ticket_id}'. Expected format CR-001.")
+            raise InvalidInputError(f"Invalid CR ticket_id '{ticket_id}'. Expected format CR-001.")
         ticket = self.get(ticket_id)
         return ticket if isinstance(ticket, ChangeRequest) else None
 
     def get_bug(self, ticket_id: str) -> BugTicket | None:
         if not BUG_ID_PATTERN.match(ticket_id):
-            raise ValueError(f"Invalid Bug ticket_id '{ticket_id}'. Expected format BUG-001.")
+            raise InvalidInputError(f"Invalid Bug ticket_id '{ticket_id}'. Expected format BUG-001.")
         ticket = self.get(ticket_id)
         return ticket if isinstance(ticket, BugTicket) else None
 
@@ -383,9 +384,9 @@ class TicketManager:
         clean_title = self._clean(title)
         clean_desc = self._clean(description)
         if not clean_title:
-            raise ValueError("CR title cannot be empty.")
+            raise InvalidInputError("CR title cannot be empty.")
         if not clean_desc:
-            raise ValueError("CR description cannot be empty.")
+            raise InvalidInputError("CR description cannot be empty.")
 
         clean_sid = self._validate_optional_session(session_id)
         clean_tasks = [t.strip() for t in (affected_task_ids or []) if t.strip()]
@@ -571,10 +572,10 @@ class TicketManager:
 
         clean_impact = self._clean(impact_summary)
         if not clean_impact:
-            raise ValueError("Impact summary cannot be empty when assessing a CR.")
+            raise InvalidInputError("Impact summary cannot be empty when assessing a CR.")
 
         if CRStatus.IMPACT_ASSESSED not in CR_ALLOWED_TRANSITIONS[cr.status]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot assess CR '{ticket_id}' from status '{cr.status.value}'."
             )
 
@@ -653,15 +654,15 @@ class TicketManager:
             early_record = self._authorize_type1_cr(cr, **guard_kwargs)
 
         if not clean_reason:
-            raise ValueError("Approval reason cannot be empty.")
+            raise InvalidInputError("Approval reason cannot be empty.")
 
         if cr.door_type == DoorType.TYPE_1:
             if cr.status != CRStatus.HITL_PENDING:
-                raise ValueError(
+                raise InvalidInputError(
                     f"Type-1 CR '{ticket_id}' must be in HITL_PENDING (run assess first), current status: '{cr.status.value}'."
                 )
         elif CRStatus.APPROVED not in CR_ALLOWED_TRANSITIONS[cr.status]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot approve CR '{ticket_id}' from status '{cr.status.value}'. Run assess first."
             )
 
@@ -767,10 +768,10 @@ class TicketManager:
 
         clean_reason = self._clean(reason)
         if not clean_reason:
-            raise ValueError("Rejection reason cannot be empty.")
+            raise InvalidInputError("Rejection reason cannot be empty.")
 
         if CRStatus.REJECTED not in CR_ALLOWED_TRANSITIONS[cr.status]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot reject CR '{ticket_id}' from terminal status '{cr.status.value}'."
             )
 
@@ -803,7 +804,7 @@ class TicketManager:
             )
 
         if CRStatus.APPLIED not in CR_ALLOWED_TRANSITIONS[cr.status]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot apply CR '{ticket_id}' from status '{cr.status.value}'. CR must be APPROVED first."
             )
 
@@ -851,9 +852,9 @@ class TicketManager:
         clean_title = self._clean(title)
         clean_desc = self._clean(description)
         if not clean_title:
-            raise ValueError("Bug title cannot be empty.")
+            raise InvalidInputError("Bug title cannot be empty.")
         if not clean_desc:
-            raise ValueError("Bug description cannot be empty.")
+            raise InvalidInputError("Bug description cannot be empty.")
 
         clean_sid = self._validate_optional_session(session_id)
         clean_repro = self._clean(repro_steps) if repro_steps else ""
@@ -890,7 +891,7 @@ class TicketManager:
             )
 
         if BugStatus.TRIAGED not in BUG_ALLOWED_TRANSITIONS[bug.status]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot triage BUG '{ticket_id}' from status '{bug.status.value}'."
             )
 
@@ -917,7 +918,7 @@ class TicketManager:
             )
 
         if BugStatus.IN_PROGRESS not in BUG_ALLOWED_TRANSITIONS[bug.status]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot start BUG '{ticket_id}' from status '{bug.status.value}'. Triage first."
             )
 
@@ -948,10 +949,10 @@ class TicketManager:
 
         clean_evidence = self._clean(evidence)
         if not clean_evidence:
-            raise ValueError("Verification evidence cannot be empty (L-04 anti-fake-close gate).")
+            raise InvalidInputError("Verification evidence cannot be empty (L-04 anti-fake-close gate).")
 
         if BugStatus.VERIFIED not in BUG_ALLOWED_TRANSITIONS[bug.status]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot verify BUG '{ticket_id}' from status '{bug.status.value}'. Bug must be IN_PROGRESS."
             )
 
@@ -977,12 +978,12 @@ class TicketManager:
             )
 
         if BugStatus.CLOSED not in BUG_ALLOWED_TRANSITIONS[bug.status]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot close BUG '{ticket_id}' from status '{bug.status.value}'. Bug must be VERIFIED first."
             )
 
         if not [e for e in bug.evidence_refs if e.strip()]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Fail-Closed (L-04): Cannot close BUG '{ticket_id}' without verification evidence."
             )
 

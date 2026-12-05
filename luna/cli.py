@@ -34,7 +34,7 @@ from luna.adapters.cli.console import (
     print_banner,
 )
 from luna.adapters.cli.docs_commands import docs_app
-from luna.adapters.cli.errors import wrap_luna_errors
+from luna.adapters.cli.errors import run_with_error_boundary, wrap_luna_errors
 from luna.adapters.cli.governance_commands import bug_app, cr_app, task_app
 from luna.adapters.cli.json_output import emit_json
 from luna.adapters.cli.kb_commands import kb_app
@@ -1879,5 +1879,10 @@ def benchmark_model_command(
 wrap_luna_errors(app)
 
 
+def main() -> None:
+    """Console-script entry point (`luna = "luna.cli:main"`): the Typer app inside the one error boundary (22.3)."""
+    run_with_error_boundary(app)
+
+
 if __name__ == "__main__":
-    app()
+    main()
