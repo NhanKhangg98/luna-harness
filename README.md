@@ -29,6 +29,8 @@
 | **Golden Data Flywheel & LoRA Fine-Tuning (`harvest-golden`, `export-dataset`, `benchmark`)** | ❄️ **Tạm đóng băng (Experimental)** | Tránh Model Collapse cho tới khi đủ phiên chạy thật có bằng chứng thực thi (`breaker_report`/`live_execution_report`). |
 | **Benchmark ngoài repo (P0 A/B), `TaskProfileRouter` auto-wiring, chạy song song QA/RedTeam/SAST, `b5_build` Agent** | 🚧 **Backlog `v0.3.1 / v0.4`** | Chưa nằm trong pipeline hiện tại (xem [docs/ROADMAP.md](docs/ROADMAP.md)). |
 
+Mỗi lỗi miền có một mã ổn định để script, CI và agent xử lý theo mã: xem [docs/ERRORS.md](docs/ERRORS.md).
+
 ### 🔏 Cơ chế duyệt Type-1 và giới hạn của nó
 
 Mọi yêu cầu duyệt Type-1 (`luna approve`, `luna cr approve`, vòng `luna run -i`) đi qua **Approval_Guard**, và guard chỉ kiểm chữ ký qua **Approver_Port**. Adapter mặc định là **Signing_Key_Approver**: người duyệt tạo khoá Ed25519 bằng `luna approver keygen` (khoá bí mật được bọc bằng passphrase, scrypt + AES-256-GCM, lưu ở `~/.luna/keys/`), đăng ký khoá công khai vào `luna-approvers.json` bằng `luna approver register` và commit tệp đó. Lúc duyệt, Luna in id, tóm tắt và hash nội dung, rồi hỏi passphrase trên console (`CONIN$` hoặc `/dev/tty`, không đọc stdin, timeout 120 giây). Chữ ký gắn với id, hash nội dung và hạn hiệu lực của đúng đối tượng đó. Ở shell không tương tác (CI), người duyệt ký sẵn một **Presigned_Approval_Token** bằng `luna approver presign <cr|session> <id>` rồi truyền qua `--approval-token` hoặc `LUNA_APPROVAL_TOKEN`. MCP không bao giờ duyệt được Type-1. Baseline của `luna verify-tests` được ký bằng cùng cơ chế. Audit ghi `unknown`/`unverified` khi không có chữ ký kiểm đúng; `--actor` và `--human-signoff` chỉ là trường tự khai.
