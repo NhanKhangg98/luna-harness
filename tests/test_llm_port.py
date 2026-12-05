@@ -233,3 +233,58 @@ def test_every_provider_adapter_implements_the_core_port() -> None:
 
     for provider in (GeminiProvider, OpenAICompatibleProvider, AntigravityNativeProvider):
         assert issubclass(provider, BaseLLMProvider)
+
+
+def test_antigravity_provider_selects_sample_payload_by_schema_name() -> None:
+    import asyncio
+
+    from pydantic import BaseModel, Field
+
+    from luna.adapters.llm.antigravity import AntigravityNativeProvider
+    from luna.agents.planning_reviewer_agent import PlanningReviewVerdict
+    from luna.agents.reviewer_agent import ReviewVerdict
+    from luna.phases.b0_intake.models import IntakeAnalysisResult
+    from luna.phases.b0_planning.models import PlanningSpec
+
+    provider = AntigravityNativeProvider(allow_demo_fallback=True)
+
+    def demo(schema: type[BaseModel]) -> BaseModel:
+        return asyncio.run(provider.generate_structured("p", schema))
+
+    for real in (IntakeAnalysisResult, PlanningSpec, ReviewVerdict, PlanningReviewVerdict):
+        assert isinstance(demo(real), real)
+
+    # Selection is by NAME: a different class called `ReviewVerdict` still gets the sample payload,
+    # which proves the adapter does not compare against the class imported from luna.agents.
+    class ReviewVerdict_(BaseModel):
+        reviewer: str
+        target_artifact: str
+        approved: bool
+        score: float = Field(ge=1.0, le=5.0)
+        critical_findings: list[str] = Field(default_factory=list)
+        recommendations: list[str] = Field(default_factory=list)
+
+    ReviewVerdict_.__name__ = "ReviewVerdict"
+    stand_in = demo(ReviewVerdict_)
+    assert type(stand_in) is ReviewVerdict_
+    assert stand_in.approved is True  # type: ignore[attr-defined]
+
+    class Unknown(BaseModel):
+        x: int = 0
+
+    with pytest.raises(RuntimeError, match="demo fixture"):
+        demo(Unknown)
+
+
+def test_adapters_do_not_import_agents() -> None:
+    offenders: list[str] = []
+    for path in (LUNA_ROOT / "adapters").rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module]
+            elif isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            offenders += [f"{path.relative_to(LUNA_ROOT)}: {n}" for n in names if n == "luna.agents" or n.startswith("luna.agents.")]
+    assert offenders == []

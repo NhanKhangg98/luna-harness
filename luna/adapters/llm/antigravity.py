@@ -115,12 +115,15 @@ class AntigravityNativeProvider(BaseLLMProvider):
                 "LUNA_NATIVE_PAYLOAD, hoặc chạy tường minh với --offline-demo."
             )
 
-        from luna.agents.planning_reviewer_agent import PlanningReviewVerdict
-        from luna.agents.reviewer_agent import ReviewVerdict
-        from luna.phases.b0_intake.models import DimensionScore, IntakeAnalysisResult, IntakeVerdict
-        from luna.phases.b0_planning.models import APIContract, PlanningSpec, PlanTask
+        # The sample payload is chosen by schema class NAME so this adapter imports nothing from
+        # `luna.agents` (Requirement 18.4, D24). The reviewer payloads are plain dicts validated
+        # by the schema the caller passed in.
+        from luna.phases.b0_intake.models import DimensionScore, IntakeVerdict
+        from luna.phases.b0_planning.models import APIContract, PlanTask
 
-        if schema == IntakeAnalysisResult:
+        schema_name = schema.__name__
+
+        if schema_name == "IntakeAnalysisResult":
             return schema(
                 topic="[SYNTHETIC DEMO] VietQR Dynamic Payment Gateway",
                 dimensions=[
@@ -137,7 +140,7 @@ class AntigravityNativeProvider(BaseLLMProvider):
                 next_steps=["[SYNTHETIC DEMO] Tiến hành thiết kế kiến trúc kỹ thuật B0 Planning"],
             )
 
-        if schema == PlanningSpec:
+        if schema_name == "PlanningSpec":
             return schema(
                 feature_name="[SYNTHETIC DEMO] VietQR Payment Gateway",
                 architecture_overview="[SYNTHETIC DEMO] Hexagonal Architecture with isolated Payment Adapter, Webhook Controller, and Core Ledger.",
@@ -154,23 +157,27 @@ class AntigravityNativeProvider(BaseLLMProvider):
                 definition_of_done=["[DEMO] 100% unit tests pass"],
             )
 
-        if schema == ReviewVerdict:
-            return schema(
-                reviewer="SyntheticDemoReviewer",
-                target_artifact="Intake Specification",
-                approved=True,
-                score=4.5,
-                critical_findings=[],
-                recommendations=["[SYNTHETIC DEMO] Dữ liệu mô phỏng offline."],
+        if schema_name == "ReviewVerdict":
+            return schema.model_validate(
+                {
+                    "reviewer": "SyntheticDemoReviewer",
+                    "target_artifact": "Intake Specification",
+                    "approved": True,
+                    "score": 4.5,
+                    "critical_findings": [],
+                    "recommendations": ["[SYNTHETIC DEMO] Dữ liệu mô phỏng offline."],
+                }
             )
 
-        if schema == PlanningReviewVerdict:
-            return schema(
-                approved=True,
-                score=4.6,
-                architectural_risks=[],
-                missing_edge_cases=[],
-                recommendations=["[SYNTHETIC DEMO] Dữ liệu mô phỏng offline."],
+        if schema_name == "PlanningReviewVerdict":
+            return schema.model_validate(
+                {
+                    "approved": True,
+                    "score": 4.6,
+                    "architectural_risks": [],
+                    "missing_edge_cases": [],
+                    "recommendations": ["[SYNTHETIC DEMO] Dữ liệu mô phỏng offline."],
+                }
             )
 
         raise RuntimeError(
