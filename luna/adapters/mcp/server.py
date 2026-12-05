@@ -23,11 +23,11 @@ from pydantic import ValidationError
 
 from luna.adapters.approval import wiring
 from luna.adapters.mcp.security import WorkspaceGuard, mcp_error, mcp_ok, sanitize_for_mcp
+from luna.application.container import build_container
 from luna.core.errors import HumanApprovalRequiredError, LunaError
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.gates import record_gate_result
 from luna.core.kb import KBSearchRequest, SQLiteKBStore, build_context_pack
-from luna.core.persistence import SessionStorage
 from luna.core.rework import HITLCheckpoint
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.security.test_integrity import (
@@ -42,7 +42,6 @@ from luna.core.tickets import (
     BugSeverity,
     DoorType,
     TicketManager,
-    TicketStorage,
     TicketType,
 )
 from luna.core.watchdog import WatchdogTimer
@@ -97,31 +96,29 @@ class LunaMCPService:
         settings: LunaSettings | None = None,
     ) -> None:
         self.guard = WorkspaceGuard(workspace_root or Path.cwd())
-        # Loaded once here (Requirement 19). A directory counts as configured only when the environment
-        # (or the caller) set it; otherwise the workspace default below applies, as in v0.3.0.
         settings = settings or current_settings()
         self.allow_exec = bool(allow_exec)
         self.watchdog = WatchdogTimer(default_timeout_seconds=watchdog_timeout)
         self.dlp = ZeroTrustDLP()
         self.event_bus = EventBus()
 
-        resolved_sessions = sessions_dir or (
-            settings.luna_storage_dir
-            if "luna_storage_dir" in settings.model_fields_set
-            else self.guard.workspace_root / ".luna" / "sessions"
-        )
-        resolved_tickets = tickets_dir or (
-            settings.luna_tickets_dir
-            if "luna_tickets_dir" in settings.model_fields_set
-            else self.guard.workspace_root / ".luna" / "tickets"
-        )
         self.kb_path = (
             self.guard.resolve_path(str(kb_path), must_exist=False)
             if kb_path is not None
             else self.guard.resolve_path(".luna/kb/kb.sqlite", must_exist=False)
         )
-        self.session_storage = SessionStorage(storage_dir=resolved_sessions, entry_point="mcp")
-        self.ticket_storage = TicketStorage(tickets_dir=resolved_tickets)
+        # The shared start-up point builds both stores (Requirement 20.3). A directory the environment did
+        # not set falls back to the workspace's `.luna/` folder, as in v0.3.0.
+        container = build_container(
+            settings,
+            entry_point="mcp",
+            workspace_root=self.guard.workspace_root,
+            sessions_dir=sessions_dir,
+            tickets_dir=tickets_dir,
+        )
+        self.container = container
+        self.session_storage = container.session_storage
+        self.ticket_storage = container.ticket_storage
         self.ticket_manager = TicketManager(
             storage=self.ticket_storage,
             event_bus=self.event_bus,

@@ -94,5 +94,5 @@ Mọi hành động trong Harness đều phát sự kiện kiểu mạnh (Pydant
 <!-- LUNA:SYNC:END id=event-types -->
 - **Modules (`luna/`):**
 <!-- LUNA:SYNC:START id=modules -->
-`luna/adapters`, `luna/agents`, `luna/capability`, `luna/core`, `luna/execution`, `luna/flywheel`, `luna/phases`
+`luna/adapters`, `luna/agents`, `luna/application`, `luna/capability`, `luna/core`, `luna/execution`, `luna/flywheel`, `luna/phases`
 <!-- LUNA:SYNC:END id=modules -->

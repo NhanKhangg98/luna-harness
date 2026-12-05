@@ -101,5 +101,5 @@ python -m pytest --cov=luna
 <!-- LUNA:SYNC:END id=mcp-tools -->
 - **Modules (`luna/`):**
 <!-- LUNA:SYNC:START id=modules -->
-`luna/adapters`, `luna/agents`, `luna/capability`, `luna/core`, `luna/execution`, `luna/flywheel`, `luna/phases`
+`luna/adapters`, `luna/agents`, `luna/application`, `luna/capability`, `luna/core`, `luna/execution`, `luna/flywheel`, `luna/phases`
 <!-- LUNA:SYNC:END id=modules -->

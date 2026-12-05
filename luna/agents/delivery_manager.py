@@ -14,6 +14,7 @@ from luna.core.errors import (
     HumanApprovalRequiredError,
     InternalStateError,
     LLMProviderRequiredError,
+    require_dependency,
 )
 from luna.core.events import (
     BaseEvent,
@@ -114,7 +115,7 @@ class DeliveryManager(BaseAgent):
                 "DeliveryManager needs llm=... or a provider for each role: " + ", ".join(missing),
                 details={"component": "DeliveryManager", "missing_roles": missing},
             )
-        self.storage = storage or SessionStorage()
+        self._storage = storage
         self.threshold = threshold
         self.max_rework_rounds = max(1, max_rework_rounds)
         self.dlp = ZeroTrustDLP()
@@ -185,6 +186,14 @@ class DeliveryManager(BaseAgent):
             for q in result.follow_up_questions:
                 lines.append(f"- [{q.topic}] {q.question} ({q.reason})")
         return "\n".join(lines)
+
+    @property
+    def storage(self) -> SessionStorage:
+        return require_dependency(self._storage, component="DeliveryManager", name="storage")
+
+    @storage.setter
+    def storage(self, value: SessionStorage | None) -> None:
+        self._storage = value
 
     def _is_any_provider_synthetic(self) -> bool:
         return any(

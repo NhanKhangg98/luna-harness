@@ -8,7 +8,9 @@ This module imports only the standard library.
 """
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypeVar
+
+_T = TypeVar("_T")
 
 
 class LunaError(Exception):
@@ -77,6 +79,20 @@ class LLMProviderRequiredError(ConfigurationError):
     code: ClassVar[str] = "LLM_PROVIDER_REQUIRED"
 
 
+def require_dependency(value: _T | None, *, component: str, name: str) -> _T:
+    """Return `value`, or raise CONFIGURATION_ERROR naming what the caller has to pass in.
+
+    A class that needs a store does not build one with a default directory: the entry point builds it
+    from Luna_Settings (Requirements 19, 20.3) and hands it over.
+    """
+    if value is None:
+        raise ConfigurationError(
+            f"{component} needs {name}=...; the entry point builds it from Luna_Settings and passes it in",
+            details={"component": component, "missing": name},
+        )
+    return value
+
+
 __all__ = [
     "ApproverKeyNotRegisteredError",
     "ConcurrentModificationError",
@@ -86,5 +102,6 @@ __all__ = [
     "InternalStateError",
     "LLMProviderRequiredError",
     "LunaError",
+    "require_dependency",
     "TamperedBaselineError",
 ]

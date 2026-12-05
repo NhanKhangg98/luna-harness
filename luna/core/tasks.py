@@ -16,6 +16,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from luna.core.errors import require_dependency
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.persistence import SessionStorage
 from luna.core.security.dlp import ZeroTrustDLP
@@ -99,9 +100,17 @@ class TaskTracker:
         event_bus: EventBus | None = None,
         dlp: ZeroTrustDLP | None = None,
     ) -> None:
-        self.session_storage = session_storage or SessionStorage()
+        self._session_storage = session_storage
         self.event_bus = event_bus or EventBus()
         self.dlp = dlp or ZeroTrustDLP()
+
+    @property
+    def session_storage(self) -> SessionStorage:
+        return require_dependency(self._session_storage, component="TaskTracker", name="session_storage")
+
+    @session_storage.setter
+    def session_storage(self, value: SessionStorage | None) -> None:
+        self._session_storage = value
 
     def _clean(self, value: str) -> str:
         return self.dlp.sanitize(value).clean_text.strip()

@@ -91,6 +91,7 @@ source_modules = ["luna.core"]
 forbidden_modules = [
     "luna.adapters",
     "luna.agents",
+    "luna.application",
     "luna.capability",
     "luna.cli",
     "luna.execution",

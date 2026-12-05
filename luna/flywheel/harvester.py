@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from luna.core.errors import require_dependency
 from luna.core.persistence import SessionStorage
 from luna.core.state import PipelineStatus, SessionState
 from luna.flywheel.models import GoldenSample, TaskType
@@ -27,11 +28,19 @@ class GoldenDataHarvester:
         min_quality_score: float = 3.8,
         require_execution_evidence: bool = True,
     ) -> None:
-        self.storage = storage or SessionStorage()
+        self._storage = storage
         self.output_dir = Path(output_dir)
         self.min_quality_score = min_quality_score
         self.require_execution_evidence = require_execution_evidence
         self.output_dir.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def storage(self) -> SessionStorage:
+        return require_dependency(self._storage, component="GoldenDataHarvester", name="storage")
+
+    @storage.setter
+    def storage(self, value: SessionStorage | None) -> None:
+        self._storage = value
 
     def is_session_golden(self, session: SessionState) -> tuple[bool, str]:  # noqa: C901, PLR0912  # listed in complexity-baseline.json
         """Validates if a session meets strict quality & anti-model-collapse criteria (H8)."""

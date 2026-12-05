@@ -80,7 +80,7 @@
     "ticket_created",
     "ticket_transitioned"
   ],
-  "facts_hash": "b6e8e2650348095624aa15cef49d2e6aa56bcf84da0732a57da04ff6cc21a378",
+  "facts_hash": "8100dd6fc9faf2a2a6f1da4f4b4805b7d04fb84ebff66ec84fbfedf4378b458b",
   "luna_version": "0.3.0",
   "mcp_tools": [
     "luna_evaluate_intake",
@@ -95,6 +95,7 @@
   "modules": [
     "adapters",
     "agents",
+    "application",
     "capability",
     "core",
     "execution",

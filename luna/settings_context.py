@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from luna.application.container import create_session_storage, create_ticket_storage
 from luna.core.persistence import SessionStorage
 from luna.core.tickets import TicketStorage
 from luna.core.watchdog import WatchdogTimer
@@ -53,11 +54,11 @@ def current() -> LunaSettings:
 
 
 def session_storage(settings: LunaSettings | None = None) -> SessionStorage:
-    return SessionStorage((settings or current()).luna_storage_dir)
+    return create_session_storage((settings or current()).luna_storage_dir)
 
 
 def ticket_storage(settings: LunaSettings | None = None) -> TicketStorage:
-    return TicketStorage((settings or current()).luna_tickets_dir)
+    return create_ticket_storage((settings or current()).luna_tickets_dir)
 
 
 def watchdog(settings: LunaSettings | None = None) -> WatchdogTimer:

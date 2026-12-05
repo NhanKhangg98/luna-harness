@@ -19,7 +19,7 @@ from typing import Any, Literal
 from filelock import FileLock
 from pydantic import BaseModel, Field, ValidationError
 
-from luna.core.errors import HumanApprovalRequiredError
+from luna.core.errors import HumanApprovalRequiredError, require_dependency
 from luna.core.events import BaseEvent, EventBus, EventType, HITLRequestedEvent
 from luna.core.persistence import SessionStorage, atomic_write_text, validate_session_id
 from luna.core.ports.approver import ApprovalCredential
@@ -314,12 +314,20 @@ class TicketManager:
         dlp: ZeroTrustDLP | None = None,
         approval_guard: ApprovalGuard | None = None,
     ) -> None:
-        self.storage = storage or TicketStorage()
+        self._storage = storage
         self.event_bus = event_bus or EventBus()
         self.session_storage = session_storage
         self.dlp = dlp or ZeroTrustDLP()
         # Without a guard every Type-1 approval is denied (fail-closed).
         self.approval_guard = approval_guard
+
+    @property
+    def storage(self) -> TicketStorage:
+        return require_dependency(self._storage, component="TicketManager", name="storage")
+
+    @storage.setter
+    def storage(self, value: TicketStorage | None) -> None:
+        self._storage = value
 
     def _clean(self, value: str) -> str:
         return self.dlp.sanitize(value).clean_text.strip()
