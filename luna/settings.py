@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -46,6 +46,9 @@ APPROVALS_VARS = (KEY_FILE_VAR, APPROVERS_FILE_VAR, FINGERPRINT_PIN_VAR, APPROVA
 
 # Roles of `luna.adapters.llm.tiering.AgentRole`. Design D25 says "four roles"; the enum (and v0.3.0,
 # which read `LUNA_BREAKER_*` for the breaker) has six, and criterion 19.6 needs every name v0.3.0 read.
+# Not `SecretStr` (a plain str is what the approval flow needs) but never printed: it is a signed credential.
+MASKED_WHEN_SET = frozenset({"luna_approval_token"})
+
 ROLES = ("intake", "reviewer", "planning", "planning_reviewer", "build", "breaker")
 
 
@@ -209,6 +212,21 @@ class LunaSettings(BaseSettings):
             api_key=reveal(getattr(self, f"luna_{key}_api_key")),
         )
 
+    def describe(self) -> list[SettingLine]:
+        """Every setting as (environment variable, display value, where it came from). Secrets are masked."""
+        lines: list[SettingLine] = []
+        for name, field in type(self).model_fields.items():
+            value = getattr(self, name)
+            masked = SecretStr in get_args(field.annotation) or name in MASKED_WHEN_SET
+            if value is None:
+                shown = "(not set)"
+            elif masked:
+                shown = "(set, masked)"
+            else:
+                shown = str(value)
+            lines.append(SettingLine(name.upper(), shown, name in self.model_fields_set, masked, field.description or ""))
+        return lines
+
     def approver_key_file(self) -> Path:
         """Encrypted signing key location (D2). Outside the workspace by default."""
         return self.luna_approver_key_file.expanduser()
@@ -234,6 +252,17 @@ class LunaSettings(BaseSettings):
     def passphrase_env_present(self) -> bool:
         """True when someone tried to hand the passphrase over through the environment (2.15)."""
         return self.luna_approver_passphrase is not None
+
+
+@dataclass(frozen=True)
+class SettingLine:
+    """One row of `LunaSettings.describe()`. `shown` never contains a secret."""
+
+    name: str
+    shown: str
+    explicit: bool
+    masked: bool
+    description: str
 
 
 @dataclass(frozen=True)

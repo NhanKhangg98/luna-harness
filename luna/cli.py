@@ -11,6 +11,7 @@ from typing import Any, NoReturn
 import typer
 from dotenv import load_dotenv
 from pydantic import ValidationError
+from rich.markup import escape
 from rich.table import Table
 
 from luna import __version__
@@ -259,14 +260,25 @@ def doctor() -> None:  # listed in complexity-baseline.json
         critical_failures.append(str(err))
 
     # 7. Check Python Runtime
-    py_ver = sys.version.split()[0]
-    console.print(f"  ✅ [green]Python Runtime:[/green] {py_ver}")
+    console.print(f"  ✅ [green]Python Runtime:[/green] {sys.version.split()[0]}")
+
+    _print_settings(settings)
 
     if critical_failures:
         console.print(f"\n[bold red]❌ Phát hiện {len(critical_failures)} lỗi cấu hình nghiêm trọng: {', '.join(critical_failures)}[/bold red]")
         raise typer.Exit(code=1)
 
     console.print("\n[bold green]✨ Kiểm toán cấu hình hoàn tất — không phát hiện lỗi chặn vận hành.[/bold green]")
+
+
+def _print_settings(settings: LunaSettings) -> None:
+    """Lists every Luna_Settings entry for `luna doctor`; secrets are masked (Requirement 19.4)."""
+    console.print("\n[bold cyan]⚙️ Cấu hình (Luna_Settings):[/bold cyan]")
+    for line in settings.describe():
+        origin = "đặt" if line.explicit else "mặc định"
+        console.print(
+            f"  • {line.name} = {escape(line.shown)}  [dim]({origin})[/dim]", highlight=False, soft_wrap=True
+        )
 
 
 def _display_hitl_checkpoint(session: SessionState) -> None:

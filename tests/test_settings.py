@@ -2,6 +2,7 @@
 
 import ast
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from pydantic import SecretStr, ValidationError
@@ -402,3 +403,87 @@ def test_help_still_works_with_a_valid_configuration() -> None:
     res = CliRunner().invoke(app, ["--help"])
     assert res.exit_code == 0
     assert "LUNA-HARNESS" in res.output
+
+
+# ---- 19.4 / task 24.4: `luna doctor` lists the settings and masks the secrets ---------------------------
+# Distinct, recognisable values: the test looks for them in the output.
+_SECRET_ENV = {
+    "GEMINI_API_KEY": "AIza-SECRET-gemini-0123456789abcdefghij",
+    "OPENAI_API_KEY": "sk-SECRET-openai-0123456789",
+    "DEEPSEEK_API_KEY": "sk-SECRET-deepseek-0123456789",
+    "GITHUB_TOKEN": "ghp_SECRET_github_0123456789",
+    "LUNA_REVIEWER_API_KEY": "SECRET-reviewer-0123456789",
+    "LUNA_APPROVER_PASSPHRASE": "SECRET passphrase 0123456789",
+    "LUNA_APPROVAL_TOKEN": "luna-appr-v1.SECRET-token-0123456789",
+}
+
+
+def _doctor_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: dict[str, str] | None = None) -> str:
+    from typer.testing import CliRunner
+
+    from luna.cli import app
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
+    for name in ALL_NAMES:
+        if name != "LUNA_STORAGE_DIR":
+            monkeypatch.delenv(name, raising=False)
+    for name, value in {**(extra or {})}.items():
+        monkeypatch.setenv(name, value)
+    res = CliRunner().invoke(app, ["doctor"])
+    assert res.exit_code == 0, res.output
+    return res.output
+
+
+def test_doctor_lists_settings_with_secrets_masked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    output = _doctor_output(tmp_path, monkeypatch, _SECRET_ENV)
+    for name, value in _SECRET_ENV.items():
+        assert name in output, f"{name} is not listed"
+        assert value not in output, f"the value of {name} was printed"
+        # no fragment of a secret either, apart from the 4+4 characters the Gemini line has always shown
+        assert value[8:30] not in output
+    assert "(set, masked)" in output
+
+
+def test_doctor_lists_every_settings_field(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    output = _doctor_output(tmp_path, monkeypatch)
+    missing = [name.upper() for name in LunaSettings.model_fields if name.upper() not in output]
+    assert missing == []
+
+
+def test_doctor_shows_non_secret_values_and_where_they_come_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = _doctor_output(tmp_path, monkeypatch, {"LUNA_DOCKER_IMAGE": "img:from-env"})
+    flat = " ".join(output.split())
+    assert "LUNA_DOCKER_IMAGE = img:from-env (đặt)" in flat
+    assert "LUNA_TIER_PROFILE = paid (mặc định)" in flat
+    assert "GEMINI_API_KEY = (not set) (mặc định)" in flat
+
+
+def test_describe_masks_exactly_the_secret_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ALL_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    settings = LunaSettings(
+        gemini_api_key="s1", luna_intake_api_key="s2", luna_approver_passphrase="s3", luna_approval_token="s4",
+        luna_docker_image="plain",
+    )
+    lines = {line.name: line for line in settings.describe()}
+    assert len(lines) == len(LunaSettings.model_fields)
+    secret_fields = {n.upper() for n, f in LunaSettings.model_fields.items() if SecretStr in get_args(f.annotation)}
+    assert {n for n, line in lines.items() if line.masked} == secret_fields | {"LUNA_APPROVAL_TOKEN"}
+    for name in ("GEMINI_API_KEY", "LUNA_INTAKE_API_KEY", "LUNA_APPROVER_PASSPHRASE", "LUNA_APPROVAL_TOKEN"):
+        assert lines[name].shown == "(set, masked)"
+    assert lines["LUNA_DOCKER_IMAGE"].shown == "plain" and lines["LUNA_DOCKER_IMAGE"].explicit
+    assert lines["LUNA_TIER_PROFILE"].explicit is False
+    assert all(line.description for line in lines.values())
+    assert "s1" not in str([line.shown for line in lines.values()])
+
+
+def test_every_secret_looking_field_is_declared_as_a_secret() -> None:
+    """A new `*_api_key` / `*_token` / `*_passphrase` field must be a SecretStr (or be masked on purpose)."""
+    from luna.settings import MASKED_WHEN_SET
+
+    for name, field in LunaSettings.model_fields.items():
+        if name.endswith(("_api_key", "_token", "_passphrase")):
+            assert SecretStr in get_args(field.annotation) or name in MASKED_WHEN_SET, name
