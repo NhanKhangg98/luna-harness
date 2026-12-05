@@ -11,7 +11,6 @@ Design & Security Guarantees:
 from __future__ import annotations
 
 import asyncio
-import functools
 import json
 import logging
 import sys
@@ -22,21 +21,22 @@ from typing import Any
 from pydantic import ValidationError
 
 from luna.adapters.approval import wiring
-from luna.adapters.mcp.security import WorkspaceGuard, mcp_error, mcp_ok, sanitize_for_mcp
+from luna.adapters.mcp.security import WorkspaceGuard, mcp_error, mcp_ok
 from luna.application.container import build_container
-from luna.core.errors import HumanApprovalRequiredError, LunaError
+from luna.application.intake import IntakeService
+from luna.application.verification import MISSING_BASELINE, VerificationService
+from luna.core.errors import (
+    HumanApprovalRequiredError,
+    InvalidSessionIdError,
+    LunaError,
+    NotFoundError,
+)
 from luna.core.events import BaseEvent, EventBus, EventType
-from luna.core.gates import record_gate_result
 from luna.core.kb import KBSearchRequest, SQLiteKBStore, build_context_pack
-from luna.core.rework import HITLCheckpoint
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.security.test_integrity import (
-    BASELINE_OK,
-    TestIntegrityGuard,
     baseline_object_id,
-    check_baseline_signature,
 )
-from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.tasks import TaskExecutionRecord, TaskStatus, TaskTracker
 from luna.core.tickets import (
     BugSeverity,
@@ -45,9 +45,7 @@ from luna.core.tickets import (
     TicketType,
 )
 from luna.core.watchdog import WatchdogTimer
-from luna.phases.b0_intake.analyzer import IntakeAnalyzer
 from luna.phases.b0_intake.models import IntakeAnalysisResult
-from luna.phases.b5_breaker import BreakerReport, SASTScanner
 from luna.settings import LunaSettings
 from luna.settings_context import current as current_settings
 
@@ -177,65 +175,15 @@ class LunaMCPService:
                 dlp=self.dlp,
             )
 
-        clean_topic = self.dlp.sanitize(extracted.topic).clean_text or "Untitled Intake"
-        session = SessionState(title=clean_topic)
-        if session_id:
-            session.session_id = session_id
-
+        # Scoring, labelling and persistence live in IntakeService (Requirement 20.1); no model call.
         try:
-            # Validate session_id early before mutating storage; a deliberate overwrite of an
-            # existing session carries its current revision (task 7.4).
-            existing = self.session_storage.get(session.session_id)
-            if existing is not None:
-                session.revision = existing.revision
-        except ValueError as err:
+            evaluation = IntakeService(session_storage=self.session_storage, dlp=self.dlp, actor="MCPAdapter").evaluate(
+                extracted, session_id=session_id, threshold=threshold
+            )
+        except InvalidSessionIdError as err:
             self._emit_invocation("luna_evaluate_intake", None, ok=False)
             return mcp_error("INVALID_SESSION_ID", str(err), dlp=self.dlp)
-
-        analyzer = IntakeAnalyzer(event_bus=self.event_bus, threshold=threshold)
-        result = analyzer.evaluate_verdict_sync(extracted, session_id=session.session_id)
-
-        session.trust_level = SessionTrustLevel.SELF_EVALUATED
-        session.artifacts["intake_analysis"] = sanitize_for_mcp(result.model_dump(), self.dlp)
-        session.gate_results["Readiness_Gate_6Dim"] = {
-            "score": result.weighted_score,
-            "verdict": result.verdict.value,
-            "threshold": threshold,
-            "trust_level": SessionTrustLevel.SELF_EVALUATED.value,
-            "verified": False,
-        }
-        if result.verdict.value == "PASS":
-            checkpoint = HITLCheckpoint(
-                checkpoint_id=f"intake-self-eval-{session.session_id}",
-                phase=PhaseName.INTAKE.value,
-                gate_type="intake_self_evaluated",
-                title="B0 Intake Self-Evaluated (Unverified) — Human Sign-off Required",
-                description=(
-                    f"Session '{session.session_id}' scored {result.weighted_score:.2f}/{threshold:.2f} "
-                    "via self-evaluation without an independent Blind Reviewer. "
-                    "Requires Owner sign-off (`luna approve`) or `luna run` before Gate 2."
-                ),
-            )
-            session.status = PipelineStatus.HITL_PENDING
-            session.pending_checkpoint = checkpoint.model_dump()
-        elif result.verdict.value == "FAIL":
-            session.status = PipelineStatus.FAILED
-            session.pending_checkpoint = None
-        else:
-            session.status = PipelineStatus.RUNNING
-            session.pending_checkpoint = None
-
-        session.log_action(
-            "MCPAdapter",
-            "B0_EVALUATED_DETERMINISTICALLY",
-            {
-                "verdict": result.verdict.value,
-                "score": result.weighted_score,
-                "trust_level": session.trust_level.value,
-                "verified": False,
-            },
-        )
-        self.session_storage.save(session)
+        session, result = evaluation.session, evaluation.result
         self._emit_invocation("luna_evaluate_intake", session.session_id, ok=True)
 
         return mcp_ok(
@@ -560,51 +508,18 @@ class LunaMCPService:
             self._emit_invocation("luna_sast_scan", session_id, ok=False)
             return mcp_error("WORKSPACE_ACCESS_DENIED", str(err), dlp=self.dlp)
 
-        target_session: SessionState | None = None
-        if session_id:
-            try:
-                target_session = self.session_storage.get(session_id)
-            except ValueError as err:
-                self._emit_invocation("luna_sast_scan", None, ok=False)
-                return mcp_error("INVALID_SESSION_ID", str(err), dlp=self.dlp)
-            if target_session is None:
-                self._emit_invocation("luna_sast_scan", None, ok=False)
-                return mcp_error("NOT_FOUND", f"Fail-Closed: Session '{session_id}' does not exist.", dlp=self.dlp)
-
-        findings = SASTScanner.scan_file(target)
-        score, verdict, critical_count, high_count, _ = SASTScanner.calculate_robustness_score(
-            findings, threshold=threshold
-        )
-        report = BreakerReport(
-            target_name=target.stem,
-            fuzz_cases_total=0,
-            fuzz_cases_passed=0,
-            fuzz_cases_failed=0,
-            sast_findings=findings,
-            sast_critical_count=critical_count,
-            sast_high_count=high_count,
-            robustness_score=score,
-            verdict=verdict,
-            summary=f"SAST found {len(findings)} finding(s) ({critical_count} Critical, {high_count} High).",
-        )
-
-        if target_session is not None:
-            target_session.artifacts["breaker_report"] = sanitize_for_mcp(report.model_dump(), self.dlp)
-            record_gate_result(
-                target_session,
-                "Adversarial_Breaker_Gate",
-                {"score": report.robustness_score, "threshold": threshold, "target": target.name},
-                verdict=report.verdict,
-                score=report.robustness_score,
-                threshold=threshold,
-                sink=functools.partial(self.session_storage.append_event, target_session.session_id),
+        try:
+            outcome = VerificationService(session_storage=self.session_storage, dlp=self.dlp, actor="MCPAdapter").sast_scan(
+                target, threshold=threshold, session_id=session_id
             )
-            target_session.log_action(
-                "MCPAdapter",
-                "BREAKER_REPORT_ATTACHED",
-                {"target": target.name, "score": report.robustness_score, "verdict": report.verdict},
-            )
-            self.session_storage.save(target_session)
+        except InvalidSessionIdError as err:
+            self._emit_invocation("luna_sast_scan", None, ok=False)
+            return mcp_error("INVALID_SESSION_ID", str(err), dlp=self.dlp)
+        except NotFoundError as err:
+            self._emit_invocation("luna_sast_scan", None, ok=False)
+            return mcp_error("NOT_FOUND", str(err), dlp=self.dlp)
+        report, findings, verdict = outcome.report, outcome.findings, outcome.verdict
+        score, critical_count, high_count = report.robustness_score, report.sast_critical_count, report.sast_high_count
 
         self._emit_invocation("luna_sast_scan", session_id, ok=(verdict != "FAIL"))
         return mcp_ok(
@@ -665,19 +580,21 @@ class LunaMCPService:
                 fields={"required_role": TYPE1_REQUIRED_ROLE},
             )
 
-        target_session: SessionState | None = None
-        if session_id:
-            try:
-                target_session = self.session_storage.get(session_id)
-            except ValueError as err:
-                return mcp_error("INVALID_SESSION_ID", str(err), dlp=self.dlp)
-            if target_session is None:
-                return mcp_error("NOT_FOUND", f"Fail-Closed: Session '{session_id}' does not exist.", dlp=self.dlp)
+        try:
+            outcome = VerificationService(session_storage=self.session_storage, dlp=self.dlp, actor="MCPAdapter").verify_baseline(
+                target_dir,
+                baseline_object_id(target_dir, self.guard.workspace_root),
+                wiring.make_guard(wiring.make_approver(self.guard.workspace_root)),
+                session_id=session_id,
+                baseline_file=self.guard.workspace_root / ".luna" / "test_baseline.json",
+                entry_point="mcp",
+            )
+        except InvalidSessionIdError as err:
+            return mcp_error("INVALID_SESSION_ID", str(err), dlp=self.dlp)
+        except NotFoundError as err:
+            return mcp_error("NOT_FOUND", str(err), dlp=self.dlp)
 
-        test_dir_id = baseline_object_id(target_dir, self.guard.workspace_root)
-        stored = self._load_stored_baseline(target_session)
-
-        if not stored or not stored.get("suite_hash"):
+        if outcome.status == MISSING_BASELINE:
             self._emit_invocation("luna_verify_tests", session_id, ok=False)
             return mcp_error(
                 "MISSING_BASELINE",
@@ -685,78 +602,19 @@ class LunaMCPService:
                 hint="Report to the Owner that a signed baseline is needed (CLI `luna verify-tests snapshot`).",
                 dlp=self.dlp,
             )
-
-        raw_files_map = stored.get("files_map")
-        stored_map: dict[str, str] = raw_files_map if isinstance(raw_files_map, dict) else {}
-        signature_check = check_baseline_signature(
-            wiring.make_guard(wiring.make_approver(self.guard.workspace_root)),
-            test_dir_id,
-            str(stored.get("suite_hash")),
-            stored_map,
-            stored.get("signature"),
-            entry_point="mcp",
-        )
-        if signature_check.status != BASELINE_OK:
-            if target_session is not None:
-                record_gate_result(
-                    target_session,
-                    "Test_Integrity_Gate",
-                    {"passed": False, "baseline_status": signature_check.status, "denial_reason": signature_check.denial_reason},
-                    verdict="FAIL",
-                    sink=functools.partial(self.session_storage.append_event, target_session.session_id),
-                )
-                self.session_storage.save(target_session)
+        if outcome.result is None:
+            denial = outcome.signature.denial_reason if outcome.signature is not None else None
             self._emit_invocation("luna_verify_tests", session_id, ok=False)
             return mcp_error(
-                signature_check.status,
-                f"Test baseline rejected: {signature_check.status} ({signature_check.denial_reason}).",
+                outcome.status,
+                f"Test baseline rejected: {outcome.status} ({denial}).",
                 hint="Report to the Owner; only a human approver can re-sign the baseline.",
                 dlp=self.dlp,
-                fields={"denial_reason": signature_check.denial_reason},
+                fields={"denial_reason": denial},
             )
 
-        check = TestIntegrityGuard.verify(target_dir, str(stored.get("suite_hash")), expected_file_map=stored_map)
-        if target_session is not None:
-            record_gate_result(
-                target_session,
-                "Test_Integrity_Gate",
-                {
-                    "passed": check.is_valid,
-                    "expected_hash": check.expected_hash,
-                    "actual_hash": check.actual_hash,
-                    "tampered_files": check.tampered_files,
-                    "key_fingerprint": signature_check.key_fingerprint,
-                },
-                verdict="PASS" if check.is_valid else "FAIL",
-                sink=functools.partial(self.session_storage.append_event, target_session.session_id),
-            )
-            target_session.log_action(
-                "MCPAdapter",
-                "TEST_INTEGRITY_VERIFIED",
-                {"is_valid": check.is_valid, "tampered_count": len(check.tampered_files)},
-            )
-            self.session_storage.save(target_session)
-
-        self._emit_invocation("luna_verify_tests", session_id, ok=check.is_valid)
-        return mcp_ok(check.model_dump(mode="json"), self.dlp)
-
-    def _load_stored_baseline(self, target_session: SessionState | None) -> dict[str, Any] | None:
-        """Signed baseline from the session artifacts, or from `.luna/test_baseline.json` without a session."""
-        if target_session is not None:
-            if not target_session.artifacts.get("baseline_test_suite_hash"):
-                return None
-            return {
-                "suite_hash": target_session.artifacts.get("baseline_test_suite_hash"),
-                "files_map": target_session.artifacts.get("baseline_test_files_map") or {},
-                "signature": target_session.artifacts.get("baseline_test_signature"),
-            }
-        default_file = self.guard.workspace_root / ".luna" / "test_baseline.json"
-        if not default_file.is_file():
-            return None
-        try:
-            return json.loads(default_file.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            return {"suite_hash": "", "signature": None}
+        self._emit_invocation("luna_verify_tests", session_id, ok=outcome.result.is_valid)
+        return mcp_ok(outcome.result.model_dump(mode="json"), self.dlp)
 
     # ------------------------------------------------------------------
     # Tool 8: luna_kb_search (strictly read-only 4-Tier System Judgment KB)

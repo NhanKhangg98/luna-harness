@@ -76,6 +76,12 @@ class InvalidInputError(LunaError, ValueError):
     code: ClassVar[str] = "VALIDATION_ERROR"
 
 
+class InvalidSessionIdError(InvalidInputError):
+    """A session id that fails `validate_session_id` (path-traversal guard C7)."""
+
+    code: ClassVar[str] = "INVALID_SESSION_ID"
+
+
 class NotFoundError(LunaError, LookupError):
     """A ticket or session that the operation needs does not exist (Requirement 20.2)."""
 
@@ -116,6 +122,7 @@ __all__ = [
     "HumanApprovalRequiredError",
     "InternalStateError",
     "InvalidInputError",
+    "InvalidSessionIdError",
     "LLMProviderRequiredError",
     "NotFoundError",
     "LunaError",

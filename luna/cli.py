@@ -1,7 +1,6 @@
 """Typer CLI Entrypoint for Luna Harness."""
 
 import asyncio
-import functools
 import json
 import os
 import sys
@@ -44,6 +43,8 @@ from luna.adapters.llm.gemini import GeminiProvider
 from luna.adapters.llm.tiering import ModelTierRegistry
 from luna.agents import BusinessQAAgent, RedTeamHackerAgent
 from luna.agents.delivery_manager import DeliveryManager
+from luna.application.intake import IntakeService
+from luna.application.verification import MISSING_BASELINE, VerificationService
 from luna.capability import (
     CapabilityManifest,
     CapabilityRegistry,
@@ -53,24 +54,19 @@ from luna.capability import (
     validate_capability_id,
 )
 from luna.core.errors import HumanApprovalRequiredError
-from luna.core.gates import record_gate_result
-from luna.core.persistence import SessionStorage, atomic_write_text, create_session_event_bus
+from luna.core.persistence import SessionStorage, create_session_event_bus
 from luna.core.ports.approver import ApproverUnavailableError
 from luna.core.ports.llm import BaseLLMProvider
-from luna.core.rework import HITLAction, HITLCheckpoint, ReworkCircuitBreaker, ReworkRoundRecord
+from luna.core.rework import HITLAction, ReworkCircuitBreaker, ReworkRoundRecord
 from luna.core.security.approval_requests import session_approval_request, session_is_type1_pending
 from luna.core.security.dlp import ZeroTrustDLP, sanitize_data
 from luna.core.security.test_integrity import (
     APPROVER_KEY_NOT_REGISTERED,
     BASELINE_OK,
     TAMPERED_BASELINE,
-    TestIntegrityGuard,
     baseline_object_id,
-    baseline_request,
-    check_baseline_signature,
-    sign_baseline,
 )
-from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
+from luna.core.state import PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.tasks import TaskExecutionRecord
 from luna.core.tickets import TicketManager
 from luna.execution import (
@@ -90,7 +86,7 @@ from luna.flywheel import (
 from luna.phases.b0_intake.analyzer import IntakeAnalyzer
 from luna.phases.b0_intake.models import IntakeAnalysisResult
 from luna.phases.b0_planning.models import PlanningSpec
-from luna.phases.b5_breaker import BreakerReport, SASTScanner
+from luna.phases.b5_breaker import SASTScanner
 from luna.settings import LunaSettings, describe_validation_error, reveal
 from luna.settings_context import session_storage, ticket_storage
 
@@ -460,39 +456,8 @@ def intake(
         raise typer.Exit(code=exit_code)
 
 
-def _apply_self_eval_outcome(session: SessionState, result: IntakeAnalysisResult, threshold: float) -> None:
-    """`luna evaluate`: PASS stops at the unverified self-evaluated HITL checkpoint; FAIL fails the session."""
-    if result.verdict.value == "PASS":
-        checkpoint = HITLCheckpoint(
-            checkpoint_id=f"intake-self-eval-{session.session_id}",
-            phase=PhaseName.INTAKE.value,
-            gate_type="intake_self_evaluated",
-            title="B0 Intake Self-Evaluated (Unverified) — Chờ Owner Xác Nhận",
-            description=(
-                f"Phiên '{session.session_id}' đạt {result.weighted_score:.2f}/{threshold:.2f} qua `luna evaluate` "
-                "(chưa qua Blind Reviewer độc lập). Dừng tại HITL_PENDING — chỉ mở khóa Gate 2 sau khi Owner xác nhận "
-                "hoặc chạy `luna run` qua Blind Reviewer."
-            ),
-        )
-        session.status = PipelineStatus.HITL_PENDING
-        session.pending_checkpoint = checkpoint.model_dump()
-    elif result.verdict.value == "FAIL":
-        session.status = PipelineStatus.FAILED
-        session.pending_checkpoint = None
-    else:
-        session.status = PipelineStatus.RUNNING
-        session.pending_checkpoint = None
-
-
-def _carry_existing_revision(storage: SessionStorage, session: SessionState) -> None:
-    """Overwriting an existing session on purpose: adopt its current revision so the save is accepted."""
-    existing_session = storage.get(session.session_id)
-    if existing_session is not None:
-        session.revision = existing_session.revision
-
-
 @app.command()
-def evaluate(  # noqa: PLR0915  # listed in complexity-baseline.json
+def evaluate(  # listed in complexity-baseline.json
     payload: str = typer.Argument(
         ...,
         help="Chuỗi JSON hoặc đường dẫn file .json chứa dữ liệu trích xuất 6 chiều từ Antigravity/Native Agent",
@@ -531,7 +496,6 @@ def evaluate(  # noqa: PLR0915  # listed in complexity-baseline.json
     ),
 ) -> None:
     """Tính toán tất định điểm Readiness Gate từ dữ liệu trích xuất của Antigravity (0 cần API Key)."""
-    import json
     print_banner()
 
     # Read from file or raw JSON string
@@ -548,69 +512,29 @@ def evaluate(  # noqa: PLR0915  # listed in complexity-baseline.json
         console.print(f"[red]❌ Dữ liệu đầu vào không hợp lệ với schema IntakeAnalysisResult: {err}[/red]")
         raise typer.Exit(code=1) from err
 
-    storage = session_storage()
-    dlp = ZeroTrustDLP()
-    clean_topic = dlp.sanitize(extracted_result.topic).clean_text or "Untitled Intake"
-    session = SessionState(title=clean_topic)
-    if session_id:
-        session.session_id = session_id
-
-    ticket_manager: TicketManager | None = None
-    if ticket:
-        ticket_manager = TicketManager(storage=ticket_storage(), session_storage=storage)
-        try:
-            bound_cr = ticket_manager.bind_session(
-                ticket,
-                session.session_id,
-                supersede_session_id=supersede,
-                reason=supersede_reason,
-                actor="NativeScaffold",
-            )
-            session.ticket_id = bound_cr.ticket_id
-            if supersede:
-                session.parent_session_id = supersede.strip()
-        except ValueError as err:
-            console.print(f"[bold red]🛑 {err}[/bold red]")
-            raise typer.Exit(code=1) from None
-
-    # Deliberate overwrite of an existing session: carry its current revision, read after
-    # bind_session (which may itself save the session) (task 7.4).
-    _carry_existing_revision(storage, session)
-
-    event_bus = create_session_event_bus(storage, lambda: session.session_id)
-    event_bus.subscribe(console_event_listener)
-
-    analyzer = IntakeAnalyzer(event_bus=event_bus, threshold=threshold)
-
-    # DETERMINISTIC RE-CALCULATION ONLY (NO LLM CALL):
-    result = analyzer.evaluate_verdict_sync(extracted_result, session_id=session.session_id)
+    # Scoring, labelling and persistence live in IntakeService (Requirement 20.1); no model is called.
+    service = IntakeService(
+        session_storage=session_storage(),
+        ticket_storage=ticket_storage() if ticket else None,
+        actor="NativeScaffold",
+    )
+    try:
+        evaluation = service.evaluate(
+            extracted_result,
+            session_id=session_id,
+            threshold=threshold,
+            ticket_id=ticket,
+            supersede_session_id=supersede,
+            supersede_reason=supersede_reason,
+            listeners=(console_event_listener,),
+        )
+    except ValueError as err:  # refused CR binding or an invalid session id
+        console.print(f"[bold red]🛑 {err}[/bold red]")
+        raise typer.Exit(code=1) from None
+    result, session = evaluation.result, evaluation.session
 
     display_intake_result(result)
-
-    # Update and persist session with explicit SELF_EVALUATED trust label (CR-002)
-    session.trust_level = SessionTrustLevel.SELF_EVALUATED
-    session.artifacts["intake_analysis"] = sanitize_data(result.model_dump())  # 8.1: DLP before storing
-    session.gate_results["Readiness_Gate_6Dim"] = {
-        "score": result.weighted_score,
-        "verdict": result.verdict.value,
-        "threshold": threshold,
-        "trust_level": SessionTrustLevel.SELF_EVALUATED.value,
-        "verified": False,
-    }
-    _apply_self_eval_outcome(session, result, threshold)
-
-    session.log_action(
-        "NativeScaffold",
-        "B0_EVALUATED_DETERMINISTICALLY",
-        {
-            "verdict": result.verdict.value,
-            "score": result.weighted_score,
-            "trust_level": session.trust_level.value,
-            "verified": False,
-        },
-    )
-    saved_path = storage.save(session)
-    console.print(f"[dim]📁 Đã lưu trạng thái phiên: {session.session_id} ([bold]{saved_path}[/bold])[/dim]")
+    console.print(f"[dim]📁 Đã lưu trạng thái phiên: {session.session_id} ([bold]{evaluation.saved_path}[/bold])[/dim]")
     console.print(
         "[bold yellow]⚠️ Nhãn tin cậy: SELF-EVALUATED / UNVERIFIED "
         "(không ngang hàng Blind Reviewer của DeliveryManager).[/bold yellow]"
@@ -1432,13 +1356,6 @@ def _load_existing_session_or_exit(session_id: str) -> tuple[SessionStorage, Ses
     return storage, existing
 
 
-def _dlp_sanitize_data(value, dlp: ZeroTrustDLP):
-    """Recursively DLP-sanitizes string fields before persisting reports into SessionState.
-
-    Kept as a name for existing callers; delegates to the core `sanitize_data` (D14)."""
-    return sanitize_data(value, dlp)
-
-
 @app.command("break")
 def break_command(
     file_path: Path = typer.Argument(..., help="Đường dẫn file Python cần chạy kiểm thử phá hoại (Adversarial QA)"),
@@ -1461,51 +1378,27 @@ def break_command(
             console.print(f"[red]❌ File không tồn tại: {file_path}[/red]")
         raise typer.Exit(code=1)
 
-    target_storage: SessionStorage | None = None
-    target_session: SessionState | None = None
     if session_id:
-        target_storage, target_session = _load_existing_session_or_exit(session_id)
+        _load_existing_session_or_exit(session_id)  # fail closed with a clear message before scanning
 
     if not json_output:
         console.print(f"[bold cyan]🔨 Đang khởi chạy QA Lead Breaker để phân tích SAST file: [white]{file_path.name}[/white]...[/bold cyan]")
 
-    sast_findings = SASTScanner.scan_file(file_path)
+    # Scan, score and session attachment live in VerificationService (Requirement 20.1).
+    outcome = VerificationService(session_storage=session_storage(), actor="BreakerCLI").sast_scan(
+        file_path, threshold=threshold, session_id=session_id
+    )
+    report, sast_findings = outcome.report, outcome.findings
+    critical_count, high_count = report.sast_critical_count, report.sast_high_count
     rules_checked = SASTScanner.rules_checked()
     rule_groups = SASTScanner.rule_groups()
     groups_text = ", ".join(f"{name}: {count}" for name, count in rule_groups.items())
 
-    # Single Source of Truth deterministic scoring (M-03)
-    score, verdict, critical_count, high_count, _ = SASTScanner.calculate_robustness_score(
-        sast_findings,
-        threshold=threshold,
-    )
-
-    report = BreakerReport(
-        target_name=file_path.stem,
-        fuzz_cases_total=0,
-        fuzz_cases_passed=0,
-        fuzz_cases_failed=0,
-        sast_findings=sast_findings,
-        sast_critical_count=critical_count,
-        sast_high_count=high_count,
-        robustness_score=score,
-        verdict=verdict,
-        summary=f"SAST phát hiện {len(sast_findings)} lỗ hổng ({critical_count} Critical, {high_count} High).",
-    )
-
     if not json_output:
         _print_breaker_report(report, sast_findings, threshold=threshold, rules_checked=rules_checked, groups_text=groups_text)
         _print_sast_findings(sast_findings, rules_checked=rules_checked, groups_text=groups_text)
-
-    if target_storage and target_session:
-        _attach_breaker_report(
-            target_storage,
-            target_session,
-            report,
-            target_name=file_path.name,
-            threshold=threshold,
-            json_output=json_output,
-        )
+        if outcome.session is not None:
+            console.print(f"[green]📎 Đã đính kèm breaker_report vào phiên {outcome.session.session_id}[/green]")
 
     if save_report:
         save_report.parent.mkdir(parents=True, exist_ok=True)
@@ -1558,36 +1451,6 @@ def _print_sast_findings(sast_findings, *, rules_checked: int, groups_text: str)
             f.recommendation,
         )
     console.print(table)
-
-
-def _attach_breaker_report(
-    storage: SessionStorage,
-    session: SessionState,
-    report,
-    *,
-    target_name: str,
-    threshold: float,
-    json_output: bool,
-) -> None:
-    """Stores the breaker report in the session, records the gate result and saves the session."""
-    session.artifacts["breaker_report"] = _dlp_sanitize_data(report.model_dump(), ZeroTrustDLP())
-    record_gate_result(
-        session,
-        "Adversarial_Breaker_Gate",
-        {"score": report.robustness_score, "threshold": threshold, "target": target_name},
-        verdict=report.verdict,
-        score=report.robustness_score,
-        threshold=threshold,
-        sink=functools.partial(storage.append_event, session.session_id),
-    )
-    session.log_action(
-        "BreakerCLI",
-        "BREAKER_REPORT_ATTACHED",
-        {"target": target_name, "score": report.robustness_score, "verdict": report.verdict},
-    )
-    saved_path = storage.save(session)
-    if not json_output:
-        console.print(f"[green]📎 Đã đính kèm breaker_report vào phiên {session.session_id} ({saved_path})[/green]")
 
 
 def _print_breaker_report(report, findings, *, threshold: float, rules_checked: int, groups_text: str) -> None:
@@ -1644,46 +1507,31 @@ def verify_tests_command(
         console.print(f"[red]❌ Thư mục test không tồn tại: {test_dir}[/red]")
         raise typer.Exit(code=1)
 
-    target_storage: SessionStorage | None = None
-    target_session: SessionState | None = None
     if session_id:
-        target_storage, target_session = _load_existing_session_or_exit(session_id)
+        _load_existing_session_or_exit(session_id)  # fail closed with a clear message
 
     test_dir_id = baseline_object_id(test_dir)
+    service = VerificationService(session_storage=session_storage(), actor="TestIntegrityCLI")
 
     if normalized_action == "snapshot":
-        _snapshot_signed_baseline(test_dir, test_dir_id, target_storage, target_session, baseline_file)
+        _snapshot_signed_baseline(service, test_dir, test_dir_id, session_id, baseline_file)
         return
 
     # Action: verify — only a signed baseline counts (D10).
-    stored = _load_stored_baseline(target_session, baseline_file, test_dir_id)
-    if not stored or not stored.get("suite_hash"):
+    outcome = service.verify_baseline(
+        test_dir, test_dir_id, wiring.make_guard(wiring.make_approver()), session_id=session_id, baseline_file=baseline_file
+    )
+    if outcome.status == MISSING_BASELINE:
+        detail = f" ({outcome.detail})" if outcome.detail else ""
         console.print(
-            "[red]❌ Fail-closed: Chưa có baseline đã ký để đối chiếu. "
+            "[red]❌ Fail-closed: Chưa có baseline đã ký để đối chiếu" + escape(detail) + ". "
             "Người duyệt chạy `luna verify-tests snapshot <dir>` trước (cần passphrase).[/red]"
         )
         raise typer.Exit(code=1)
+    if outcome.status != BASELINE_OK or outcome.result is None or outcome.signature is None:
+        _reject_baseline(outcome.signature)
 
-    raw_files_map = stored.get("files_map")
-    stored_map: dict[str, str] = raw_files_map if isinstance(raw_files_map, dict) else {}
-    check = check_baseline_signature(
-        wiring.make_guard(wiring.make_approver()),
-        test_dir_id,
-        str(stored.get("suite_hash")),
-        stored_map,
-        stored.get("signature"),
-    )
-    if check.status != BASELINE_OK:
-        _reject_baseline(check, target_storage, target_session)
-
-    result = TestIntegrityGuard.verify(
-        test_dir=test_dir,
-        expected_hash=str(stored.get("suite_hash")),
-        expected_file_map=stored_map,
-    )
-    if target_storage and target_session:
-        _record_integrity_verdict(result, check, target_storage, target_session)
-
+    result, check = outcome.result, outcome.signature
     if result.is_valid:
         console.print(f"[bold green]{result.message}[/bold green]")
         console.print(f"  • SHA-256: [cyan]{result.actual_hash}[/cyan] | Baseline ký bởi {check.approver_label} ({check.key_fingerprint})")
@@ -1698,18 +1546,18 @@ def verify_tests_command(
 
 
 def _snapshot_signed_baseline(
-    test_dir: Path,
-    test_dir_id: str,
-    target_storage: SessionStorage | None,
-    target_session: SessionState | None,
-    baseline_file: Path,
+    service: VerificationService, test_dir: Path, test_dir_id: str, session_id: str | None, baseline_file: Path
 ) -> None:
-    """`verify-tests snapshot`: hash the suite, have the approver sign it, store it (session or file)."""
-    suite_hash = TestIntegrityGuard.compute_suite_hash(test_dir)
-    file_map = TestIntegrityGuard.get_test_files_map(test_dir)
-    print_approval_request(baseline_request(test_dir_id, suite_hash, file_map))
+    """`verify-tests snapshot`: the approver signs the suite hash; the service stores it (session or file)."""
     try:
-        signature = sign_baseline(wiring.make_approver(), test_dir_id, suite_hash, file_map)
+        signed = service.snapshot_baseline(
+            test_dir,
+            test_dir_id,
+            wiring.make_approver(),
+            session_id=session_id,
+            baseline_file=baseline_file,
+            announce=print_approval_request,
+        )
     except (ApproverUnavailableError, OSError, ValueError) as err:
         detail = getattr(err, "message", str(err))
         console.print(
@@ -1719,109 +1567,34 @@ def _snapshot_signed_baseline(
             highlight=False,
         )
         raise typer.Exit(code=1) from None
-    fingerprint = signature.payload.key_fingerprint
-    signature_data = signature.model_dump(mode="json")
-    if target_storage and target_session:
-        target_session.artifacts["baseline_test_dir"] = test_dir_id
-        target_session.artifacts["baseline_test_suite_hash"] = suite_hash
-        target_session.artifacts["baseline_test_files_map"] = file_map
-        target_session.artifacts["baseline_test_signature"] = signature_data
-        target_session.log_action(
-            "TestIntegrityCLI",
-            "TEST_INTEGRITY_SNAPSHOT_SIGNED",
-            {"test_dir": test_dir_id, "suite_hash": suite_hash, "file_count": len(file_map), "key_fingerprint": fingerprint},
-        )
-        saved_path = target_storage.save(target_session)
+    count = len(signed.files_map)
+    if signed.session is not None:
         console.print(
-            f"[green]🔒 Đã ký baseline SHA-256 ({len(file_map)} file test) vào phiên {target_session.session_id}:[/green] [bold]{suite_hash}[/bold]\n"
-            f"[dim]   Key_Fingerprint: {fingerprint} | File phiên: {saved_path}[/dim]"
+            f"[green]🔒 Đã ký baseline SHA-256 ({count} file test) vào phiên {signed.session.session_id}:[/green] [bold]{signed.suite_hash}[/bold]\n"
+            f"[dim]   Key_Fingerprint: {signed.key_fingerprint} | File phiên: {signed.saved_to}[/dim]"
         )
         return
-    baseline_payload = {
-        "test_dir": test_dir_id,
-        "suite_hash": suite_hash,
-        "files_map": file_map,
-        "signature": signature_data,
-        "audit": {"key_fingerprint": fingerprint, "signed_at": signature.payload.issued_at},
-    }
-    atomic_write_text(baseline_file, json.dumps(baseline_payload, indent=2, ensure_ascii=False))
     console.print(
-        f"[green]🔒 Đã ký baseline SHA-256 ({len(file_map)} file test):[/green] [bold]{suite_hash}[/bold]\n"
-        f"[dim]   Key_Fingerprint: {fingerprint} | Lưu tại: {baseline_file.resolve()}[/dim]"
+        f"[green]🔒 Đã ký baseline SHA-256 ({count} file test):[/green] [bold]{signed.suite_hash}[/bold]\n"
+        f"[dim]   Key_Fingerprint: {signed.key_fingerprint} | Lưu tại: {signed.saved_to.resolve()}[/dim]"
     )
 
 
-def _load_stored_baseline(
-    target_session: SessionState | None, baseline_file: Path, test_dir_id: str
-) -> dict[str, Any] | None:
-    """Reads the stored baseline from the session artifacts, or from `baseline_file` without a session."""
-    if target_session:
-        if not target_session.artifacts.get("baseline_test_suite_hash"):
-            return None
-        return {
-            "test_dir": target_session.artifacts.get("baseline_test_dir", test_dir_id),
-            "suite_hash": target_session.artifacts.get("baseline_test_suite_hash"),
-            "files_map": target_session.artifacts.get("baseline_test_files_map") or {},
-            "signature": target_session.artifacts.get("baseline_test_signature"),
-        }
-    if not baseline_file.is_file():
-        return None
-    try:
-        return json.loads(baseline_file.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as err:
-        console.print(f"[red]❌ Không đọc được file baseline {baseline_file}: {err}[/red]")
-        raise typer.Exit(code=1) from None
-
-
-def _reject_baseline(check, target_storage: SessionStorage | None, target_session: SessionState | None) -> NoReturn:
-    """Records a failed Test_Integrity_Gate for an unsigned or altered baseline, prints why, and exits 1."""
-    if target_storage and target_session:
-        record_gate_result(
-            target_session,
-            "Test_Integrity_Gate",
-            {"passed": False, "baseline_status": check.status, "denial_reason": check.denial_reason},
-            verdict="FAIL",
-            sink=functools.partial(target_storage.append_event, target_session.session_id),
-        )
-        target_session.log_action(
-            "TestIntegrityCLI", "TEST_INTEGRITY_BASELINE_REJECTED", {"status": check.status, "reason": check.denial_reason}
-        )
-        target_storage.save(target_session)
-    if check.status == APPROVER_KEY_NOT_REGISTERED:
+def _reject_baseline(check) -> NoReturn:
+    """Prints why an unsigned or altered baseline was refused (the gate result is already stored) and exits 1."""
+    status = check.status if check is not None else TAMPERED_BASELINE
+    reason = check.denial_reason if check is not None else ""
+    if status == APPROVER_KEY_NOT_REGISTERED:
         console.print(
             f"[bold red]🛑 {APPROVER_KEY_NOT_REGISTERED}: không có khoá công khai đã đăng ký khớp chữ ký Baseline "
-            f"({check.denial_reason}). Không kiểm được nên không có PASS. Kiểm luna-approvers.json.[/bold red]"
+            f"({reason}). Không kiểm được nên không có PASS. Kiểm luna-approvers.json.[/bold red]"
         )
     else:
         console.print(
             f"[bold red]🛑 {TAMPERED_BASELINE}: Baseline thiếu chữ ký, chữ ký sai hoặc nội dung đã bị sửa "
-            f"({check.denial_reason}).[/bold red]"
+            f"({reason}).[/bold red]"
         )
     raise typer.Exit(code=1)
-
-
-def _record_integrity_verdict(result, check, target_storage: SessionStorage, target_session: SessionState) -> None:
-    """Records the Test_Integrity_Gate result of a `verify` run in the session and saves it."""
-    record_gate_result(
-        target_session,
-        "Test_Integrity_Gate",
-        {
-            "passed": result.is_valid,
-            "expected_hash": result.expected_hash,
-            "actual_hash": result.actual_hash,
-            "tampered_files": result.tampered_files,
-            "key_fingerprint": check.key_fingerprint,
-        },
-        verdict="PASS" if result.is_valid else "FAIL",
-        sink=functools.partial(target_storage.append_event, target_session.session_id),
-    )
-    target_session.log_action(
-        "TestIntegrityCLI",
-        "TEST_INTEGRITY_VERIFIED",
-        {"passed": result.is_valid, "actual_hash": result.actual_hash, "key_fingerprint": check.key_fingerprint},
-    )
-    target_storage.save(target_session)
-
 
 def _print_live_defects(report) -> None:
     """`test-live`: table of the scenarios that failed or broke the server."""
@@ -1863,10 +1636,9 @@ def test_live_command(  # noqa: PLR0915  # listed in complexity-baseline.json
 ) -> None:
     """Khởi chạy Live Service Sandbox, quét OpenAPI, tập kích bằng Business QA & Red Team Hacker."""
     print_banner()
-    target_storage: SessionStorage | None = None
     target_session: SessionState | None = None
     if session_id:
-        target_storage, target_session = _load_existing_session_or_exit(session_id)
+        _, target_session = _load_existing_session_or_exit(session_id)
 
     console.print(f"[bold cyan]🚀 Đang khởi động môi trường Live Execution Sandbox ({sandbox}) cho mục tiêu: [bold white]{entrypoint}[/bold white]...[/bold cyan]")
 
@@ -1952,29 +1724,10 @@ def test_live_command(  # noqa: PLR0915  # listed in complexity-baseline.json
 
         _print_live_defects(report)
 
-        if target_storage and target_session:
-            target_session.artifacts["live_execution_report"] = _dlp_sanitize_data(report.model_dump(), dlp)
-            record_gate_result(
-                target_session,
-                "Live_Execution_Gate",
-                {
-                    "score": report.overall_score,
-                    "threshold": threshold,
-                    "target": entrypoint,
-                    "unhandled_500_errors": report.unhandled_500_errors,
-                    "network_errors": report.network_errors,
-                },
-                verdict=report.verdict,
-                score=report.overall_score,
-                threshold=threshold,
-                sink=functools.partial(target_storage.append_event, target_session.session_id),
+        if target_session is not None:
+            saved_path = VerificationService(session_storage=session_storage(), dlp=dlp, actor="LiveExecutionCLI").attach_live_report(
+                target_session, report, target=entrypoint, threshold=threshold
             )
-            target_session.log_action(
-                "LiveExecutionCLI",
-                "LIVE_EXECUTION_REPORT_ATTACHED",
-                {"target": entrypoint, "score": report.overall_score, "verdict": report.verdict},
-            )
-            saved_path = target_storage.save(target_session)
             console.print(f"[green]📎 Đã đính kèm live_execution_report vào phiên {target_session.session_id} ({saved_path})[/green]")
 
         if save_report:

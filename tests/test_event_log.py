@@ -365,7 +365,11 @@ def test_cli_has_no_manual_event_log_subscription() -> None:
     calls = re.findall(r"subscribe\((.*)\)", src)
     assert calls, "expected console subscriptions to remain"
     assert not [c for c in calls if "append_event" in c or "_storage_event_listener" in c]
-    assert src.count("create_session_event_bus(") >= 7
+    # cũ → mới (task 25.3): cũ ≥ 7 lần trong cli.py; mới `luna evaluate` dựng bus trong IntakeService
+    # (luna/application/intake.py), nên cli.py còn 6 và service phải có lời gọi của nó.
+    assert src.count("create_session_event_bus(") >= 6
+    service_src = (Path(__file__).resolve().parent.parent / "luna" / "application" / "intake.py").read_text(encoding="utf-8")
+    assert "create_session_event_bus(" in service_src
 
 
 def test_shared_bus_factory_persists_published_events(tmp_path: Path) -> None:

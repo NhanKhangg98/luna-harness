@@ -66,9 +66,11 @@ def test_sanitize_data_handles_nested_structures() -> None:
     assert secret not in model.model_dump_json()
 
 
-def test_legacy_helpers_delegate_to_core(monkeypatch) -> None:
+def test_legacy_helpers_delegate_to_core(monkeypatch, tmp_path: Path) -> None:
+    # cũ → mới (task 25.3): cũ kiểm `cli._dlp_sanitize_data` và `sanitize_for_mcp` cùng gọi lõi; mới
+    # `cli._dlp_sanitize_data` đã bỏ vì báo cáo được lưu qua VerificationService, nên kiểm service gọi lõi.
     import luna.adapters.mcp.security as mcp_security
-    from luna import cli
+    from luna.application import verification
 
     calls: list[str] = []
 
@@ -76,11 +78,30 @@ def test_legacy_helpers_delegate_to_core(monkeypatch) -> None:
         calls.append("core")
         return "CLEANED"
 
-    monkeypatch.setattr(cli, "sanitize_data", spy)
+    monkeypatch.setattr(verification, "sanitize_data", spy)
     monkeypatch.setattr(mcp_security, "sanitize_data", spy)
-    assert cli._dlp_sanitize_data({"x": "y"}, ZeroTrustDLP()) == "CLEANED"
     assert mcp_security.sanitize_for_mcp(["y"], ZeroTrustDLP()) == "CLEANED"
+
+    class _Report:
+        overall_score, unhandled_500_errors, network_errors, verdict = 4.0, 0, 0, "PASS"
+
+        def model_dump(self):
+            return {"x": "y"}
+
+    from luna.core.persistence import SessionStorage
+    from luna.core.state import SessionState
+
+    storage = SessionStorage(tmp_path)
+    session = SessionState(session_id="dlp-legacy", title="t")
+    storage.save(session)
+    verification.VerificationService(session_storage=storage, actor="t").attach_live_report(
+        session, _Report(), target="x", threshold=3.5
+    )
+    assert session.artifacts["live_execution_report"] == "CLEANED"
     assert calls == ["core", "core"]
+    from luna import cli
+
+    assert not hasattr(cli, "_dlp_sanitize_data")
 
 
 # ---- 11.2: Property 11 ------------------------------------------------------------------
