@@ -76,11 +76,14 @@ def test_noqa_on_new_function_does_not_hide_it(tmp_path: Path) -> None:
     assert ratchet.compare(found, BASE, LIMIT), "a `# noqa` must not let a new function through"
 
 
-def test_script_passes_on_the_repository_tree() -> None:
+def test_repo_passes_ratchet_against_committed_baseline() -> None:
+    # cũ → mới (task 28.1): cũ tên `test_script_passes_on_the_repository_tree`; nội dung giữ nguyên, đổi tên theo tasks.md.
+    # Chạy script bằng tiến trình con trên cây làm việc: không hàm nào trong complexity-baseline.json tăng so với 9ed70d2.
     proc = subprocess.run(
         [sys.executable, str(SCRIPT)], cwd=REPO, capture_output=True, text=True, check=False, encoding="utf-8"
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "complexity ratchet: ok" in proc.stdout
 
 
 # ---- baseline file (18.2) ---------------------------------------------------------------
