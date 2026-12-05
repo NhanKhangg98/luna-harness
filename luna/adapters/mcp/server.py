@@ -826,6 +826,7 @@ def create_mcp_server(
     sessions_dir: Path | None = None,
     tickets_dir: Path | None = None,
     kb_path: Path | None = None,
+    settings: LunaSettings | None = None,
 ) -> Any:
     """Creates a configured FastMCP server exposing exactly 8 Luna Governance/Verification tools."""
     FastMCP = _import_fastmcp()
@@ -836,6 +837,7 @@ def create_mcp_server(
         sessions_dir=sessions_dir,
         tickets_dir=tickets_dir,
         kb_path=kb_path,
+        settings=settings,
     )
 
     mcp = FastMCP(
@@ -1036,6 +1038,7 @@ def run_stdio_server(
     *,
     allow_exec: bool = False,
     watchdog_timeout: float = 60.0,
+    settings: LunaSettings | None = None,
 ) -> None:
     """Starts the Luna MCP Server on stdio transport (logs strictly to stderr, zero stdout noise)."""
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING, force=True)
@@ -1043,5 +1046,6 @@ def run_stdio_server(
         workspace_root=workspace_root,
         allow_exec=allow_exec,
         watchdog_timeout=watchdog_timeout,
+        settings=settings,
     )
     server.run(transport="stdio")

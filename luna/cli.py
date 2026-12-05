@@ -93,7 +93,7 @@ from luna.phases.b0_intake.analyzer import IntakeAnalyzer
 from luna.phases.b0_intake.models import IntakeAnalysisResult
 from luna.phases.b0_planning.models import PlanningSpec
 from luna.phases.b5_breaker import BreakerReport, SASTScanner
-from luna.settings import reveal
+from luna.settings import LunaSettings, describe_validation_error, reveal
 
 load_dotenv()
 
@@ -125,6 +125,24 @@ mcp_app = typer.Typer(
     help="🔌 MCP Server Wrapper (stdio local) kết nối IDE Agents vào Control Plane của Luna (T-04/T-05).",
     add_completion=False,
 )
+
+
+@app.callback()
+def _load_settings(ctx: typer.Context) -> None:
+    # Loads Luna_Settings once per invocation (Requirement 19.3). An invalid value is reported by
+    # variable name and reason, and the CLI stops before the command runs. No docstring: it would
+    # replace the application help text.
+    try:
+        settings = LunaSettings()
+    except ValidationError as err:
+        console.print("[bold red]❌ Cấu hình không hợp lệ: lệnh không được chạy.[/bold red]")
+        for name, reason in describe_validation_error(err):
+            console.print(f"  • [bold]{name}[/bold]: {reason}", highlight=False, markup=True)
+        raise typer.Exit(code=1) from None
+    settings_context.activate(settings)
+    ctx.call_on_close(lambda: settings_context.activate(None))
+
+
 app.add_typer(task_app, name="task")
 app.add_typer(cr_app, name="cr")
 app.add_typer(bug_app, name="bug")
@@ -161,6 +179,7 @@ def mcp_serve_command(
             workspace_root=workspace,
             allow_exec=allow_exec,
             watchdog_timeout=timeout,
+            settings=settings_context.current(),
         )
     except (RuntimeError, ValueError) as err:
         typer.echo(f"ERROR: {err}", err=True)

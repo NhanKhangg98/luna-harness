@@ -272,3 +272,133 @@ def test_settings_directories_reach_the_stores(tmp_path) -> None:
     settings = LunaSettings(luna_storage_dir=tmp_path / "s", luna_tickets_dir=tmp_path / "t")
     assert session_storage(settings).storage_dir == tmp_path / "s"
     assert ticket_storage(settings).tickets_dir == tmp_path / "t"
+
+
+# ---- 19.3 / task 24.3: invalid configuration stops the CLI before the command runs ---------------------
+def _valid_intake_payload(path: Path) -> Path:
+    import json
+
+    dims = ["scope_context", "business_flow", "data_validation", "integration_api", "security_nfr", "ui_behavior"]
+    payload = {
+        "topic": "cfg",
+        "dimensions": [
+            {"dimension_key": k, "dimension_name": k, "score": 4.2, "captured": ["c"], "gaps": []} for k in dims
+        ],
+        "weighted_score": 1.0,
+        "verdict": "FAIL",
+        "follow_up_questions": [],
+        "next_steps": [],
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+# name -> (argv builder, creates storage when it runs)
+def _commands(tmp_path: Path) -> dict[str, tuple[list[str], bool]]:
+    return {
+        "run": (["run", "Demo VietQR", "--offline-demo", "--session-id", "cfg-run"], True),
+        "intake": (["intake", "Xay API thanh toan", "--offline-demo", "--session-id", "cfg-intake"], True),
+        "evaluate": (["evaluate", str(_valid_intake_payload(tmp_path / "p.json")), "--session-id", "cfg-eval"], True),
+        "doctor": (["doctor"], True),
+        "version": (["version"], False),
+    }
+
+
+_INVALID_VALUES = [
+    ("LUNA_WATCHDOG_TIMEOUT", "abc", "valid number"),
+    ("LUNA_WATCHDOG_TIMEOUT", "0", "greater than 0"),
+    ("LUNA_WATCHDOG_TIMEOUT", "-5", "greater than 0"),
+    ("LUNA_SANDBOX_MODE", "kubernetes", "unknown sandbox mode"),
+    ("GEMINI_THINKING_LEVEL", "ultra", "unknown thinking level"),
+    ("LUNA_REVIEWER_THINKING_LEVEL", "ultra", "unknown thinking level"),
+]
+
+
+@pytest.mark.parametrize("command", ["run", "intake", "evaluate", "doctor", "version"])
+@pytest.mark.parametrize(("env_name", "bad", "reason"), _INVALID_VALUES)
+def test_invalid_config_prints_variable_and_reason_and_exits_before_command(
+    command: str, env_name: str, bad: str, reason: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from luna.cli import app
+
+    sessions, tickets = tmp_path / "sessions", tmp_path / "tickets"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(sessions))
+    monkeypatch.setenv("LUNA_TICKETS_DIR", str(tickets))
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-secret-must-not-print-0123456789")
+    argv, creates_storage = _commands(tmp_path)[command]
+
+    # control: the same command with a valid configuration does run (and creates its storage)
+    ok = CliRunner().invoke(app, argv)
+    assert "Cấu hình không hợp lệ" not in ok.output, ok.output
+    assert ok.exit_code in (0, 2), ok.output
+    assert sessions.exists() is creates_storage
+    for leftover in (sessions, tickets, tmp_path / ".luna"):
+        if leftover.exists():
+            import shutil
+
+            shutil.rmtree(leftover)
+
+    monkeypatch.setenv(env_name, bad)
+    res = CliRunner().invoke(app, argv)
+    assert res.exit_code == 1, res.output
+    assert env_name in res.output
+    assert reason in res.output.lower()
+    assert "AIza-secret-must-not-print" not in res.output
+    # nothing ran: no storage directory, no workspace folder
+    assert not sessions.exists()
+    assert not tickets.exists()
+    assert not (tmp_path / ".luna").exists()
+
+
+def test_every_invalid_variable_is_listed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from typer.testing import CliRunner
+
+    from luna.cli import app
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LUNA_WATCHDOG_TIMEOUT", "abc")
+    monkeypatch.setenv("LUNA_SANDBOX_MODE", "kubernetes")
+    res = CliRunner().invoke(app, ["version"])
+    assert res.exit_code == 1
+    assert "LUNA_WATCHDOG_TIMEOUT" in res.output and "LUNA_SANDBOX_MODE" in res.output
+
+
+def test_settings_are_active_during_a_command_and_released_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from luna.adapters.cli import settings_context
+    from luna.cli import app
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "first"))
+    assert CliRunner().invoke(app, ["doctor"]).exit_code == 0
+    assert settings_context._active is None
+    # a second invocation with a different environment must not see the first one's settings
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "second"))
+    assert CliRunner().invoke(app, ["doctor"]).exit_code == 0
+    assert (tmp_path / "second").exists()
+
+
+def test_describe_validation_error_never_includes_the_value() -> None:
+    from luna.settings import describe_validation_error
+
+    with pytest.raises(ValidationError) as info:
+        LunaSettings(luna_watchdog_timeout="very-secret-looking-text")
+    described = describe_validation_error(info.value)
+    assert [name for name, _ in described] == ["LUNA_WATCHDOG_TIMEOUT"]
+    assert "very-secret-looking-text" not in str(described)
+
+
+def test_help_still_works_with_a_valid_configuration() -> None:
+    from typer.testing import CliRunner
+
+    from luna.cli import app
+
+    res = CliRunner().invoke(app, ["--help"])
+    assert res.exit_code == 0
+    assert "LUNA-HARNESS" in res.output

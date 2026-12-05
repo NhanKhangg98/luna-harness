@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field, SecretStr, ValidationInfo, field_validator
+from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SANDBOX_MODES = frozenset({"local", "local-hardened", "docker", "docker-sandbox"})
@@ -245,6 +245,17 @@ class RoleOverride:
     thinking_level: str = ""
     base_url: str = ""
     api_key: str = ""
+
+
+def describe_validation_error(err: ValidationError) -> list[tuple[str, str]]:
+    """(environment variable, reason) for each invalid value. Never includes the value itself (it may be a secret)."""
+    described: list[tuple[str, str]] = []
+    for item in err.errors():
+        location = item.get("loc") or ()
+        name = str(location[0]).upper() if location else "LUNA_SETTINGS"
+        reason = str(item.get("msg", "invalid value")).removeprefix("Value error, ")
+        described.append((name, reason))
+    return described
 
 
 def reveal(secret: SecretStr | None) -> str:
