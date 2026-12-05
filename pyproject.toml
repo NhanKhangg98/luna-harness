@@ -97,6 +97,7 @@ forbidden_modules = [
     "luna.flywheel",
     "luna.phases",
     "luna.settings",
+    "luna.settings_context",
 ]
 
 [[tool.importlinter.contracts]]

@@ -26,6 +26,7 @@ from luna.core.events import EventBus, TelemetryRecordedEvent
 from luna.core.ports.llm import BaseLLMProvider
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.settings import LunaSettings, reveal
+from luna.settings_context import current as current_settings
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -58,7 +59,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         settings: LunaSettings | None = None,
     ) -> None:
         # Fallback to the OpenAI / DeepSeek settings, or a local dummy key for vLLM/Ollama (Requirement 19.2).
-        env = (settings or LunaSettings()) if not (api_key and model and base_url) else None
+        env = (settings or current_settings()) if not (api_key and model and base_url) else None
         self.api_key = api_key or (env and (reveal(env.openai_api_key) or reveal(env.deepseek_api_key))) or "dummy-local-key"
         self.model = model or (env and (env.openai_model or env.deepseek_model)) or "gpt-4o-mini"
         self.base_url = (base_url or (env and env.openai_base_url) or "https://api.openai.com/v1").rstrip("/")

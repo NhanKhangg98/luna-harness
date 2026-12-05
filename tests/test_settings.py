@@ -1,6 +1,7 @@
 """Requirement 19: Luna_Settings declares every environment variable Luna reads."""
 
 import ast
+import os
 from pathlib import Path
 from typing import get_args
 
@@ -9,8 +10,9 @@ from pydantic import SecretStr, ValidationError
 from pydantic_settings import BaseSettings
 
 import luna
+from luna import settings_context
 from luna.adapters.llm.gemini import GeminiProvider
-from luna.adapters.llm.tiering import AgentRole
+from luna.adapters.llm.tiering import AgentRole, ModelTierRegistry
 from luna.settings import ROLES, SANDBOX_MODES, THINKING_LEVELS, LunaSettings
 
 # Names Luna v0.3.0 read (`git archive 9ed70d2`, AST scan of os.getenv / os.environ in luna/).
@@ -268,7 +270,7 @@ def test_core_stores_do_not_read_the_environment(tmp_path, monkeypatch: pytest.M
 
 
 def test_settings_directories_reach_the_stores(tmp_path) -> None:
-    from luna.adapters.cli.settings_context import session_storage, ticket_storage
+    from luna.settings_context import session_storage, ticket_storage
 
     settings = LunaSettings(luna_storage_dir=tmp_path / "s", luna_tickets_dir=tmp_path / "t")
     assert session_storage(settings).storage_dir == tmp_path / "s"
@@ -372,7 +374,7 @@ def test_settings_are_active_during_a_command_and_released_after(
 ) -> None:
     from typer.testing import CliRunner
 
-    from luna.adapters.cli import settings_context
+    from luna import settings_context
     from luna.cli import app
 
     monkeypatch.chdir(tmp_path)
@@ -487,3 +489,202 @@ def test_every_secret_looking_field_is_declared_as_a_secret() -> None:
     for name, field in LunaSettings.model_fields.items():
         if name.endswith(("_api_key", "_token", "_passphrase")):
             assert SecretStr in get_args(field.annotation) or name in MASKED_WHEN_SET, name
+
+
+# ---- 19.5 / task 24.5: an injected LunaSettings wins over the process environment -----------------------
+def _env(monkeypatch: pytest.MonkeyPatch, **values: str) -> None:
+    for name in ALL_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+
+
+def _observe_session_dir(settings: LunaSettings | None) -> object:
+    from luna.settings_context import session_storage
+
+    return session_storage(settings).storage_dir
+
+
+def _observe_ticket_dir(settings: LunaSettings | None) -> object:
+    from luna.settings_context import ticket_storage
+
+    return ticket_storage(settings).tickets_dir
+
+
+def _observe_gemini(settings: LunaSettings | None) -> object:
+    p = GeminiProvider(settings=settings)
+    return (p.api_key, p.model, p.thinking_level)
+
+
+def _observe_openai(settings: LunaSettings | None) -> object:
+    from luna.adapters.llm.openai_compatible import OpenAICompatibleProvider
+
+    p = OpenAICompatibleProvider(settings=settings)
+    return (p.api_key, p.model, p.base_url)
+
+
+def _observe_native_bridge(settings: LunaSettings | None) -> object:
+    from luna.adapters.llm.antigravity import AntigravityNativeProvider
+
+    return AntigravityNativeProvider(settings=settings).bridge_file.as_posix()
+
+
+def _observe_role_provider(settings: LunaSettings | None) -> object:
+    p = ModelTierRegistry.get_provider_for_role(AgentRole.REVIEWER, settings=settings)
+    return (type(p).__name__, getattr(p, "model", None))
+
+
+def _observe_watchdog(settings: LunaSettings | None) -> object:
+    from luna.settings_context import watchdog
+
+    return watchdog(settings).default_timeout_seconds
+
+
+def _observe_pinned_fingerprints(settings: LunaSettings | None) -> object:
+    from luna.adapters.approval import wiring
+
+    return sorted(wiring.make_guard(None, settings).pinned_fingerprints)
+
+
+def _observe_approval_token(settings: LunaSettings | None) -> object:
+    from luna.adapters.approval import wiring
+
+    return wiring.token_from_option_or_env(None, settings)
+
+
+def _observe_approver_paths(settings: LunaSettings | None) -> object:
+    from luna.adapters.approval.signing_key import SigningKeyApprover
+
+    class _NoReader:
+        def read_secret(self, prompt: str) -> str:  # pragma: no cover - never called
+            raise AssertionError
+
+    a = SigningKeyApprover(secret_reader=_NoReader(), settings=settings)  # type: ignore[arg-type]
+    return (a.key_file.name, a.approvers_file.name, a._passphrase_env_present())
+
+
+def _observe_sandbox(settings: LunaSettings | None) -> object:
+    from luna.execution.lifecycle.runtime import resolve_sandbox_runtime
+
+    runtime = resolve_sandbox_runtime(settings=settings)
+    return (runtime.mode_name, getattr(runtime, "image", None))
+
+
+def _observe_registry(settings: LunaSettings | None) -> object:
+    from luna.capability.registry.store import CapabilityRegistry
+
+    return CapabilityRegistry(settings=settings).root_dir.name
+
+
+def _observe_github_token(settings: LunaSettings | None) -> object:
+    from luna.capability.harvester.github_harvester import GitHubHarvester
+
+    return GitHubHarvester(settings=settings).github_token
+
+
+def _observe_mcp_dirs(settings: LunaSettings | None) -> object:
+    from luna.adapters.mcp.server import LunaMCPService
+
+    s = LunaMCPService(workspace_root=Path.cwd(), settings=settings)
+    return (s.session_storage.storage_dir.name, s.ticket_storage.tickets_dir.name)
+
+
+# (id, observe, environment, injected settings kwargs, expected from the environment, expected from the injection)
+_INJECTION_CASES = [
+    ("session_storage", _observe_session_dir, {"LUNA_STORAGE_DIR": "env-sess"}, {"luna_storage_dir": "inj-sess"},
+     Path("env-sess"), Path("inj-sess")),
+    ("ticket_storage", _observe_ticket_dir, {"LUNA_TICKETS_DIR": "env-tick"}, {"luna_tickets_dir": "inj-tick"},
+     Path("env-tick"), Path("inj-tick")),
+    ("gemini_provider", _observe_gemini,
+     {"GEMINI_API_KEY": "env-key", "GEMINI_MODEL": "env-model", "GEMINI_THINKING_LEVEL": "low"},
+     {"gemini_api_key": "inj-key", "gemini_model": "inj-model", "gemini_thinking_level": "high"},
+     ("env-key", "env-model", "low"), ("inj-key", "inj-model", "high")),
+    ("openai_provider", _observe_openai,
+     {"OPENAI_API_KEY": "env-key", "OPENAI_MODEL": "env-model", "OPENAI_BASE_URL": "http://env/v1"},
+     {"openai_api_key": "inj-key", "openai_model": "inj-model", "openai_base_url": "http://inj/v1"},
+     ("env-key", "env-model", "http://env/v1"), ("inj-key", "inj-model", "http://inj/v1")),
+    ("antigravity_bridge", _observe_native_bridge, {"LUNA_BRIDGE_FILE": "env.json"}, {"luna_bridge_file": "inj.json"},
+     "env.json", "inj.json"),
+    ("role_provider", _observe_role_provider,
+     {"LUNA_REVIEWER_PROVIDER": "ollama", "LUNA_REVIEWER_MODEL": "env-llm"},
+     {"luna_reviewer_provider": "vllm", "luna_reviewer_model": "inj-llm"},
+     ("OpenAICompatibleProvider", "env-llm"), ("OpenAICompatibleProvider", "inj-llm")),
+    ("watchdog_timer", _observe_watchdog, {"LUNA_WATCHDOG_TIMEOUT": "5"}, {"luna_watchdog_timeout": 42}, 5.0, 42.0),
+    ("approval_guard_pins", _observe_pinned_fingerprints,
+     {"LUNA_APPROVER_KEY_FINGERPRINT": "SHA256:env"}, {"luna_approver_key_fingerprint": "SHA256:inj"},
+     ["SHA256:env"], ["SHA256:inj"]),
+    ("approval_token", _observe_approval_token, {"LUNA_APPROVAL_TOKEN": "env-token"}, {"luna_approval_token": "inj-token"},
+     "env-token", "inj-token"),
+    ("signing_key_approver", _observe_approver_paths,
+     {"LUNA_APPROVER_KEY_FILE": "env.key", "LUNA_APPROVERS_FILE": "env.json"},
+     {"luna_approver_key_file": "inj.key", "luna_approvers_file": "inj.json"},
+     ("env.key", "env.json", False), ("inj.key", "inj.json", False)),
+    ("sandbox_runtime", _observe_sandbox,
+     {"LUNA_SANDBOX_MODE": "docker", "LUNA_DOCKER_IMAGE": "env:img"}, {"luna_sandbox_mode": "local"},
+     ("docker-sandbox", "env:img"), ("local-hardened", None)),
+    ("capability_registry", _observe_registry, {"LUNA_REGISTRY_DIR": "env-reg"}, {"luna_registry_dir": "inj-reg"},
+     "env-reg", "inj-reg"),
+    ("github_harvester", _observe_github_token, {"GITHUB_TOKEN": "env-gh"}, {"github_token": "inj-gh"}, "env-gh", "inj-gh"),
+    ("mcp_service", _observe_mcp_dirs, {"LUNA_STORAGE_DIR": "env-s", "LUNA_TICKETS_DIR": "env-t"},
+     {"luna_storage_dir": "inj-s", "luna_tickets_dir": "inj-t"}, ("env-s", "env-t"), ("inj-s", "inj-t")),
+]
+
+
+@pytest.mark.parametrize(
+    ("observe", "environment", "injected", "from_env", "from_injection"),
+    [pytest.param(*case[1:], id=case[0]) for case in _INJECTION_CASES],
+)
+def test_injected_settings_override_process_environment(
+    observe, environment, injected, from_env, from_injection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _env(monkeypatch, **environment)
+    # the environment alone gives the environment's value ...
+    assert observe(None) == from_env
+    # ... and an injected object wins over it, while the environment is still set
+    for name, value in environment.items():
+        assert os.environ[name] == value
+    assert observe(LunaSettings(**injected)) == from_injection
+    # injecting through the context manager reaches components that were not handed the object
+    with settings_context.inject(LunaSettings(**injected)):
+        assert observe(None) == from_injection
+    assert observe(None) == from_env
+
+
+def test_every_injection_case_covers_a_distinct_component() -> None:
+    ids = [case[0] for case in _INJECTION_CASES]
+    assert len(ids) == len(set(ids))
+    # the five component kinds named by requirement 19.5
+    assert {"session_storage", "ticket_storage", "gemini_provider", "watchdog_timer", "approval_guard_pins"} <= set(ids)
+
+
+def test_injected_passphrase_makes_the_approver_refuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _env(monkeypatch)
+    assert _observe_approver_paths(LunaSettings(luna_approver_passphrase="typed-in-env"))[2] is True  # type: ignore[index]
+    assert _observe_approver_paths(None)[2] is False  # type: ignore[index]
+
+
+def test_cli_uses_injected_settings_not_the_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from typer.testing import CliRunner
+
+    from luna.cli import app
+
+    monkeypatch.chdir(tmp_path)
+    _env(monkeypatch, LUNA_STORAGE_DIR=str(tmp_path / "from-env"))
+    with settings_context.inject(LunaSettings(luna_storage_dir=tmp_path / "injected")):
+        assert CliRunner().invoke(app, ["doctor"]).exit_code == 0
+    assert (tmp_path / "injected").exists()
+    assert not (tmp_path / "from-env").exists()
+    # outside the context manager the environment applies again
+    assert CliRunner().invoke(app, ["doctor"]).exit_code == 0
+    assert (tmp_path / "from-env").exists()
+
+
+def test_injection_context_restores_the_previous_settings() -> None:
+    outer, inner = LunaSettings(luna_docker_image="outer:1"), LunaSettings(luna_docker_image="inner:1")
+    assert settings_context.injected() is None
+    with settings_context.inject(outer):
+        with settings_context.inject(inner):
+            assert settings_context.current().luna_docker_image == "inner:1"
+        assert settings_context.current().luna_docker_image == "outer:1"
+    assert settings_context.injected() is None

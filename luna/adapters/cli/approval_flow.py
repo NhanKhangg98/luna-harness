@@ -71,8 +71,8 @@ def obtain_credential(
 
 def warn_if_strict_tty_env(*, to_stderr: bool = False) -> None:
     """The legacy strict-TTY switch is still accepted but has no effect (D6)."""
-    from luna.adapters.cli.settings_context import current
     from luna.settings import STRICT_TTY_VAR
+    from luna.settings_context import current
 
     if not current().strict_tty_env_set():
         return

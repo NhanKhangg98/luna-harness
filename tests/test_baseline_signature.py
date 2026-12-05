@@ -125,12 +125,16 @@ def test_missing_public_key_registry_returns_dedicated_error_not_pass(ws: Path, 
 def test_pinned_fingerprint_mismatch_is_tampered(ws: Path, monkeypatch) -> None:
     signer = _signer(ws, monkeypatch)
     _snapshot_file(ws)
-    monkeypatch.setenv("LUNA_APPROVER_KEY_FINGERPRINT", "SHA256:" + "0" * 64)
-    r = _verify_file()
+    # cũ → mới (task 24.5): cũ đặt LUNA_APPROVER_KEY_FINGERPRINT bằng monkeypatch.setenv; mới truyền LunaSettings.
+    from luna import settings_context
+    from luna.settings import LunaSettings
+
+    with settings_context.inject(LunaSettings(luna_approver_key_fingerprint="SHA256:" + "0" * 64)):
+        r = _verify_file()
     assert r.exit_code == 1
     assert TAMPERED_BASELINE in r.stdout
-    monkeypatch.setenv("LUNA_APPROVER_KEY_FINGERPRINT", signer.registered()[0]["fingerprint"])
-    assert _verify_file().exit_code == 0
+    with settings_context.inject(LunaSettings(luna_approver_key_fingerprint=signer.registered()[0]["fingerprint"])):
+        assert _verify_file().exit_code == 0
 
 
 def test_signature_valid_regardless_of_elapsed_time(ws: Path, monkeypatch) -> None:

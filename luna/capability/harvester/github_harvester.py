@@ -13,6 +13,7 @@ import httpx
 from luna.capability.audit.license_auditor import LicenseAuditor
 from luna.capability.models import RepoCandidate
 from luna.settings import LunaSettings, reveal
+from luna.settings_context import current as current_settings
 
 
 class GitHubHarvester:
@@ -33,7 +34,7 @@ class GitHubHarvester:
         max_age_days: int = 365,
         settings: LunaSettings | None = None,
     ) -> None:
-        self.github_token = github_token or reveal((settings or LunaSettings()).github_token)
+        self.github_token = github_token or reveal((settings or current_settings()).github_token)
         self.min_stars = min_stars
         self.max_age_days = max_age_days
 

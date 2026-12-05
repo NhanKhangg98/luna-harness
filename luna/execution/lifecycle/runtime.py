@@ -23,6 +23,7 @@ from uuid import uuid4
 from luna.execution.lifecycle.port_manager import PortManager
 from luna.execution.models import ServiceConfig, ServiceInstance
 from luna.settings import DEFAULT_DOCKER_IMAGE, LunaSettings
+from luna.settings_context import current as current_settings
 
 SAFE_HOST_ENV_ALLOWLIST: frozenset[str] = frozenset({
     "PATH",
@@ -444,7 +445,7 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
 
 def resolve_sandbox_runtime(mode: str | None = None, *, settings: LunaSettings | None = None) -> BaseSandboxRuntime:
     """Resolves the configured sandbox runtime adapter (`LUNA_SANDBOX_MODE`, `LUNA_DOCKER_IMAGE` via Luna_Settings)."""
-    settings = settings or LunaSettings()
+    settings = settings or current_settings()
     raw_mode = mode or settings.luna_sandbox_mode
     selected = raw_mode.strip().lower()
     if selected in ("docker", "docker-sandbox"):

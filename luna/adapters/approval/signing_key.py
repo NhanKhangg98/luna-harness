@@ -45,6 +45,7 @@ from luna.core.ports.approver import (
     signing_message,
 )
 from luna.settings import PASSPHRASE_VAR, LunaSettings
+from luna.settings_context import current as current_settings
 
 DEFAULT_SCRYPT_N = 2**17
 SCRYPT_R = 8
@@ -79,7 +80,7 @@ def _derive(passphrase: str, salt: bytes, n: int, r: int, p: int) -> bytes:
 
 def passphrase_in_environment() -> bool:
     """True when the process environment hands over a passphrase (2.15); read when called."""
-    return LunaSettings().passphrase_env_present()
+    return current_settings().passphrase_env_present()
 
 
 class SigningKeyApprover(Approver):
@@ -97,9 +98,9 @@ class SigningKeyApprover(Approver):
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.secret_reader = secret_reader
-        self.key_file = Path(key_file) if key_file is not None else (settings or LunaSettings()).approver_key_file()
+        self.key_file = Path(key_file) if key_file is not None else (settings or current_settings()).approver_key_file()
         self.approvers_file = (
-            Path(approvers_file) if approvers_file is not None else (settings or LunaSettings()).approvers_file()
+            Path(approvers_file) if approvers_file is not None else (settings or current_settings()).approvers_file()
         )
         self._passphrase_env_present = passphrase_env_present or (
             settings.passphrase_env_present if settings is not None else passphrase_in_environment
@@ -292,7 +293,7 @@ def default_signing_key_approver(
     from luna.adapters.approval.console_secret import DEFAULT_TIMEOUT_SECONDS, ConsoleSecretReader
 
     reader = ConsoleSecretReader(timeout_seconds=timeout_seconds or DEFAULT_TIMEOUT_SECONDS)
-    env = settings or LunaSettings()
+    env = settings or current_settings()
     return SigningKeyApprover(
         secret_reader=reader,
         key_file=env.approver_key_file(),

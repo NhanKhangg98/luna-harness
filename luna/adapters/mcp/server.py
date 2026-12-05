@@ -50,6 +50,7 @@ from luna.phases.b0_intake.analyzer import IntakeAnalyzer
 from luna.phases.b0_intake.models import IntakeAnalysisResult
 from luna.phases.b5_breaker import BreakerReport, SASTScanner
 from luna.settings import LunaSettings
+from luna.settings_context import current as current_settings
 
 MCP_INSTRUCTIONS = (
     "LUNA-HARNESS deterministic governance and verification control plane. "
@@ -98,7 +99,7 @@ class LunaMCPService:
         self.guard = WorkspaceGuard(workspace_root or Path.cwd())
         # Loaded once here (Requirement 19). A directory counts as configured only when the environment
         # (or the caller) set it; otherwise the workspace default below applies, as in v0.3.0.
-        settings = settings or LunaSettings()
+        settings = settings or current_settings()
         self.allow_exec = bool(allow_exec)
         self.watchdog = WatchdogTimer(default_timeout_seconds=watchdog_timeout)
         self.dlp = ZeroTrustDLP()

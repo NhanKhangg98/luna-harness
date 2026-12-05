@@ -102,10 +102,15 @@ def test_approve_type1_session_with_presigned_token_exits_0(env: Path, monkeypat
 def test_token_from_env_var_is_accepted(env: Path, monkeypatch) -> None:
     session = _session(env)
     approver = HmacFakeApprover()
-    monkeypatch.setenv("LUNA_APPROVAL_TOKEN", encode_token(approver.issue(session_approval_request(session), ttl_seconds=60)))
+    # cũ → mới (task 24.5): cũ đặt LUNA_APPROVAL_TOKEN bằng monkeypatch.setenv; mới truyền LunaSettings.
+    from luna import settings_context
+    from luna.settings import LunaSettings
+
+    token = encode_token(approver.issue(session_approval_request(session), ttl_seconds=60))
     approver.unavailable = True
     _use(monkeypatch, approver)
-    result = RUNNER.invoke(app, ["approve", "cli-t1", "--reason", "owner", "--no-resume"])
+    with settings_context.inject(LunaSettings(luna_approval_token=token)):
+        result = RUNNER.invoke(app, ["approve", "cli-t1", "--reason", "owner", "--no-resume"])
     assert result.exit_code == 0, result.stdout
     assert _stored(env).human_feedback_history[-1]["channel"] == "presigned_token"
 

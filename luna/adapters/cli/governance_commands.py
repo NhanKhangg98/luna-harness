@@ -26,7 +26,6 @@ from luna.adapters.cli.console import (
     print_banner,
 )
 from luna.adapters.cli.json_output import emit_json
-from luna.adapters.cli.settings_context import session_storage, ticket_storage
 from luna.core.errors import HumanApprovalRequiredError
 from luna.core.security.approval_requests import cr_approval_request, cr_is_type1
 from luna.core.tasks import TaskStatus, TaskTracker
@@ -37,6 +36,7 @@ from luna.core.tickets import (
     TicketManager,
     TicketType,
 )
+from luna.settings_context import session_storage, ticket_storage
 
 task_app = typer.Typer(
     help="📋 Quản lý tiến độ thực thi PlanTask có cưỡng chế DAG & bằng chứng (Q-06/Q-09).",

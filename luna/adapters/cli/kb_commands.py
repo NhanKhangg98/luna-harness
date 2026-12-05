@@ -13,7 +13,6 @@ import typer
 from rich.table import Table
 
 from luna.adapters.cli.console import console
-from luna.adapters.cli.settings_context import current as current_settings
 from luna.core.kb import (
     KBSearchRequest,
     KBWorker,
@@ -22,6 +21,7 @@ from luna.core.kb import (
     SQLiteKBStore,
     build_context_pack,
 )
+from luna.settings_context import current as current_settings
 
 kb_app = typer.Typer(
     help="🧠 Knowledge Base 4 tầng (System Judgment KB — Worker CRUD, Inbox & Contextual Search, CR-003).",

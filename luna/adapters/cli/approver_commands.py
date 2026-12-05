@@ -16,7 +16,6 @@ import typer
 from luna.adapters.approval import wiring
 from luna.adapters.cli.approval_flow import print_approval_request
 from luna.adapters.cli.console import console
-from luna.adapters.cli.settings_context import session_storage, ticket_storage
 from luna.core.ports.approver import ApproverUnavailableError, encode_token
 from luna.core.security.approval_requests import (
     cr_approval_request,
@@ -25,6 +24,7 @@ from luna.core.security.approval_requests import (
     session_is_type1_pending,
 )
 from luna.settings import FINGERPRINT_PIN_VAR
+from luna.settings_context import session_storage, ticket_storage
 
 approver_app = typer.Typer(
     help="🔏 Quản lý khoá ký của người duyệt Type-1 (keygen, register, show, presign).",

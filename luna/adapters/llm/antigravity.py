@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from luna.core.ports.llm import BaseLLMProvider
 from luna.settings import LunaSettings
+from luna.settings_context import current as current_settings
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -40,7 +41,7 @@ class AntigravityNativeProvider(BaseLLMProvider):
 
     def _env(self) -> LunaSettings:
         """Injected settings, else the process environment read now (the payload may be set after construction)."""
-        return self._settings or LunaSettings()
+        return self._settings or current_settings()
 
     @property
     def is_synthetic(self) -> bool:

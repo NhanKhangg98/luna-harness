@@ -12,6 +12,7 @@ from typing import ClassVar
 from luna.core.model_diversity import classify_model_diversity
 from luna.core.ports.llm import BaseLLMProvider
 from luna.settings import LunaSettings, reveal
+from luna.settings_context import current as current_settings
 
 from .antigravity import AntigravityNativeProvider
 from .gemini import GeminiProvider
@@ -109,7 +110,7 @@ class ModelTierRegistry:
     def get_active_tiers(
         cls, profile: str | None = None, settings: LunaSettings | None = None
     ) -> dict[str, dict[str, str]]:
-        raw_profile = profile or (settings or LunaSettings()).luna_tier_profile
+        raw_profile = profile or (settings or current_settings()).luna_tier_profile
         selected = raw_profile.strip().lower()
         return cls.FREE_TIERS if selected == "free" else cls.DEFAULT_TIERS
 
@@ -125,7 +126,7 @@ class ModelTierRegistry:
 
         Overrides (`LUNA_<ROLE>_*`) and keys come from `settings`; without it the process environment is read once here.
         """
-        settings = settings or LunaSettings()
+        settings = settings or current_settings()
         role_key = role.value if isinstance(role, AgentRole) else str(role).lower()
 
         override = settings.role_override(role_key)
@@ -201,7 +202,7 @@ class ModelTierRegistry:
         `get_provider_for_role(role, default_llm=default_llm)` call per pipeline role. The keys
         are the `DeliveryManager` keyword arguments.
         """
-        settings = settings or LunaSettings()
+        settings = settings or current_settings()
         return {
             role_arg: cls.get_provider_for_role(role, default_llm=default_llm, profile=profile, settings=settings)
             for role_arg, role in (

@@ -12,6 +12,7 @@ from luna.core.events import EventBus, TelemetryRecordedEvent
 from luna.core.ports.llm import BaseLLMProvider
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.settings import LunaSettings, reveal
+from luna.settings_context import current as current_settings
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -56,7 +57,7 @@ class GeminiProvider(BaseLLMProvider):
     ) -> None:
         # Environment values come from Luna_Settings (Requirement 19.2); an explicit argument wins.
         # Settings are built only when an argument is missing, so a fully explicit provider needs no environment.
-        env = (settings or LunaSettings()) if not (api_key and model and thinking_level) else None
+        env = (settings or current_settings()) if not (api_key and model and thinking_level) else None
         self.api_key: str = api_key or (reveal(env.gemini_api_key) if env else "")
         self.model: str = model or (env.gemini_model if env else "gemini-4-neon")
         self.base_url = base_url.rstrip("/")

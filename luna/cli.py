@@ -14,9 +14,8 @@ from pydantic import ValidationError
 from rich.markup import escape
 from rich.table import Table
 
-from luna import __version__
+from luna import __version__, settings_context
 from luna.adapters.approval import wiring
-from luna.adapters.cli import settings_context
 from luna.adapters.cli.approval_flow import (
     CredentialAttempt,
     denial_text,
@@ -40,7 +39,6 @@ from luna.adapters.cli.errors import wrap_luna_errors
 from luna.adapters.cli.governance_commands import bug_app, cr_app, task_app
 from luna.adapters.cli.json_output import emit_json
 from luna.adapters.cli.kb_commands import kb_app
-from luna.adapters.cli.settings_context import session_storage, ticket_storage
 from luna.adapters.llm.antigravity import AntigravityNativeProvider
 from luna.adapters.llm.gemini import GeminiProvider
 from luna.adapters.llm.tiering import ModelTierRegistry
@@ -75,7 +73,6 @@ from luna.core.security.test_integrity import (
 from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.tasks import TaskExecutionRecord
 from luna.core.tickets import TicketManager
-from luna.core.watchdog import WatchdogTimer
 from luna.execution import (
     APIEndpointSpec,
     AttackRiskSeverity,
@@ -95,6 +92,7 @@ from luna.phases.b0_intake.models import IntakeAnalysisResult
 from luna.phases.b0_planning.models import PlanningSpec
 from luna.phases.b5_breaker import BreakerReport, SASTScanner
 from luna.settings import LunaSettings, describe_validation_error, reveal
+from luna.settings_context import session_storage, ticket_storage
 
 load_dotenv()
 
@@ -134,7 +132,7 @@ def _load_settings(ctx: typer.Context) -> None:
     # variable name and reason, and the CLI stops before the command runs. No docstring: it would
     # replace the application help text.
     try:
-        settings = LunaSettings()
+        settings = settings_context.injected() or LunaSettings()
     except ValidationError as err:
         console.print("[bold red]❌ Cấu hình không hợp lệ: lệnh không được chạy.[/bold red]")
         for name, reason in describe_validation_error(err):
@@ -418,7 +416,7 @@ def intake(
         if hasattr(llm_provider, "bind_telemetry"):
             llm_provider.bind_telemetry(event_bus, session.session_id)
 
-        watchdog = WatchdogTimer(default_timeout_seconds=settings_context.current().luna_watchdog_timeout)
+        watchdog = settings_context.watchdog()
         analyzer = IntakeAnalyzer(llm=llm_provider, event_bus=event_bus, threshold=threshold)
 
         with console.status("[bold magenta]🌙 Luna Agent đang phân tích 6 chiều yêu cầu...[/bold magenta]"):

@@ -13,6 +13,7 @@ from pathlib import Path
 from luna.capability.models import CapabilityManifest
 from luna.core.persistence import atomic_write_text
 from luna.settings import LunaSettings
+from luna.settings_context import current as current_settings
 
 CAPABILITY_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -34,7 +35,7 @@ class CapabilityRegistry:
         if registry_dir is not None:
             self.root_dir = Path(registry_dir).resolve()
         else:
-            self.root_dir = (settings or LunaSettings()).luna_registry_dir.resolve()
+            self.root_dir = (settings or current_settings()).luna_registry_dir.resolve()
         self.items_dir = self.root_dir / "items"
         self.index_file = self.root_dir / "capabilities.json"
         self._ensure_storage()
