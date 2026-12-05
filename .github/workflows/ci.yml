@@ -49,7 +49,17 @@ jobs:
 
       - name: Tests with coverage gate
         shell: bash
-        run: '"$VENV_PY" -m pytest --cov=luna --cov-fail-under=76'
+        run: |
+          set -o pipefail
+          "$VENV_PY" -m pytest --cov=luna --cov-fail-under=76 -rfE 2>&1 | tee pytest-output.txt
+
+      # Job logs need a sign-in; annotations do not. Name the failing tests there (max 10 per step).
+      - name: Report failing tests as annotations
+        if: failure()
+        shell: bash
+        run: |
+          grep -E '^(FAILED|ERROR) ' pytest-output.txt | head -n 10 | sed 's/^/::error title=pytest::/' || true
+          grep -E 'Required test coverage|^E  ' pytest-output.txt | head -n 9 | sed 's/^/::warning title=pytest detail::/' || true
 
       - name: Smoke test (Linux)
         if: runner.os != 'Windows'

@@ -96,3 +96,12 @@ def test_job_level_env_does_not_use_runner_context():
     env_block = job_block.split("    env:")[1]
     assert "runner." not in env_block
     assert "matrix.os == 'windows-latest'" in env_block
+
+
+def test_failing_tests_are_reported_as_annotations():
+    """Job logs need a sign-in; check-run annotations are readable without one."""
+    text = _text()
+    step = text.split("Report failing tests as annotations")[1].split("- name:")[0]
+    assert "if: failure()" in step
+    assert "::error" in step and "pytest-output.txt" in step
+    assert "tee pytest-output.txt" in text and "set -o pipefail" in text
