@@ -45,6 +45,27 @@ def test_stores_are_constructed_only_in_container() -> None:
     assert seen_in_container == STORE_NAMES, "the container no longer builds both stores"
 
 
+def test_scripts_and_examples_do_not_build_a_store_without_a_directory() -> None:
+    """A bare `SessionStorage()` now means `.luna/sessions`, whatever LUNA_STORAGE_DIR says (19.2).
+
+    scripts/verify_type1_gate_helper.py did that after task 24.2 and read the wrong folder; the gate
+    still refused, but the script's checks reported an empty status. Code outside `luna/` that builds a
+    store must pass a directory (or use `luna.settings_context`).
+    """
+    repo = LUNA_PACKAGE.parent
+    offenders: list[str] = []
+    for root in ("scripts", "examples"):
+        for path in sorted((repo / root).rglob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+                if not isinstance(node, ast.Call) or node.args or node.keywords:
+                    continue
+                func = node.func
+                name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+                if name in STORE_NAMES:
+                    offenders.append(f"{path.relative_to(repo).as_posix()}:{node.lineno} {name}()")
+    assert offenders == []
+
+
 def test_constructor_scan_detects_both_call_forms() -> None:
     tree = ast.parse("a = SessionStorage()\nb = persistence.TicketStorage(x)\nc = SessionStorageFactory()\n")
     assert [name for _, name in _constructor_calls(tree)] == ["SessionStorage", "TicketStorage"]

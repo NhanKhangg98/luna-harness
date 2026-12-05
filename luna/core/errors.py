@@ -67,6 +67,21 @@ class InternalStateError(LunaError):
     code: ClassVar[str] = "INTERNAL_STATE_ERROR"
 
 
+class InvalidInputError(LunaError, ValueError):
+    """An input value is outside what the operation accepts, e.g. an unknown enum value (Requirement 20.4).
+
+    Also a `ValueError`, so callers that catch `ValueError` keep working until Requirement 22.
+    """
+
+    code: ClassVar[str] = "VALIDATION_ERROR"
+
+
+class NotFoundError(LunaError, LookupError):
+    """A ticket or session that the operation needs does not exist (Requirement 20.2)."""
+
+    code: ClassVar[str] = "NOT_FOUND"
+
+
 class ConfigurationError(LunaError):
     """Luna is configured in a way it cannot run with (Requirements 18.6, 19.3)."""
 
@@ -100,7 +115,9 @@ __all__ = [
     "EventLogWriteError",
     "HumanApprovalRequiredError",
     "InternalStateError",
+    "InvalidInputError",
     "LLMProviderRequiredError",
+    "NotFoundError",
     "LunaError",
     "require_dependency",
     "TamperedBaselineError",

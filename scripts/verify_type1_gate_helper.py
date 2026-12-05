@@ -142,9 +142,11 @@ def _approval_entries(entries: list[dict]) -> list[dict]:
 
 
 def check_session(session_id: str) -> int:
-    from luna.core.persistence import SessionStorage
+    # cũ → mới (task 25.2): cũ `SessionStorage()` tự đọc LUNA_STORAGE_DIR; từ task 24.2 lớp lõi không đọc
+    # môi trường nữa, nên thư mục lấy qua Luna_Settings như CLI.
+    from luna.settings_context import session_storage
 
-    session = SessionStorage().get(session_id)
+    session = session_storage().get(session_id)
     if session is None:
         print(json.dumps({"found": False}))
         return 1
@@ -161,9 +163,9 @@ def check_session(session_id: str) -> int:
 
 
 def check_cr(ticket_id: str) -> int:
-    from luna.core.tickets import TicketStorage
+    from luna.settings_context import ticket_storage
 
-    cr = TicketStorage().get_cr(ticket_id)
+    cr = ticket_storage().get_cr(ticket_id)
     if cr is None:
         print(json.dumps({"found": False}))
         return 1
