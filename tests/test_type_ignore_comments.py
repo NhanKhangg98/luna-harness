@@ -1,4 +1,4 @@
-﻿"""Req 13.4: every `# type: ignore` in luna/ names an error code and gives a reason."""
+"""Req 13.4: every `# type: ignore` in luna/ names an error code and gives a reason."""
 
 from __future__ import annotations
 
