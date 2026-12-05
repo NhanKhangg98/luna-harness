@@ -88,6 +88,25 @@ class NotFoundError(LunaError, LookupError):
     code: ClassVar[str] = "NOT_FOUND"
 
 
+class SessionNotFoundError(NotFoundError):
+    """No session file for this id (Requirement 21.5). A `NotFoundError`, so existing handlers still catch it."""
+
+    code: ClassVar[str] = "SESSION_NOT_FOUND"
+
+
+class SessionSchemaInvalidError(LunaError):
+    """A session file exists but fails JSON parsing, the schema migration or the Session_State schema
+    (Requirement 21.5). `details` carries `session_id`, `field` (dotted path of the first error, `$` for the
+    whole file) and `errors` (path and error type of each problem, capped). Input values are never copied
+    in: a session file can hold requirements and audit text.
+
+    Deliberately not a `ValueError`: callers catch `ValueError` for an invalid session id, and a broken
+    file must not be reported as INVALID_SESSION_ID.
+    """
+
+    code: ClassVar[str] = "SESSION_SCHEMA_INVALID"
+
+
 class ConfigurationError(LunaError):
     """Luna is configured in a way it cannot run with (Requirements 18.6, 19.3)."""
 
@@ -123,6 +142,8 @@ __all__ = [
     "InternalStateError",
     "InvalidInputError",
     "InvalidSessionIdError",
+    "SessionNotFoundError",
+    "SessionSchemaInvalidError",
     "LLMProviderRequiredError",
     "NotFoundError",
     "LunaError",

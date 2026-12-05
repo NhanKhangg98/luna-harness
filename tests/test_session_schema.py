@@ -348,11 +348,18 @@ def test_unusable_schema_version_is_refused(value: Any, tmp_path: Path) -> None:
     from luna.core.session_migrations import SessionMigrationError, migrate_session_data
 
     raw = {"session_id": "bad-ver", "title": "t", "schema_version": value}
+    from luna.core.errors import SessionSchemaInvalidError
+
     with pytest.raises(SessionMigrationError) as err:
         migrate_session_data(raw)
     assert err.value.details["field"] == "schema_version"
     _store_raw(tmp_path, raw)
-    assert SessionStorage(tmp_path).get("bad-ver") is None  # task 26.3 turns this into SESSION_SCHEMA_INVALID
+    # cũ → mới (task 26.3): cũ `get()` trả None (giống phiên không tồn tại); mới báo SESSION_SCHEMA_INVALID
+    # kèm id phiên và trường `schema_version`.
+    with pytest.raises(SessionSchemaInvalidError) as invalid:
+        SessionStorage(tmp_path).get("bad-ver")
+    assert invalid.value.details["session_id"] == "bad-ver"
+    assert invalid.value.details["field"] == "schema_version"
 
 
 def test_gap_in_migration_table_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -368,3 +375,157 @@ def test_migration_table_reaches_the_current_version_without_gaps() -> None:
     from luna.core.session_migrations import CURRENT_SCHEMA_VERSION, MIGRATIONS
 
     assert sorted(MIGRATIONS) == list(range(CURRENT_SCHEMA_VERSION))
+
+
+# ---- 26.3: SESSION_SCHEMA_INVALID separate from SESSION_NOT_FOUND (Requirement 21.5) ---------
+
+SECRET_LIKE = "khách hàng Nguyễn Văn A, 0912345678"  # must never be copied into the error
+
+
+def _valid_raw(session_id: str) -> dict[str, Any]:
+    return json.loads(SessionState(session_id=session_id, title="t").model_dump_json())
+
+
+def _broken_files() -> list[tuple[str, Any, str]]:
+    wrong_type = _valid_raw("bad-1")
+    wrong_type["artifacts"] = {"requirement": {"text": SECRET_LIKE}}
+    unknown_artifact = _valid_raw("bad-1")
+    unknown_artifact["artifacts"] = {"not_an_artifact": SECRET_LIKE}
+    missing_title = _valid_raw("bad-1")
+    del missing_title["title"]
+    bad_enum = _valid_raw("bad-1")
+    bad_enum["status"] = SECRET_LIKE
+    bad_gate = _valid_raw("bad-1")
+    bad_gate["gate_results"] = {"G": {"score": SECRET_LIKE}}
+    bad_checkpoint = _valid_raw("bad-1")
+    bad_checkpoint["pending_checkpoint"] = {"checkpoint_id": "c", "note": SECRET_LIKE}
+    return [
+        ("wrong-type", wrong_type, "artifacts.requirement"),
+        ("unknown-artifact", unknown_artifact, "artifacts.not_an_artifact"),
+        ("missing-title", missing_title, "title"),
+        ("bad-enum", bad_enum, "status"),
+        ("bad-gate-score", bad_gate, "gate_results.G.score"),
+        ("bad-checkpoint", bad_checkpoint, "pending_checkpoint."),
+        ("not-json", "{" + SECRET_LIKE, "$"),
+        ("json-array", [SECRET_LIKE], "$"),
+        ("newer-schema", {**_valid_raw("bad-1"), "schema_version": 99}, "schema_version"),
+    ]
+
+
+@pytest.mark.parametrize(("case", "content", "field"), _broken_files(), ids=[c[0] for c in _broken_files()])
+def test_invalid_file_reports_schema_invalid_with_session_id_and_field(
+    case: str, content: Any, field: str, tmp_path: Path
+) -> None:
+    from luna.core.errors import LunaError, SessionNotFoundError, SessionSchemaInvalidError
+    from luna.core.persistence import SessionStorage
+
+    text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+    (tmp_path / "bad-1.json").write_text(text, encoding="utf-8")
+    with pytest.raises(SessionSchemaInvalidError) as err:
+        SessionStorage(tmp_path).get("bad-1")
+    error = err.value
+    assert error.code == "SESSION_SCHEMA_INVALID"
+    assert isinstance(error, LunaError)
+    assert not isinstance(error, (ValueError, SessionNotFoundError)), "never INVALID_SESSION_ID or not-found"
+    assert error.details["session_id"] == "bad-1"
+    assert error.details["field"].startswith(field), error.details
+    assert error.details["errors"] and error.details["error_count"] >= 1
+    assert "bad-1" in error.message
+    assert SECRET_LIKE not in json.dumps(error.to_dict(), ensure_ascii=False), "file content leaked into the error"
+    with pytest.raises(SessionSchemaInvalidError):
+        SessionStorage(tmp_path).load("bad-1")
+
+
+def test_missing_file_reports_not_found(tmp_path: Path) -> None:
+    from luna.core.errors import NotFoundError, SessionNotFoundError
+    from luna.core.persistence import SessionStorage
+
+    storage = SessionStorage(tmp_path)
+    assert storage.get("nope-1") is None
+    with pytest.raises(SessionNotFoundError) as err:
+        storage.load("nope-1")
+    assert err.value.code == "SESSION_NOT_FOUND"
+    assert err.value.details == {"session_id": "nope-1"}
+    assert isinstance(err.value, NotFoundError)  # handlers of NOT_FOUND still catch it
+    storage.save(SessionState(session_id="nope-1", title="t"))
+    assert storage.load("nope-1").title == "t"
+
+
+def test_invalid_session_id_is_still_a_value_error(tmp_path: Path) -> None:
+    from luna.core.persistence import SessionStorage
+
+    with pytest.raises(ValueError, match="Invalid session_id"):
+        SessionStorage(tmp_path).get("../etc/passwd")
+
+
+def test_cli_show_distinguishes_broken_file_from_missing_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from typer.testing import CliRunner
+
+    from luna.cli import app
+
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(sessions))
+    monkeypatch.setenv("LUNA_TICKETS_DIR", str(tmp_path / "tickets"))
+    broken = _valid_raw("cli-bad")
+    broken["artifacts"] = {"requirement": 5}
+    (sessions / "cli-bad.json").write_text(json.dumps(broken), encoding="utf-8")
+
+    bad = CliRunner().invoke(app, ["show", "cli-bad", "--json"])
+    assert bad.exit_code == 1, bad.stdout
+    error = json.loads(bad.stdout.strip().splitlines()[-1])["error"]
+    assert error["code"] == "SESSION_SCHEMA_INVALID"
+    assert error["details"]["session_id"] == "cli-bad"
+    assert error["details"]["field"] == "artifacts.requirement"
+
+    missing = CliRunner().invoke(app, ["show", "cli-missing", "--json"])
+    assert missing.exit_code == 1
+    assert json.loads(missing.stdout.strip().splitlines()[-1])["error"]["code"] == "NOT_FOUND"
+
+
+def test_mcp_session_status_distinguishes_broken_file_from_missing_session(tmp_path: Path) -> None:
+    import asyncio
+
+    from luna.adapters.mcp.server import create_mcp_server
+
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    broken = _valid_raw("mcp-bad")
+    broken["gate_results"] = {"G": {"score": "high"}}
+    (sessions / "mcp-bad.json").write_text(json.dumps(broken), encoding="utf-8")
+    server = create_mcp_server(workspace_root=tmp_path, sessions_dir=sessions, tickets_dir=tmp_path / "tickets")
+
+    async def call(session_id: str) -> dict[str, Any]:
+        result = await server.call_tool("luna_session_status", {"session_id": session_id})
+        blocks = result[0] if isinstance(result, tuple) else result
+        return json.loads(blocks[0].text)
+
+    bad = asyncio.run(call("mcp-bad"))
+    assert bad["ok"] is False
+    assert bad["error"]["code"] == "SESSION_SCHEMA_INVALID"
+    assert bad["error"]["session_id"] == "mcp-bad"
+    assert bad["error"]["field"] == "gate_results.G.score"
+    missing = asyncio.run(call("mcp-missing"))
+    assert missing["error"]["code"] == "NOT_FOUND"
+
+
+def test_run_on_a_broken_session_file_does_not_overwrite_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before 26.3 `get()` returned None for a broken file, so `luna run --session-id` started a new session
+    and wrote over the old file. Now the run stops with SESSION_SCHEMA_INVALID and the file is untouched."""
+    from typer.testing import CliRunner
+
+    from luna.cli import app
+
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(sessions))
+    monkeypatch.setenv("LUNA_TICKETS_DIR", str(tmp_path / "tickets"))
+    broken = _valid_raw("run-bad")
+    broken["artifacts"] = {"requirement": ["giữ nguyên tệp này"]}
+    path = sessions / "run-bad.json"
+    path.write_text(json.dumps(broken, ensure_ascii=False), encoding="utf-8")
+    before = path.read_bytes()
+    result = CliRunner().invoke(app, ["run", "Xây API thanh toán", "--offline-demo", "--session-id", "run-bad"])
+    assert result.exit_code == 1, result.stdout
+    assert "SESSION_SCHEMA_INVALID" in result.stdout
+    assert path.read_bytes() == before

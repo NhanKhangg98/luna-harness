@@ -53,9 +53,10 @@ def schema_version_of(data: RawSession) -> int:
     value = data.get(SCHEMA_VERSION_KEY, 0)
     # bool is an int subclass; `true` in a file is not a version.
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        shown = repr(value)[:40]  # a value read from the file: keep it short
         raise SessionMigrationError(
-            f"Invalid {SCHEMA_VERSION_KEY} {value!r}: expected a non-negative integer.",
-            details={"field": SCHEMA_VERSION_KEY, "value": repr(value)},
+            f"Invalid {SCHEMA_VERSION_KEY} {shown}: expected a non-negative integer.",
+            details={"field": SCHEMA_VERSION_KEY, "value": shown},
         )
     return value
 

@@ -18,7 +18,12 @@ from typing import Any
 from filelock import FileLock
 from pydantic import ValidationError
 
-from luna.core.errors import ConcurrentModificationError, EventLogWriteError
+from luna.core.errors import (
+    ConcurrentModificationError,
+    EventLogWriteError,
+    SessionNotFoundError,
+    SessionSchemaInvalidError,
+)
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.security.dlp import sanitize_data
 from luna.core.session_migrations import (
@@ -109,6 +114,23 @@ def _changed_keys(before: Any, after: Any) -> list[str]:
     old = before if isinstance(before, dict) else {}
     new = after if isinstance(after, dict) else {}
     return sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+
+
+_MAX_REPORTED_PROBLEMS = 20
+
+
+def _schema_invalid(
+    session_id: str, field: str, problems: list[dict[str, str]], reason: str
+) -> SessionSchemaInvalidError:
+    return SessionSchemaInvalidError(
+        f"SESSION_SCHEMA_INVALID: session '{session_id}' cannot be read: {reason}; first failing field '{field}'.",
+        details={
+            "session_id": session_id,
+            "field": field,
+            "errors": problems[:_MAX_REPORTED_PROBLEMS],
+            "error_count": len(problems),
+        },
+    )
 
 
 def validate_session_id(session_id: str) -> str:
@@ -216,18 +238,46 @@ class SessionStorage:
         return target_path
 
     def get(self, session_id: str) -> SessionState | None:
-        """Loads session state by session_id.
+        """Loads session state by session_id; `None` when there is no file for it.
 
         The raw JSON is migrated to the current schema version before validation (Requirement 21.3, D27).
+        A file that exists but cannot be read as a Session_State raises SESSION_SCHEMA_INVALID with the
+        session id and the failing field (21.5); it is never reported as a missing session.
+        An id that fails `validate_session_id` still raises `ValueError` (INVALID_SESSION_ID).
         """
         target_path = self._session_file(session_id)
         if not target_path.is_file():
             return None
         try:
             raw = json.loads(target_path.read_text(encoding="utf-8"))
-            return SessionState.model_validate(migrate_session_data(raw))
-        except (ValidationError, json.JSONDecodeError, SessionMigrationError):
-            return None
+        except json.JSONDecodeError as err:
+            raise _schema_invalid(session_id, "$", [{"field": "$", "type": "json_invalid"}], f"not valid JSON (line {err.lineno})") from None
+        except UnicodeDecodeError:
+            raise _schema_invalid(session_id, "$", [{"field": "$", "type": "utf8_invalid"}], "not UTF-8 text") from None
+        try:
+            migrated = migrate_session_data(raw)
+        except SessionMigrationError as err:
+            field = str(err.details.get("field", "schema_version"))
+            raise _schema_invalid(session_id, field, [{"field": field, "type": "migration_failed"}], str(err)) from None
+        try:
+            return SessionState.model_validate(migrated)
+        except ValidationError as err:
+            problems = [
+                {"field": ".".join(str(p) for p in e["loc"]) or "$", "type": e["type"]}
+                for e in err.errors(include_input=False, include_url=False)
+            ]
+            raise _schema_invalid(
+                session_id, problems[0]["field"], problems, f"{err.error_count()} schema error(s)"
+            ) from None
+
+    def load(self, session_id: str) -> SessionState:
+        """Like `get`, but a missing file raises SESSION_NOT_FOUND (Requirement 21.5)."""
+        session = self.get(session_id)
+        if session is None:
+            raise SessionNotFoundError(
+                f"Session '{session_id}' does not exist.", details={"session_id": session_id}
+            )
+        return session
 
     def list_sessions(self) -> list[dict[str, Any]]:
         """Lists metadata of all stored sessions, sorted by last update."""

@@ -32,6 +32,7 @@ from luna.core.errors import (
     InvalidSessionIdError,
     LunaError,
     NotFoundError,
+    SessionSchemaInvalidError,
 )
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.kb import KBSearchRequest, SQLiteKBStore, build_context_pack
@@ -139,7 +140,9 @@ class LunaMCPService:
             try:
                 if self.session_storage.get(session_id) is not None:
                     self.session_storage.append_event(session_id, ev)
-            except ValueError:
+            except (ValueError, SessionSchemaInvalidError):
+                # Bookkeeping only: an invalid id or an unreadable session file must not replace the error
+                # the tool is already returning; the tool itself reports SESSION_SCHEMA_INVALID.
                 pass
 
     # ------------------------------------------------------------------
