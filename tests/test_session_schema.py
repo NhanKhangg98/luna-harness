@@ -677,3 +677,161 @@ def test_non_finite_floats_are_refused_where_they_are_written(assign: Any) -> No
     session = SessionState(session_id="nan-1", title="t")
     with pytest.raises(ValidationError, match="finite"):
         assign(session)
+
+
+# ---- 26.5: the session keeps ticket ids; ticket content lives in the Ticket_Store (21.7, 21.8) -----
+
+_TICKET_TEXT = {
+    "cr_title": "CRTITLE-7f3a hoàn tiền một phần",
+    "cr_desc": "CRDESC-7f3a mở rộng webhook",
+    "cr_impact": "CRIMPACT-7f3a chỉ đụng TASK-02",
+    "cr_reason": "CRREASON-7f3a đảo ngược được",
+    "bug_title": "BUGTITLE-7f3a webhook trả 500",
+    "bug_desc": "BUGDESC-7f3a chữ ký rỗng",
+    "bug_repro": "BUGREPRO-7f3a gửi POST không header",
+}
+_PLAN = {
+    "feature_name": "F", "architecture_overview": "A",
+    "tasks_breakdown": [
+        {"task_id": "TASK-01", "title": "T1", "layer": "core", "dependencies": [], "acceptance_criteria": ["ok"]},
+        {"task_id": "TASK-02", "title": "T2", "layer": "api", "dependencies": [], "acceptance_criteria": ["ok"]},
+    ],
+}
+
+
+def _cli_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    sessions, tickets = tmp_path / "sessions", tmp_path / "tickets"
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(sessions))
+    monkeypatch.setenv("LUNA_TICKETS_DIR", str(tickets))
+    return sessions, tickets
+
+
+def _seed_session(sessions: Path, session_id: str) -> None:
+    from luna.core.persistence import SessionStorage
+
+    session = SessionState(session_id=session_id, title="t")
+    session.artifacts.planning_spec = _PLAN
+    SessionStorage(sessions).save(session)
+
+
+def _invoke(*args: str) -> dict[str, Any]:
+    from typer.testing import CliRunner
+
+    from luna.cli import app
+
+    result = CliRunner().invoke(app, [*args, "--json"])
+    assert result.exit_code == 0, result.stdout
+    return json.loads(result.stdout)
+
+
+def test_session_file_contains_ticket_ids_not_ticket_content(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """21.7: every ticket command that touches the session leaves ids there, never the ticket's text."""
+    sessions, tickets = _cli_env(tmp_path, monkeypatch)
+    _seed_session(sessions, "tk-1")
+    t = _TICKET_TEXT
+    _invoke("task", "init", "tk-1")
+    cr = _invoke("cr", "create", "--title", t["cr_title"], "--desc", t["cr_desc"], "--session-id", "tk-1",
+                 "--door", "type_2", "--affects", "TASK-02")["ticket"]["ticket_id"]
+    _invoke("cr", "assess", cr, "--impact", t["cr_impact"])
+    _invoke("cr", "approve", cr, "--reason", t["cr_reason"])
+    _invoke("cr", "apply", cr)
+    bug = _invoke("bug", "create", "--title", t["bug_title"], "--desc", t["bug_desc"], "--session-id", "tk-1",
+                  "--repro", t["bug_repro"], "--severity", "HIGH")["ticket"]["ticket_id"]
+    _invoke("task", "block", "tk-1", "TASK-01", "--reason", "chờ sửa lỗi", "--ticket", bug)
+
+    session_text = (sessions / "tk-1.json").read_text(encoding="utf-8")
+    ticket_text = "".join(p.read_text(encoding="utf-8") for p in tickets.glob("*.json"))
+    for name, text in t.items():
+        assert text in ticket_text, f"{name} should be in the Ticket_Store"
+        assert text not in session_text, f"{name} was copied into the session file"
+    session = json.loads(session_text)
+    assert cr in session_text and bug in session_text  # the ids are kept
+    assert session["ticket_id"] == cr
+    assert session["task_executions"]["TASK-01"]["linked_ticket_ids"] == [bug]
+    assert {"ticket_id": cr, "spec_version": "1.1", "affected_task_ids": ["TASK-02"]} in [
+        e["details"] for e in session["audit_log"] if e["action"] == "CR_APPLIED"
+    ]
+
+
+@pytest.mark.parametrize("path", V030_FILES, ids=[p.stem for p in V030_FILES])
+def test_v030_session_files_hold_ticket_ids_not_ticket_content(path: Path) -> None:
+    """Measured for 26.5: Luna v0.3.0 never wrote ticket content into a session either."""
+    session_text = path.read_text(encoding="utf-8")
+    for ticket_file in sorted((FIXTURES_V030 / "tickets").glob("*.json")):
+        ticket = json.loads(ticket_file.read_text(encoding="utf-8"))
+        for field in ("title", "description", "impact_summary", "decision_reason", "repro_steps"):
+            value = ticket.get(field)
+            if value:
+                assert value not in session_text, f"{ticket_file.stem}.{field} found in {path.name}"
+
+
+def test_no_session_write_reads_ticket_content() -> None:
+    """Static guard for 21.7: no statement that writes into a session reads a ticket's text fields."""
+    import ast
+
+    ticket_names = {"cr", "bug", "ticket", "created", "linked", "change_request"}
+    content = {"title", "description", "impact_summary", "decision_reason", "repro_steps", "history",
+               "model_dump", "model_dump_json", "decision_claimed_name", "human_signoff_ref"}
+    session_lists = {"audit_log", "human_feedback_history", "rework_history"}
+
+    def writes_session(node: ast.AST) -> bool:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            func = node.func
+            if func.attr == "log_action":
+                return True
+            return func.attr in ("append", "extend") and isinstance(func.value, ast.Attribute) and func.value.attr in session_lists
+        if isinstance(node, ast.Assign):
+            return any(
+                any(part in ast.unparse(t) for part in (".artifacts", ".task_executions", ".gate_results"))
+                or ast.unparse(t).endswith(".ticket_id")
+                for t in node.targets
+            )
+        return False
+
+    offenders, writes = [], 0
+    for path in sorted((Path(__file__).parents[1] / "luna").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not writes_session(node):
+                continue
+            writes += 1
+            for sub in ast.walk(node):
+                if (isinstance(sub, ast.Attribute) and sub.attr in content
+                        and isinstance(sub.value, ast.Name) and sub.value.id in ticket_names):
+                    offenders.append(f"{path.name}:{node.lineno} {ast.unparse(sub)}")
+    assert writes >= 50, "the scan found too few session writes; the patterns no longer match the code"
+    assert offenders == []
+
+
+def test_show_and_mcp_session_status_read_tickets_from_ticket_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """21.8: change the ticket in the Ticket_Store after the session was saved; both outputs show the new text."""
+    import asyncio
+
+    from luna.adapters.mcp.server import create_mcp_server
+    from luna.core.tickets import TicketStorage
+
+    sessions, tickets = _cli_env(tmp_path, monkeypatch)
+    _seed_session(sessions, "tk-2")
+    cr = _invoke("cr", "create", "--title", "Tiêu đề cũ", "--desc", "Mô tả cũ", "--session-id", "tk-2",
+                 "--door", "type_2")["ticket"]["ticket_id"]
+    session_before = (sessions / "tk-2.json").read_bytes()
+
+    store = TicketStorage(tickets)
+    stored = store.get(cr)
+    assert stored is not None
+    store.save(stored.model_copy(update={"title": "Tiêu đề MỚI sau khi lưu phiên", "description": "Mô tả MỚI"}))
+    assert (sessions / "tk-2.json").read_bytes() == session_before  # the session itself did not change
+
+    shown = _invoke("show", "tk-2")
+    assert [(t["ticket_id"], t["title"], t["description"]) for t in shown["open_tickets"]] == [
+        (cr, "Tiêu đề MỚI sau khi lưu phiên", "Mô tả MỚI")
+    ]
+
+    server = create_mcp_server(workspace_root=tmp_path, sessions_dir=sessions, tickets_dir=tickets)
+    result = asyncio.run(server.call_tool("luna_session_status", {"session_id": "tk-2"}))
+    blocks = result[0] if isinstance(result, tuple) else result
+    status = json.loads(blocks[0].text)
+    assert [(t["ticket_id"], t["title"], t["description"]) for t in status["data"]["open_tickets"]] == [
+        (cr, "Tiêu đề MỚI sau khi lưu phiên", "Mô tả MỚI")
+    ]
