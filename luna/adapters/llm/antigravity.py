@@ -11,7 +11,7 @@ from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-from .base import BaseLLMProvider
+from luna.core.ports.llm import BaseLLMProvider
 
 T = TypeVar("T", bound=BaseModel)
 

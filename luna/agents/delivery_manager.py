@@ -10,7 +10,6 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.tiering import AgentRole, ModelTierRegistry
 from luna.core.errors import HumanApprovalRequiredError, InternalStateError
 from luna.core.events import (
@@ -23,6 +22,7 @@ from luna.core.events import (
 from luna.core.kb import BaseKBStore, KBSearchRequest, build_context_pack
 from luna.core.persistence import SessionStorage
 from luna.core.ports.approver import ApprovalCredential
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.rework import (
     CritiqueItem,
     CritiqueSeverity,

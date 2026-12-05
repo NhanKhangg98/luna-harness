@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.agents.planning_reviewer_agent import PlanningReviewVerdict
 from luna.agents.reviewer_agent import ReviewVerdict
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.security.dlp import ZeroTrustDLP, sanitize_data, sanitize_model
 from luna.phases.b0_intake.models import DimensionScore, IntakeAnalysisResult, IntakeVerdict
 from luna.phases.b0_planning.models import APIContract, PlanningSpec, PlanTask

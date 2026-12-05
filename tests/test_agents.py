@@ -1,6 +1,5 @@
 """Unit tests for Multi-Agent Delivery Manager & Isolated Reviewer."""
 
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.agents.base import BaseAgent
 from luna.agents.delivery_manager import DeliveryManager
 from luna.agents.intake_agent import IntakeAgent
@@ -8,6 +7,7 @@ from luna.agents.planning_reviewer_agent import PlanningReviewVerdict
 from luna.agents.reviewer_agent import ReviewerAgent, ReviewVerdict
 from luna.core.events import EventBus, EventType, HITLRequestedEvent
 from luna.core.persistence import SessionStorage
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.state import PhaseName, PipelineStatus
 from luna.phases.b0_intake.models import (
     DimensionScore,

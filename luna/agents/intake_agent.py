@@ -3,8 +3,8 @@
 
 from typing import Any
 
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.core.events import EventBus
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.watchdog import WatchdogTimer
 from luna.phases.b0_intake.analyzer import IntakeAnalyzer
 from luna.phases.b0_intake.models import IntakeAnalysisResult

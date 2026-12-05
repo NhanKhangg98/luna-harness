@@ -24,9 +24,8 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from luna.core.events import EventBus, TelemetryRecordedEvent
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.security.dlp import ZeroTrustDLP
-
-from .base import BaseLLMProvider
 
 T = TypeVar("T", bound=BaseModel)
 

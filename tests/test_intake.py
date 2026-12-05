@@ -4,8 +4,8 @@ import asyncio
 
 import pytest
 
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.core.events import EventBus, GateEvaluatedEvent
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.watchdog import WatchdogTimeoutError, WatchdogTimer
 from luna.phases.b0_intake.analyzer import IntakeAnalyzer
 from luna.phases.b0_intake.models import (

@@ -14,7 +14,6 @@ import pytest
 from typer.testing import CliRunner
 
 from luna.adapters.approval import wiring
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.agents.delivery_manager import DeliveryManager
 from luna.agents.planning_reviewer_agent import PlanningReviewVerdict
 from luna.agents.reviewer_agent import ReviewVerdict
@@ -23,6 +22,7 @@ from luna.core.errors import HumanApprovalRequiredError
 from luna.core.events import EventBus, HITLResolvedEvent
 from luna.core.persistence import SessionStorage
 from luna.core.ports.approver import encode_token
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.rework import (
     CritiqueItem,
     CritiqueSeverity,

@@ -1,8 +1,8 @@
 """Intake Analyzer Agent Implementation."""
 
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.gemini import GeminiProvider
 from luna.core.events import EventBus, GateEvaluatedEvent
+from luna.core.ports.llm import BaseLLMProvider
 
 from .models import (
     DIMENSION_WEIGHTS,

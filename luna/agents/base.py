@@ -9,9 +9,9 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.gemini import GeminiProvider
 from luna.core.events import BaseEvent, EventBus, EventType
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.security.dlp import ZeroTrustDLP, sanitize_model
 from luna.core.state import SessionState
 from luna.core.watchdog import WatchdogTimer

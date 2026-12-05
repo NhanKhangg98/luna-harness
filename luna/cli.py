@@ -39,7 +39,6 @@ from luna.adapters.cli.governance_commands import bug_app, cr_app, task_app
 from luna.adapters.cli.json_output import emit_json
 from luna.adapters.cli.kb_commands import kb_app
 from luna.adapters.llm.antigravity import AntigravityNativeProvider
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.gemini import GeminiProvider
 from luna.adapters.llm.tiering import ModelTierRegistry
 from luna.agents import BusinessQAAgent, RedTeamHackerAgent
@@ -56,6 +55,7 @@ from luna.core.errors import HumanApprovalRequiredError
 from luna.core.gates import record_gate_result
 from luna.core.persistence import SessionStorage, atomic_write_text, create_session_event_bus
 from luna.core.ports.approver import ApproverUnavailableError
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.rework import HITLAction, HITLCheckpoint, ReworkCircuitBreaker, ReworkRoundRecord
 from luna.core.security.approval_requests import session_approval_request, session_is_type1_pending
 from luna.core.security.dlp import ZeroTrustDLP, sanitize_data

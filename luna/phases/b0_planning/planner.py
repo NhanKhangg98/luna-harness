@@ -1,9 +1,9 @@
 """Planning Engine Implementation."""
 
 
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.gemini import GeminiProvider
 from luna.core.events import EventBus
+from luna.core.ports.llm import BaseLLMProvider
 from luna.phases.b0_intake.models import IntakeAnalysisResult
 
 from .models import PlanningSpec

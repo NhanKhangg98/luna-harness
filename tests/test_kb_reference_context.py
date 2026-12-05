@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.agents.intake_agent import IntakeAgent
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.watchdog import WatchdogTimer
 from luna.phases.b0_intake.analyzer import (
     INPUT_END,

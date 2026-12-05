@@ -9,9 +9,9 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.core.errors import InternalStateError
 from luna.core.events import EventBus, GateEvaluatedEvent
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.watchdog import WatchdogTimer
 
 from .base import BaseAgent

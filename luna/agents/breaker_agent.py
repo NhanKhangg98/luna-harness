@@ -12,9 +12,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.tiering import AgentRole, ModelTierRegistry
 from luna.core.events import EventBus, GateEvaluatedEvent
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.security.test_integrity import TestIntegrityGuard
 from luna.core.watchdog import WatchdogTimer
 from luna.phases.b5_breaker.fuzzer import ErgonomicFuzzer

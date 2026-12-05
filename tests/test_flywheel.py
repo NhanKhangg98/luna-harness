@@ -3,8 +3,8 @@
 import json
 from pathlib import Path
 
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.core.persistence import SessionStorage
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.state import PhaseName, PipelineStatus, SessionState
 from luna.flywheel import (
     DEFAULT_BENCHMARK_CASES,

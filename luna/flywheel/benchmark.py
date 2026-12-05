@@ -8,7 +8,7 @@ Addresses:
 
 import time
 
-from luna.adapters.llm.base import BaseLLMProvider
+from luna.core.ports.llm import BaseLLMProvider
 from luna.flywheel.models import (
     BenchmarkCase,
     BenchmarkCaseResult,

@@ -10,8 +10,9 @@ import os
 from enum import Enum
 from typing import ClassVar
 
+from luna.core.ports.llm import BaseLLMProvider
+
 from .antigravity import AntigravityNativeProvider
-from .base import BaseLLMProvider
 from .gemini import GeminiProvider
 from .openai_compatible import OpenAICompatibleProvider
 

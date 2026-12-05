@@ -1,8 +1,8 @@
 """Specialized Planning Agent for Architecture and Work Breakdown."""
 
 
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.core.events import EventBus
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.watchdog import WatchdogTimer
 from luna.phases.b0_intake.models import IntakeAnalysisResult
 from luna.phases.b0_planning.models import PlanningSpec
