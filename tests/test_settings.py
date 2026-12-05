@@ -1,0 +1,186 @@
+"""Requirement 19: Luna_Settings declares every environment variable Luna reads."""
+
+import pytest
+from pydantic import SecretStr, ValidationError
+from pydantic_settings import BaseSettings
+
+from luna.adapters.llm.gemini import GeminiProvider
+from luna.adapters.llm.tiering import AgentRole
+from luna.settings import ROLES, SANDBOX_MODES, THINKING_LEVELS, LunaSettings
+
+# Names Luna v0.3.0 read (`git archive 9ed70d2`, AST scan of os.getenv / os.environ in luna/).
+# Fixed on purpose: this table is the contract, not a copy computed from the code under test.
+V030_STATIC_NAMES = {
+    "GEMINI_API_KEY": "key-1",
+    "GEMINI_MODEL": "gemini-x",
+    "GEMINI_THINKING_LEVEL": "high",
+    "OPENAI_API_KEY": "key-2",
+    "OPENAI_MODEL": "gpt-x",
+    "OPENAI_BASE_URL": "http://localhost:1/v1",
+    "DEEPSEEK_API_KEY": "key-3",
+    "DEEPSEEK_MODEL": "ds-x",
+    "GITHUB_TOKEN": "ghp-x",
+    "LUNA_BRIDGE_FILE": "bridge-x.json",
+    "LUNA_NATIVE_PAYLOAD": '{"a": 1}',
+    "LUNA_NATIVE_RESPONSE": "reply",
+    "LUNA_DOCKER_IMAGE": "img:x",
+    "LUNA_SANDBOX_MODE": "docker",
+    "LUNA_KB_PATH": "kb-x.sqlite",
+    "LUNA_REGISTRY_DIR": "reg-x",
+    "LUNA_STORAGE_DIR": "sess-x",
+    "LUNA_TICKETS_DIR": "tick-x",
+    "LUNA_TIER_PROFILE": "free",
+    "LUNA_WATCHDOG_TIMEOUT": "12.5",
+    "LUNA_STRICT_TTY_APPROVAL": "yes",
+}
+# v0.3.0 built these as f"LUNA_{role.upper()}_{suffix}" for any `AgentRole`.
+V030_ROLE_SUFFIXES = ("PROVIDER", "MODEL", "THINKING_LEVEL", "BASE_URL", "API_KEY")
+V030_ROLES = ("intake", "reviewer", "planning", "planning_reviewer", "build", "breaker")
+# Added in Wave A (Requirements 2, 4, 7).
+WAVE_A_NAMES = {
+    "LUNA_APPROVER_KEY_FILE": "approver.key.json",
+    "LUNA_APPROVERS_FILE": "approvers.json",
+    "LUNA_APPROVER_KEY_FINGERPRINT": "aa:bb",
+    "LUNA_APPROVAL_TOKEN": "token-x",
+    "LUNA_APPROVER_PASSPHRASE": "pass-x",
+}
+
+
+def _role_names() -> dict[str, str]:
+    sample = {
+        "PROVIDER": "deepseek",
+        "MODEL": "m-x",
+        "THINKING_LEVEL": "low",
+        "BASE_URL": "http://localhost:2/v1",
+        "API_KEY": "role-key",
+    }
+    return {
+        f"LUNA_{role.upper()}_{suffix}": sample[suffix] for role in V030_ROLES for suffix in V030_ROLE_SUFFIXES
+    }
+
+
+ALL_NAMES = {**V030_STATIC_NAMES, **_role_names(), **WAVE_A_NAMES}
+
+
+def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ALL_NAMES:
+        monkeypatch.delenv(name, raising=False)
+
+
+def _value(settings: LunaSettings, env_name: str) -> object:
+    value = getattr(settings, env_name.lower())
+    return value.get_secret_value() if isinstance(value, SecretStr) else value
+
+
+@pytest.mark.parametrize("env_name", sorted(ALL_NAMES))
+def test_accepts_every_env_name_read_by_v030(env_name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clean_env(monkeypatch)
+    baseline = LunaSettings()
+    monkeypatch.setenv(env_name, ALL_NAMES[env_name])
+    loaded = LunaSettings()
+    assert env_name.lower() in LunaSettings.model_fields, f"{env_name} is not declared"
+    assert _value(loaded, env_name) != _value(baseline, env_name), f"{env_name} was read but changed nothing"
+
+
+def test_role_names_cover_every_agent_role() -> None:
+    assert set(V030_ROLES) == {role.value for role in AgentRole}
+    assert tuple(ROLES) == V030_ROLES
+
+
+def test_every_field_has_type_default_and_description() -> None:
+    for name, field in LunaSettings.model_fields.items():
+        assert field.annotation is not None, name
+        assert not field.is_required(), f"{name} has no default"
+        assert field.description and field.description.strip(), f"{name} has no description"
+
+
+def test_declared_fields_are_exactly_the_known_names() -> None:
+    assert set(LunaSettings.model_fields) == {n.lower() for n in ALL_NAMES}
+
+
+def test_settings_class_uses_pydantic_settings() -> None:
+    assert issubclass(LunaSettings, BaseSettings)
+    assert LunaSettings.__module__ == "luna.settings"
+
+
+def test_defaults_match_v030(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clean_env(monkeypatch)
+    s = LunaSettings()
+    assert s.gemini_model == "gemini-4-neon"
+    assert s.luna_tier_profile == "paid"
+    assert s.luna_sandbox_mode == "local"
+    assert s.luna_docker_image == "python:3.12-slim"
+    assert s.luna_watchdog_timeout == 300.0
+    assert s.luna_storage_dir.as_posix() == ".luna/sessions"
+    assert s.luna_tickets_dir.as_posix() == ".luna/tickets"
+    assert s.luna_registry_dir.as_posix() == ".luna/registry"
+    assert s.luna_bridge_file.as_posix() == ".luna/bridge.json"
+    assert s.luna_strict_tty_approval is False
+    assert s.gemini_api_key is None
+
+
+def test_constructor_value_wins_over_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LUNA_SANDBOX_MODE", "docker")
+    assert LunaSettings(luna_sandbox_mode="local").luna_sandbox_mode == "local"
+
+
+def test_empty_variable_counts_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LUNA_STORAGE_DIR", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "   ")
+    s = LunaSettings()
+    assert s.luna_storage_dir.as_posix() == ".luna/sessions"
+    assert s.gemini_api_key is None or s.gemini_api_key.get_secret_value() == ""
+
+
+def test_secret_text_is_stripped_and_not_printed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "  AIza-secret-value\n")
+    s = LunaSettings()
+    assert s.gemini_api_key is not None
+    assert s.gemini_api_key.get_secret_value() == "AIza-secret-value"
+    assert "AIza-secret-value" not in repr(s)
+    assert "AIza-secret-value" not in str(s.model_dump())
+
+
+@pytest.mark.parametrize(
+    ("env_name", "bad"),
+    [
+        ("LUNA_WATCHDOG_TIMEOUT", "abc"),
+        ("LUNA_WATCHDOG_TIMEOUT", "0"),
+        ("LUNA_WATCHDOG_TIMEOUT", "-5"),
+        ("LUNA_WATCHDOG_TIMEOUT", "nan"),
+        ("LUNA_SANDBOX_MODE", "kubernetes"),
+        ("GEMINI_THINKING_LEVEL", "ultra"),
+        ("LUNA_REVIEWER_THINKING_LEVEL", "ultra"),
+    ],
+)
+def test_values_v030_rejected_are_rejected(env_name: str, bad: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clean_env(monkeypatch)
+    monkeypatch.setenv(env_name, bad)
+    with pytest.raises(ValidationError) as info:
+        LunaSettings()
+    assert env_name.lower() in str(info.value).lower()
+
+
+@pytest.mark.parametrize(
+    ("env_name", "good", "field", "expected"),
+    [
+        ("LUNA_SANDBOX_MODE", " Docker-Sandbox ", "luna_sandbox_mode", "docker-sandbox"),
+        ("LUNA_TIER_PROFILE", "FREE", "luna_tier_profile", "free"),
+        ("LUNA_TIER_PROFILE", "anything-else", "luna_tier_profile", "anything-else"),
+        ("GEMINI_THINKING_LEVEL", "HIGH", "gemini_thinking_level", "high"),
+        ("LUNA_STRICT_TTY_APPROVAL", "TRUE", "luna_strict_tty_approval", True),
+        ("LUNA_STRICT_TTY_APPROVAL", "maybe", "luna_strict_tty_approval", False),
+        ("LUNA_STRICT_TTY_APPROVAL", "0", "luna_strict_tty_approval", False),
+    ],
+)
+def test_values_v030_accepted_are_still_accepted(
+    env_name: str, good: str, field: str, expected: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clean_env(monkeypatch)
+    monkeypatch.setenv(env_name, good)
+    assert getattr(LunaSettings(), field) == expected
+
+
+def test_value_sets_match_the_adapters() -> None:
+    assert frozenset(THINKING_LEVELS) == GeminiProvider.VALID_THINKING_LEVELS
+    assert {"local", "docker"} <= SANDBOX_MODES

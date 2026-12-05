@@ -10,8 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.10.0,<3",
-    # pydantic-settings is declared for Requirement 19 (Luna_Settings) and is not imported yet; the
-    # exception in tests/test_dependency_declarations.py is removed in task 24.1.
+    # Luna_Settings (luna/settings.py, Requirement 19) is built on pydantic-settings.
     "pydantic-settings>=2.0.0,<3",
     # uvicorn is not imported: `luna test-live main:app` starts the target with `python -m uvicorn`.
     "uvicorn>=0.30.0,<1",
@@ -97,6 +96,7 @@ forbidden_modules = [
     "luna.execution",
     "luna.flywheel",
     "luna.phases",
+    "luna.settings",
 ]
 
 [[tool.importlinter.contracts]]

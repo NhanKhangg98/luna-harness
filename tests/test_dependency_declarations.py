@@ -51,8 +51,8 @@ REPO = PYPROJECT.parent
 DIST_OF_MODULE = {"yaml": "pyyaml", "dotenv": "python-dotenv", "pydantic_settings": "pydantic-settings"}
 # Runtime dependencies that `luna/` does not import, each with the reason it is still declared.
 NOT_IMPORTED_BUT_NEEDED = {
-    # Removed in task 24.1, when Requirement 19 starts importing it.
-    "pydantic-settings": "declared ahead of Requirement 19 (gap (a) of the task plan)",
+    # cũ → mới (task 24.1): cũ có hai ngoại lệ (pydantic-settings, uvicorn); mới còn một, vì
+    # luna/settings.py import pydantic_settings (khoảng trống thứ tự (a) đã đóng).
     # `luna test-live main:app` starts the target as `python -m uvicorn`; checked in the test below.
     "uvicorn": "started as a subprocess by luna/execution/lifecycle/runtime.py",
 }
@@ -87,7 +87,7 @@ def test_runtime_dependencies_are_imported_by_luna() -> None:
     assert unused == set(), f"declared at runtime but never imported by luna/: {sorted(unused)}"
 
 
-def test_the_two_exceptions_are_still_real() -> None:
+def test_the_exception_is_still_real() -> None:
     """An exception that stopped being true must be removed, not left behind."""
     declared = {_dist_name(spec) for spec in _runtime_dependencies()}
     assert set(NOT_IMPORTED_BUT_NEEDED) <= declared
