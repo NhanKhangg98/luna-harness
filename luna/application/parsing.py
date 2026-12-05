@@ -29,7 +29,7 @@ def parse_enum(enum_cls: type[E], raw: E | str, label: str) -> E:
     allowed = [str(m.value) for m in enum_cls]
     raise InvalidInputError(
         f"Invalid {label} '{raw}'. Allowed: {', '.join(allowed)}.",
-        details={"field": label, "allowed": allowed},
+        details={"field": label, "value": str(raw), "allowed": allowed},
     )
 
 

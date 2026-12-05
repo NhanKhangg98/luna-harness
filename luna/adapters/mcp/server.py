@@ -14,15 +14,17 @@ import asyncio
 import json
 import logging
 import sys
-from enum import Enum
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import ValidationError
 
 from luna.adapters.approval import wiring
 from luna.adapters.mcp.security import WorkspaceGuard, mcp_error, mcp_ok
 from luna.application.container import build_container
+from luna.application.error_codes import error_code
+from luna.application.governance import GovernanceService
 from luna.application.intake import IntakeService
 from luna.application.verification import MISSING_BASELINE, VerificationService
 from luna.core.errors import (
@@ -37,12 +39,9 @@ from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.security.test_integrity import (
     baseline_object_id,
 )
-from luna.core.tasks import TaskExecutionRecord, TaskStatus, TaskTracker
+from luna.core.tasks import TaskExecutionRecord, TaskStatus
 from luna.core.tickets import (
-    BugSeverity,
     DoorType,
-    TicketManager,
-    TicketType,
 )
 from luna.core.watchdog import WatchdogTimer
 from luna.phases.b0_intake.models import IntakeAnalysisResult
@@ -117,17 +116,17 @@ class LunaMCPService:
         self.container = container
         self.session_storage = container.session_storage
         self.ticket_storage = container.ticket_storage
-        self.ticket_manager = TicketManager(
-            storage=self.ticket_storage,
-            event_bus=self.event_bus,
+        # Ticket, task and approval operations are implemented once (Requirement 20.1). The ticket manager
+        # stays reachable as `self.ticket_manager` (Property 1 swaps its guard in tests).
+        self.governance = GovernanceService(
             session_storage=self.session_storage,
-            dlp=self.dlp,
-        )
-        self.task_tracker = TaskTracker(
-            session_storage=self.session_storage,
+            ticket_storage=self.ticket_storage,
             event_bus=self.event_bus,
             dlp=self.dlp,
+            actor="MCPAdapter",
         )
+        self.ticket_manager = self.governance.ticket_manager
+        self.task_tracker = self.governance.task_tracker
 
     def _emit_invocation(self, tool_name: str, session_id: str | None = None, ok: bool = True) -> None:
         ev = BaseEvent(
@@ -142,15 +141,6 @@ class LunaMCPService:
                     self.session_storage.append_event(session_id, ev)
             except ValueError:
                 pass
-
-    @staticmethod
-    def _parse_enum(enum_cls: type[Enum], raw: str, label: str) -> Any:
-        cleaned = raw.strip()
-        for member in enum_cls:
-            if member.value.lower() == cleaned.lower() or member.name.lower() == cleaned.lower():
-                return member
-        allowed = ", ".join(m.value for m in enum_cls)
-        raise ValueError(f"Invalid {label} '{raw}'. Allowed: {allowed}.")
 
     # ------------------------------------------------------------------
     # Tool 1: luna_evaluate_intake
@@ -271,46 +261,23 @@ class LunaMCPService:
     ) -> str:
         """Manages PlanTask execution records with deterministic DAG and evidence enforcement."""
         act = action.strip().lower()
-        try:
-            if act == "init":
-                tasks = self.task_tracker.init_from_plan(session_id, overwrite=overwrite, actor="MCPAdapter")
-                self._emit_invocation("luna_task_update", session_id, ok=True)
-                return mcp_ok({"count": len(tasks), "tasks": [t.model_dump(mode="json") for t in tasks]}, self.dlp)
-            if act == "list":
-                summary = self.task_tracker.summary(session_id)
-                self._emit_invocation("luna_task_update", session_id, ok=True)
-                return mcp_ok(summary, self.dlp)
-            if act == "add":
-                rec = self.task_tracker.add_task(
-                    session_id,
-                    task_id=task_id,
-                    title=title,
-                    layer=layer,
-                    dependencies=dependencies,
-                    acceptance_criteria=acceptance_criteria,
-                    actor="MCPAdapter",
-                )
-                self._emit_invocation("luna_task_update", session_id, ok=True)
-                return mcp_ok({"task": rec.model_dump(mode="json")}, self.dlp)
-            if act == "start":
-                rec = self.task_tracker.start_task(session_id, task_id, owner=owner, actor="MCPAdapter")
-                self._emit_invocation("luna_task_update", session_id, ok=True)
-                return mcp_ok({"task": rec.model_dump(mode="json")}, self.dlp)
-            if act == "done":
-                rec = self.task_tracker.complete_task(session_id, task_id, evidence=evidence, actor="MCPAdapter")
-                self._emit_invocation("luna_task_update", session_id, ok=True)
-                return mcp_ok({"task": rec.model_dump(mode="json")}, self.dlp)
-            if act == "block":
-                rec = self.task_tracker.block_task(
-                    session_id,
-                    task_id,
-                    reason=reason,
-                    ticket_id=ticket_id,
-                    actor="MCPAdapter",
-                )
-                self._emit_invocation("luna_task_update", session_id, ok=True)
-                return mcp_ok({"task": rec.model_dump(mode="json")}, self.dlp)
-
+        g = self.governance
+        calls: dict[str, Callable[[], Any]] = {
+            "init": lambda: g.init_tasks(session_id, overwrite=overwrite),
+            "list": lambda: g.list_tasks(session_id),
+            "add": lambda: g.add_task(
+                session_id,
+                task_id=task_id,
+                title=title,
+                layer=layer,
+                dependencies=dependencies,
+                acceptance_criteria=acceptance_criteria,
+            ),
+            "start": lambda: g.start_task(session_id, task_id, owner=owner),
+            "done": lambda: g.complete_task(session_id, task_id, evidence=evidence),
+            "block": lambda: g.block_task(session_id, task_id, reason=reason, ticket_id=ticket_id),
+        }
+        if act not in calls:
             self._emit_invocation("luna_task_update", session_id, ok=False)
             return mcp_error(
                 "INVALID_ACTION",
@@ -318,14 +285,27 @@ class LunaMCPService:
                 hint="Allowed actions: init, list, add, start, done, block.",
                 dlp=self.dlp,
             )
-        except ValueError as err:
+        try:
+            outcome = calls[act]()
+        except (LunaError, ValueError) as err:
             self._emit_invocation("luna_task_update", session_id, ok=False)
-            return mcp_error("TASK_GUARD_BLOCKED", str(err), dlp=self.dlp)
+            return self._error_envelope(err)
+        self._emit_invocation("luna_task_update", session_id, ok=True)
+        if act == "init":
+            return mcp_ok({"count": len(outcome), "tasks": [t.model_dump(mode="json") for t in outcome]}, self.dlp)
+        if act == "list":
+            return mcp_ok(outcome.summary, self.dlp)
+        return mcp_ok({"task": outcome.model_dump(mode="json")}, self.dlp)
 
     # ------------------------------------------------------------------
     # Tool 5: luna_ticket_manage (Type-1 CR approval strictly blocked!)
     # ------------------------------------------------------------------
-    def ticket_manage(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
+    _TICKET_ACTION_HINTS: ClassVar[dict[str, str]] = {
+        "cr": "Allowed CR actions: create, list, show, assess, approve (Type-2 only), reject, apply.",
+        "bug": "Allowed BUG actions: create, list, show, triage, start, verify, close.",
+    }
+
+    def ticket_manage(
         self,
         ticket_kind: str,
         action: str,
@@ -334,7 +314,7 @@ class LunaMCPService:
         title: str = "",
         description: str = "",
         session_id: str | None = None,
-        door_type: str = "type_1",
+        door_type: str = "",
         severity: str = "",
         impact_summary: str = "",
         affected_task_ids: list[str] | None = None,
@@ -345,136 +325,68 @@ class LunaMCPService:
         reason: str = "",
         spec_version: str | None = None,
     ) -> str:
-        """Manages CR-xxx and BUG-xxx lifecycles; blocks AI self-approval of Type-1 CRs (A-01)."""
+        """Manages CR-xxx and BUG-xxx lifecycles; blocks AI self-approval of Type-1 CRs (A-01).
+
+        `door_type` left empty means type_1 for `create` and "keep the CR's door type" for `assess`,
+        as on the CLI (BL-01, Owner decision 4A, 2026-12-05).
+        """
         kind = ticket_kind.strip().lower()
         act = action.strip().lower()
-
-        try:
-            if kind == "cr":
-                if act == "create":
-                    door = self._parse_enum(DoorType, door_type, "door_type")
-                    cr = self.ticket_manager.create_cr(
-                        title=title,
-                        description=description,
-                        session_id=session_id,
-                        door_type=door,
-                        affected_task_ids=affected_task_ids,
-                        actor="MCPAdapter",
-                    )
-                    self._emit_invocation("luna_ticket_manage", session_id, ok=True)
-                    return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
-                if act == "list":
-                    items = self.ticket_storage.list_tickets(ticket_type=TicketType.CR, session_id=session_id)
-                    self._emit_invocation("luna_ticket_manage", session_id, ok=True)
-                    return mcp_ok({"count": len(items), "tickets": [t.model_dump(mode="json") for t in items]}, self.dlp)
-                if act == "show":
-                    shown_cr = self.ticket_storage.get_cr(ticket_id)
-                    if shown_cr is None:
-                        return mcp_error("NOT_FOUND", f"Change Request '{ticket_id}' not found.", dlp=self.dlp)
-                    self._emit_invocation("luna_ticket_manage", shown_cr.session_id, ok=True)
-                    return mcp_ok({"ticket": shown_cr.model_dump(mode="json")}, self.dlp)
-                if act == "assess":
-                    door = self._parse_enum(DoorType, door_type, "door_type") if door_type else None
-                    cr = self.ticket_manager.assess_cr(
-                        ticket_id,
-                        impact_summary=impact_summary,
-                        door_type=door,
-                        affected_task_ids=affected_task_ids,
-                        actor="MCPAdapter",
-                    )
-                    self._emit_invocation("luna_ticket_manage", cr.session_id, ok=True)
-                    return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
-                if act == "approve":
-                    # CRITICAL SECURITY GUARD (R1 / A-01): MCP never carries a credential; the
-                    # Approval_Guard denies every Type-1 approval with entry_point="mcp".
-                    cr = self.ticket_manager.approve_cr(ticket_id, reason=reason, entry_point="mcp")
-                    self._emit_invocation("luna_ticket_manage", cr.session_id, ok=True)
-                    return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
-                if act == "reject":
-                    cr = self.ticket_manager.reject_cr(ticket_id, reason=reason, entry_point="mcp")
-                    self._emit_invocation("luna_ticket_manage", cr.session_id, ok=True)
-                    return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
-                if act == "apply":
-                    cr = self.ticket_manager.apply_cr(ticket_id, spec_version=spec_version, actor="MCPAdapter")
-                    self._emit_invocation("luna_ticket_manage", cr.session_id, ok=True)
-                    return mcp_ok({"ticket": cr.model_dump(mode="json")}, self.dlp)
-
-                return mcp_error(
-                    "INVALID_ACTION",
-                    f"Unsupported CR action '{action}'.",
-                    hint="Allowed CR actions: create, list, show, assess, approve (Type-2 only), reject, apply.",
-                    dlp=self.dlp,
-                )
-
-            if kind == "bug":
-                if act == "create":
-                    sev = self._parse_enum(BugSeverity, severity, "severity") if severity.strip() else BugSeverity.MEDIUM
-                    bug = self.ticket_manager.create_bug(
-                        title=title,
-                        description=description,
-                        severity=sev,
-                        session_id=session_id,
-                        repro_steps=repro_steps,
-                        actor="MCPAdapter",
-                    )
-                    self._emit_invocation("luna_ticket_manage", session_id, ok=True)
-                    return mcp_ok({"ticket": bug.model_dump(mode="json")}, self.dlp)
-                if act == "list":
-                    sev = self._parse_enum(BugSeverity, severity, "severity") if severity.strip() else None
-                    items = self.ticket_storage.list_tickets(
-                        ticket_type=TicketType.BUG,
-                        session_id=session_id,
-                        severity=sev,
-                    )
-                    self._emit_invocation("luna_ticket_manage", session_id, ok=True)
-                    return mcp_ok({"count": len(items), "tickets": [t.model_dump(mode="json") for t in items]}, self.dlp)
-                if act == "show":
-                    shown_bug = self.ticket_storage.get_bug(ticket_id)
-                    if shown_bug is None:
-                        return mcp_error("NOT_FOUND", f"Bug Ticket '{ticket_id}' not found.", dlp=self.dlp)
-                    self._emit_invocation("luna_ticket_manage", shown_bug.session_id, ok=True)
-                    return mcp_ok({"ticket": shown_bug.model_dump(mode="json")}, self.dlp)
-                if act == "triage":
-                    sev = self._parse_enum(BugSeverity, severity, "severity") if severity else None
-                    bug = self.ticket_manager.triage_bug(
-                        ticket_id, severity=sev, root_cause=root_cause, actor="MCPAdapter"
-                    )
-                    self._emit_invocation("luna_ticket_manage", bug.session_id, ok=True)
-                    return mcp_ok({"ticket": bug.model_dump(mode="json")}, self.dlp)
-                if act == "start":
-                    bug = self.ticket_manager.start_bug(ticket_id, actor="MCPAdapter")
-                    self._emit_invocation("luna_ticket_manage", bug.session_id, ok=True)
-                    return mcp_ok({"ticket": bug.model_dump(mode="json")}, self.dlp)
-                if act == "verify":
-                    bug = self.ticket_manager.verify_bug(
-                        ticket_id, evidence=evidence, resolution=resolution, actor="MCPAdapter"
-                    )
-                    self._emit_invocation("luna_ticket_manage", bug.session_id, ok=True)
-                    return mcp_ok({"ticket": bug.model_dump(mode="json")}, self.dlp)
-                if act == "close":
-                    bug = self.ticket_manager.close_bug(ticket_id, actor="MCPAdapter")
-                    self._emit_invocation("luna_ticket_manage", bug.session_id, ok=True)
-                    return mcp_ok({"ticket": bug.model_dump(mode="json")}, self.dlp)
-
-                return mcp_error(
-                    "INVALID_ACTION",
-                    f"Unsupported BUG action '{action}'.",
-                    hint="Allowed BUG actions: create, list, show, triage, start, verify, close.",
-                    dlp=self.dlp,
-                )
-
+        if kind not in self._TICKET_ACTION_HINTS:
             return mcp_error(
-                "INVALID_TICKET_KIND",
-                f"Unsupported ticket_kind '{ticket_kind}'.",
-                hint="Use 'cr' or 'bug'.",
+                "INVALID_TICKET_KIND", f"Unsupported ticket_kind '{ticket_kind}'.", hint="Use 'cr' or 'bug'.", dlp=self.dlp
+            )
+        if (kind, act) not in GovernanceService.TICKET_ACTIONS:
+            return mcp_error(
+                "INVALID_ACTION",
+                f"Unsupported {kind.upper()} action '{action}'.",
+                hint=self._TICKET_ACTION_HINTS[kind],
                 dlp=self.dlp,
             )
+        g = self.governance
+        calls: dict[tuple[str, str], Callable[[], Any]] = {
+            ("cr", "create"): lambda: g.create_cr(
+                title, description, session_id=session_id, door_type=door_type or DoorType.TYPE_1,
+                affected_task_ids=affected_task_ids,
+            ),
+            ("cr", "assess"): lambda: g.assess_cr(
+                ticket_id, impact_summary, door_type=door_type or None, affected_task_ids=affected_task_ids
+            ),
+            # CRITICAL SECURITY GUARD (R1 / A-01): MCP never carries a credential; the Approval_Guard
+            # denies every Type-1 approval with entry_point="mcp".
+            ("cr", "approve"): lambda: g.approve_cr(ticket_id, reason, entry_point="mcp"),
+            ("cr", "reject"): lambda: g.reject_cr(ticket_id, reason, entry_point="mcp"),
+            ("cr", "apply"): lambda: g.apply_cr(ticket_id, spec_version=spec_version),
+            ("cr", "list"): lambda: g.list_crs(session_id=session_id),
+            ("cr", "show"): lambda: g.show_cr(ticket_id),
+            ("bug", "create"): lambda: g.create_bug(
+                title, description, severity=severity, session_id=session_id, repro_steps=repro_steps
+            ),
+            ("bug", "triage"): lambda: g.triage_bug(ticket_id, severity=severity, root_cause=root_cause),
+            ("bug", "start"): lambda: g.start_bug(ticket_id),
+            ("bug", "verify"): lambda: g.verify_bug(ticket_id, evidence, resolution=resolution),
+            ("bug", "close"): lambda: g.close_bug(ticket_id),
+            ("bug", "list"): lambda: g.list_bugs(session_id=session_id, severity=severity),
+            ("bug", "show"): lambda: g.show_bug(ticket_id),
+        }
+        try:
+            outcome = calls[(kind, act)]()
         except HumanApprovalRequiredError as err:
             self._emit_invocation("luna_ticket_manage", session_id, ok=False)
             return self._type1_denial(err, ticket_id)
-        except ValueError as err:
+        except (LunaError, ValueError) as err:
             self._emit_invocation("luna_ticket_manage", session_id, ok=False)
-            return mcp_error("TICKET_GUARD_BLOCKED", str(err), dlp=self.dlp)
+            return self._error_envelope(err)
+        if isinstance(outcome, list):
+            self._emit_invocation("luna_ticket_manage", session_id, ok=True)
+            return mcp_ok({"count": len(outcome), "tickets": [t.model_dump(mode="json") for t in outcome]}, self.dlp)
+        self._emit_invocation("luna_ticket_manage", session_id if act == "create" else outcome.session_id, ok=True)
+        return mcp_ok({"ticket": outcome.model_dump(mode="json")}, self.dlp)
+
+    def _error_envelope(self, err: Exception) -> str:
+        """Same code rule as the CLI (luna.application.error_codes); a domain error keeps its details."""
+        fields = err.details if isinstance(err, LunaError) else None
+        return mcp_error(error_code(err), str(err), dlp=self.dlp, fields=fields)
 
     def _type1_denial(self, err: HumanApprovalRequiredError, ticket_id: str) -> str:
         """Envelope for a refused Type-1 approval: names the checkpoint, status and required role."""
@@ -781,7 +693,10 @@ def create_mcp_server(
 
     @mcp.tool(
         name="luna_ticket_manage",
-        description="Manage CR-xxx and BUG-xxx tickets. " + TYPE1_MCP_GUIDANCE,
+        description=(
+            "Manage CR-xxx and BUG-xxx tickets. door_type: empty means type_1 on create and 'keep the current "
+            "door type' on assess. " + TYPE1_MCP_GUIDANCE
+        ),
     )
     async def luna_ticket_manage(
         ticket_kind: str,
@@ -790,7 +705,7 @@ def create_mcp_server(
         title: str = "",
         description: str = "",
         session_id: str | None = None,
-        door_type: str = "type_1",
+        door_type: str = "",
         severity: str = "",
         impact_summary: str = "",
         affected_task_ids: list[str] | None = None,

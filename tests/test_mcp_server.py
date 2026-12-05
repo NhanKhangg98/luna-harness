@@ -137,7 +137,8 @@ async def test_fastmcp_all_seven_tools_end_to_end(
         )
     )
     assert r_fake_done["ok"] is False
-    assert r_fake_done["error"]["code"] == "TASK_GUARD_BLOCKED"
+    # cũ → mới (task 25.4, Owner 3A): cũ TASK_GUARD_BLOCKED (chỉ MCP); mới VALIDATION_ERROR như CLI.
+    assert r_fake_done["error"]["code"] == "VALIDATION_ERROR"
 
     r_done = _extract_json_from_mcp_result(
         await mcp.call_tool(

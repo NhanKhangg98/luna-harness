@@ -3,11 +3,14 @@
 All commands support dual output:
 - Human-readable Rich tables by default.
 - Clean machine-readable JSON (`--json`, zero Rich banner/ANSI noise — solves T-05).
+
+Every operation is implemented once in `luna.application.governance.GovernanceService` (Requirement 20);
+this module only parses options, calls the service and renders the result. Error codes come from
+`luna.application.error_codes.error_code`, the rule the MCP server uses too.
 """
 
 from __future__ import annotations
 
-from enum import Enum
 from typing import Any, NoReturn
 
 import typer
@@ -26,16 +29,12 @@ from luna.adapters.cli.console import (
     print_banner,
 )
 from luna.adapters.cli.json_output import emit_json
-from luna.core.errors import HumanApprovalRequiredError
+from luna.application.error_codes import error_code
+from luna.application.governance import GovernanceService
+from luna.core.errors import HumanApprovalRequiredError, InvalidInputError, LunaError, NotFoundError
+from luna.core.security.approval_guard import ApprovalGuard
 from luna.core.security.approval_requests import cr_approval_request, cr_is_type1
-from luna.core.tasks import TaskStatus, TaskTracker
-from luna.core.tickets import (
-    BugSeverity,
-    CRStatus,
-    DoorType,
-    TicketManager,
-    TicketType,
-)
+from luna.core.tickets import CRStatus
 from luna.settings_context import session_storage, ticket_storage
 
 task_app = typer.Typer(
@@ -57,25 +56,49 @@ def _emit_json(payload: dict[str, Any]) -> None:
 
 
 def _fail(
-    message: str, *, json_output: bool, code: str = "VALIDATION_ERROR", reason: str | None = None
+    message: str,
+    *,
+    json_output: bool,
+    code: str = "VALIDATION_ERROR",
+    reason: str | None = None,
+    details: dict[str, Any] | None = None,
 ) -> NoReturn:
     if json_output:
         error: dict[str, Any] = {"code": code, "message": message}
         if reason is not None:
             error["reason"] = reason
+        if details is not None:
+            error["details"] = details  # same shape as the CLI-wide LunaError catch point
         _emit_json({"ok": False, "error": error})
     else:
         console.print(f"[red]❌ {message}[/red]")
     raise typer.Exit(code=1)
 
 
-def _parse_enum(enum_cls: type[Enum], raw: str, label: str, *, json_output: bool) -> Any:
-    cleaned = raw.strip()
-    for member in enum_cls:
-        if member.value.lower() == cleaned.lower() or member.name.lower() == cleaned.lower():
-            return member
-    allowed = ", ".join(m.value for m in enum_cls)
-    _fail(f"Giá trị {label} không hợp lệ: '{raw}'. Hợp lệ: {allowed}.", json_output=json_output)
+def _message(err: BaseException) -> str:
+    """Vietnamese text for the console; the code is the same in both channels."""
+    if isinstance(err, InvalidInputError) and "allowed" in err.details:
+        allowed = ", ".join(err.details["allowed"])
+        return f"Giá trị {err.details.get('field', '')} không hợp lệ: '{err.details.get('value', '')}'. Hợp lệ: {allowed}."
+    if isinstance(err, NotFoundError) and "ticket_id" in err.details:
+        return f"Không tìm thấy ticket '{err.details['ticket_id']}'."
+    return str(err)
+
+
+def _fail_with(err: BaseException, *, json_output: bool) -> NoReturn:
+    details = err.details if isinstance(err, LunaError) else None
+    _fail(_message(err), json_output=json_output, code=error_code(err), details=details)
+
+
+def _service(approval_guard: ApprovalGuard | None = None) -> GovernanceService:
+    """One service per command, on the stores built from Luna_Settings (Requirement 20.3)."""
+    return GovernanceService(
+        session_storage=session_storage(), ticket_storage=ticket_storage(), approval_guard=approval_guard
+    )
+
+
+def _emit_ticket(ticket: Any) -> None:
+    _emit_json({"ok": True, "ticket": ticket.model_dump(mode="json")})
 
 
 # ============================================================================
@@ -92,11 +115,10 @@ def task_init(
     """Khởi tạo PlanTask Execution Tracker từ planning_spec của phiên."""
     if not json_output:
         print_banner()
-    tracker = TaskTracker(session_storage=session_storage())
     try:
-        tasks = tracker.init_from_plan(session_id, overwrite=overwrite)
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+        tasks = _service().init_tasks(session_id, overwrite=overwrite)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
         _emit_json({"ok": True, "session_id": session_id, "count": len(tasks), "tasks": [t.model_dump(mode="json") for t in tasks]})
@@ -118,18 +140,12 @@ def task_add(
     """Thêm thủ công một PlanTask vào tracker của phiên (có kiểm tra DAG)."""
     if not json_output:
         print_banner()
-    tracker = TaskTracker(session_storage=session_storage())
     try:
-        rec = tracker.add_task(
-            session_id,
-            task_id=task_id,
-            title=title,
-            layer=layer,
-            dependencies=dep,
-            acceptance_criteria=ac,
+        rec = _service().add_task(
+            session_id, task_id=task_id, title=title, layer=layer, dependencies=dep, acceptance_criteria=ac
         )
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
         _emit_json({"ok": True, "session_id": session_id, "task": rec.model_dump(mode="json")})
@@ -146,13 +162,11 @@ def task_list(
     """Hiển thị danh sách và tiến độ các PlanTask của phiên."""
     if not json_output:
         print_banner()
-    status_enum = _parse_enum(TaskStatus, status, "status", json_output=json_output) if status else None
-    tracker = TaskTracker(session_storage=session_storage())
     try:
-        summary = tracker.summary(session_id)
-        tasks = tracker.list_tasks(session_id, status=status_enum)
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+        listing = _service().list_tasks(session_id, status=status)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
+    summary, tasks = listing.summary, listing.tasks
 
     if json_output:
         _emit_json({
@@ -180,11 +194,10 @@ def task_start(
     """Chuyển PlanTask sang IN_PROGRESS (chặn nếu còn dependency chưa DONE)."""
     if not json_output:
         print_banner()
-    tracker = TaskTracker(session_storage=session_storage())
     try:
-        rec = tracker.start_task(session_id, task_id, owner=owner)
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+        rec = _service().start_task(session_id, task_id, owner=owner)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
         _emit_json({"ok": True, "session_id": session_id, "task": rec.model_dump(mode="json")})
@@ -202,11 +215,10 @@ def task_done(
     """Đánh dấu PlanTask hoàn tất DONE (cưỡng chế đủ dependencies + --evidence)."""
     if not json_output:
         print_banner()
-    tracker = TaskTracker(session_storage=session_storage())
     try:
-        rec = tracker.complete_task(session_id, task_id, evidence=evidence)
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+        rec = _service().complete_task(session_id, task_id, evidence=evidence)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
         _emit_json({"ok": True, "session_id": session_id, "task": rec.model_dump(mode="json")})
@@ -228,11 +240,10 @@ def task_block(
     """Đánh dấu PlanTask đang bị chặn BLOCKED (có thể gắn CR-xxx / BUG-xxx)."""
     if not json_output:
         print_banner()
-    tracker = TaskTracker(session_storage=session_storage())
     try:
-        rec = tracker.block_task(session_id, task_id, reason=reason, ticket_id=ticket)
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+        rec = _service().block_task(session_id, task_id, reason=reason, ticket_id=ticket)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
         _emit_json({"ok": True, "session_id": session_id, "task": rec.model_dump(mode="json")})
@@ -257,21 +268,15 @@ def cr_create(
     """Tạo Change Request mới (CR-xxx) tại .luna/tickets/."""
     if not json_output:
         print_banner()
-    door_enum = _parse_enum(DoorType, door, "door", json_output=json_output)
-    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
-        cr = manager.create_cr(
-            title=title,
-            description=description,
-            session_id=session_id,
-            door_type=door_enum,
-            affected_task_ids=affects,
+        cr = _service().create_cr(
+            title, description, session_id=session_id, door_type=door, affected_task_ids=affects
         )
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "ticket": cr.model_dump(mode="json")})
+        _emit_ticket(cr)
     else:
         console.print(
             f"[green]✅ Đã tạo Change Request [bold cyan]{cr.ticket_id}[/bold cyan] "
@@ -288,13 +293,10 @@ def cr_list(
     """Liệt kê các Change Request (CR-xxx)."""
     if not json_output:
         print_banner()
-    if status:
-        _parse_enum(CRStatus, status, "status", json_output=json_output)
-    storage = ticket_storage()
     try:
-        items = storage.list_tickets(ticket_type=TicketType.CR, session_id=session_id, status=status)
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+        items = _service().list_crs(session_id=session_id, status=status)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
         _emit_json({"ok": True, "count": len(items), "tickets": [t.model_dump(mode="json") for t in items]})
@@ -310,35 +312,32 @@ def cr_show(
     """Xem chi tiết một Change Request."""
     if not json_output:
         print_banner()
-    storage = ticket_storage()
     try:
-        cr = storage.get_cr(ticket_id)
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
-    if cr is None:
-        _fail(f"Không tìm thấy Change Request '{ticket_id}'.", json_output=json_output, code="NOT_FOUND")
+        cr = _service().show_cr(ticket_id)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "ticket": cr.model_dump(mode="json")})
-    else:
-        console.print(f"[bold cyan]🔀 {cr.ticket_id}: {cr.title}[/bold cyan]")
-        console.print(f"  • Trạng thái: [bold]{cr.status.value}[/bold] | Door: {cr.door_type.value.upper()} | Session: {cr.session_id or '-'}")
-        if cr.session_history:
-            console.print(f"  • Session Lineage: [cyan]{' -> '.join(cr.session_history)}[/cyan]")
-        console.print(f"  • Mô tả: {cr.description}")
-        if cr.impact_summary:
-            console.print(f"  • Đánh giá tác động: {cr.impact_summary}")
-        if cr.affected_task_ids:
-            console.print(f"  • Task ảnh hưởng: {', '.join(cr.affected_task_ids)}")
-        if cr.decision_reason:
-            channel_note = f" | channel={cr.approval_channel}" if cr.approval_channel else ""
-            console.print(f"  • Quyết định ({cr.decision_actor}{channel_note}): {cr.decision_reason}")
-        if cr.decision_claimed_name:
-            console.print(f"  • Tên tự khai: {cr.decision_claimed_name}")
-        if cr.human_signoff_ref:
-            console.print(f"  • Sign-off tự khai (chưa xác minh): {cr.human_signoff_ref}")
-        if cr.spec_version:
-            console.print(f"  • Spec Version áp dụng: {cr.spec_version}")
+        _emit_ticket(cr)
+        return
+    console.print(f"[bold cyan]🔀 {cr.ticket_id}: {cr.title}[/bold cyan]")
+    console.print(f"  • Trạng thái: [bold]{cr.status.value}[/bold] | Door: {cr.door_type.value.upper()} | Session: {cr.session_id or '-'}")
+    if cr.session_history:
+        console.print(f"  • Session Lineage: [cyan]{' -> '.join(cr.session_history)}[/cyan]")
+    console.print(f"  • Mô tả: {cr.description}")
+    if cr.impact_summary:
+        console.print(f"  • Đánh giá tác động: {cr.impact_summary}")
+    if cr.affected_task_ids:
+        console.print(f"  • Task ảnh hưởng: {', '.join(cr.affected_task_ids)}")
+    if cr.decision_reason:
+        channel_note = f" | channel={cr.approval_channel}" if cr.approval_channel else ""
+        console.print(f"  • Quyết định ({cr.decision_actor}{channel_note}): {cr.decision_reason}")
+    if cr.decision_claimed_name:
+        console.print(f"  • Tên tự khai: {cr.decision_claimed_name}")
+    if cr.human_signoff_ref:
+        console.print(f"  • Sign-off tự khai (chưa xác minh): {cr.human_signoff_ref}")
+    if cr.spec_version:
+        console.print(f"  • Spec Version áp dụng: {cr.spec_version}")
 
 
 @cr_app.command("assess")
@@ -353,30 +352,27 @@ def cr_assess(
     """Đánh giá tác động CR (Type-1 sẽ tự động dừng tại HITL_PENDING với exit code 2)."""
     if not json_output:
         print_banner()
-    door_enum = _parse_enum(DoorType, door, "door", json_output=json_output) if door else None
-    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
-        cr = manager.assess_cr(
+        cr = _service().assess_cr(
             ticket_id,
-            impact_summary=impact,
-            door_type=door_enum,
+            impact,
+            door_type=door,
             affected_task_ids=affects if affects else None,
             actor="unknown",
             claimed_name=actor or "",
         )
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "ticket": cr.model_dump(mode="json")})
+        _emit_ticket(cr)
+    elif cr.status == CRStatus.HITL_PENDING:
+        console.print(
+            f"[bold yellow]🛑 {cr.ticket_id} (Type-1) đã chuyển sang HITL_PENDING — "
+            f"chờ Owner duyệt bằng `luna cr approve {cr.ticket_id} --reason \"...\"`.[/bold yellow]"
+        )
     else:
-        if cr.status == CRStatus.HITL_PENDING:
-            console.print(
-                f"[bold yellow]🛑 {cr.ticket_id} (Type-1) đã chuyển sang HITL_PENDING — "
-                f"chờ Owner duyệt bằng `luna cr approve {cr.ticket_id} --reason \"...\"`.[/bold yellow]"
-            )
-        else:
-            console.print(f"[green]✅ Đã đánh giá tác động {cr.ticket_id} -> {cr.status.value}.[/green]")
+        console.print(f"[green]✅ Đã đánh giá tác động {cr.ticket_id} -> {cr.status.value}.[/green]")
 
     if cr.status == CRStatus.HITL_PENDING:
         raise typer.Exit(code=2)
@@ -403,23 +399,19 @@ def cr_approve(
     if not json_output:
         print_banner()
     warn_if_strict_tty_env(to_stderr=json_output)
-    storage = ticket_storage()
     approver = wiring.make_approver()
-    manager = TicketManager(
-        storage=storage, session_storage=session_storage(), approval_guard=wiring.make_guard(approver)
-    )
+    # The guard goes through `wiring.make_guard` so a test can observe it (Property 1).
+    service = _service(approval_guard=wiring.make_guard(approver))
     attempt: CredentialAttempt | None = None
     try:
-        existing = storage.get_cr(ticket_id)
-        if existing is None:
-            _fail(f"Change Request '{ticket_id}' not found.", json_output=json_output, code="NOT_FOUND")
+        existing = service.show_cr(ticket_id)
         if cr_is_type1(existing) and existing.status == CRStatus.HITL_PENDING:
             attempt = obtain_credential(
                 cr_approval_request(existing), token_option=approval_token, approver=approver, quiet=json_output
             )
-        cr = manager.approve_cr(
+        cr = service.approve_cr(
             ticket_id,
-            reason=reason,
+            reason,
             credential=attempt.credential if attempt else None,
             entry_point="cli",
             claimed_name=actor or "",
@@ -434,11 +426,11 @@ def cr_approve(
             code=err.code,
             reason=str(err.details.get("denial_reason", "")),
         )
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "ticket": cr.model_dump(mode="json")})
+        _emit_ticket(cr)
     else:
         console.print(
             f"[green]✅ Đã phê duyệt {cr.ticket_id} -> APPROVED "
@@ -456,14 +448,13 @@ def cr_reject(
     """Từ chối Change Request."""
     if not json_output:
         print_banner()
-    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
-        cr = manager.reject_cr(ticket_id, reason=reason, entry_point="cli", claimed_name=actor or "")
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+        cr = _service().reject_cr(ticket_id, reason, entry_point="cli", claimed_name=actor or "")
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "ticket": cr.model_dump(mode="json")})
+        _emit_ticket(cr)
     else:
         console.print(f"[red]🚫 Đã từ chối {cr.ticket_id} -> REJECTED.[/red]")
 
@@ -477,14 +468,13 @@ def cr_apply(
     """Áp dụng CR đã được duyệt và tăng spec_version của phiên liên kết."""
     if not json_output:
         print_banner()
-    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
-        cr = manager.apply_cr(ticket_id, spec_version=spec_version)
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+        cr = _service().apply_cr(ticket_id, spec_version=spec_version)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "ticket": cr.model_dump(mode="json")})
+        _emit_ticket(cr)
     else:
         console.print(
             f"[green]🚀 Đã áp dụng {cr.ticket_id} -> APPLIED (spec_version={cr.spec_version}).[/green]"
@@ -508,21 +498,15 @@ def bug_create(
     """Tạo Bug Ticket mới (BUG-xxx) tại .luna/tickets/."""
     if not json_output:
         print_banner()
-    sev_enum = _parse_enum(BugSeverity, severity, "severity", json_output=json_output)
-    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
-        bug = manager.create_bug(
-            title=title,
-            description=description,
-            severity=sev_enum,
-            session_id=session_id,
-            repro_steps=repro,
+        bug = _service().create_bug(
+            title, description, severity=severity, session_id=session_id, repro_steps=repro
         )
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "ticket": bug.model_dump(mode="json")})
+        _emit_ticket(bug)
     else:
         console.print(
             f"[green]🐞 Đã tạo Bug Ticket [bold cyan]{bug.ticket_id}[/bold cyan] "
@@ -540,17 +524,10 @@ def bug_list(
     """Liệt kê các Bug Ticket (BUG-xxx)."""
     if not json_output:
         print_banner()
-    sev_enum = _parse_enum(BugSeverity, severity, "severity", json_output=json_output) if severity else None
-    storage = ticket_storage()
     try:
-        items = storage.list_tickets(
-            ticket_type=TicketType.BUG,
-            session_id=session_id,
-            status=status,
-            severity=sev_enum,
-        )
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+        items = _service().list_bugs(session_id=session_id, status=status, severity=severity)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
         _emit_json({"ok": True, "count": len(items), "tickets": [t.model_dump(mode="json") for t in items]})
@@ -566,28 +543,25 @@ def bug_show(
     """Xem chi tiết một Bug Ticket."""
     if not json_output:
         print_banner()
-    storage = ticket_storage()
     try:
-        bug = storage.get_bug(ticket_id)
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
-    if bug is None:
-        _fail(f"Không tìm thấy Bug Ticket '{ticket_id}'.", json_output=json_output, code="NOT_FOUND")
+        bug = _service().show_bug(ticket_id)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "ticket": bug.model_dump(mode="json")})
-    else:
-        console.print(f"[bold cyan]🐞 {bug.ticket_id}: {bug.title}[/bold cyan]")
-        console.print(f"  • Trạng thái: [bold]{bug.status.value}[/bold] | Mức độ: {bug.severity.value} | Session: {bug.session_id or '-'}")
-        console.print(f"  • Mô tả: {bug.description}")
-        if bug.repro_steps:
-            console.print(f"  • Tái lập: {bug.repro_steps}")
-        if bug.root_cause:
-            console.print(f"  • Nguyên nhân gốc: {bug.root_cause}")
-        if bug.evidence_refs:
-            console.print(f"  • Bằng chứng xác minh: {', '.join(bug.evidence_refs)}")
-        if bug.resolution:
-            console.print(f"  • Giải pháp: {bug.resolution}")
+        _emit_ticket(bug)
+        return
+    console.print(f"[bold cyan]🐞 {bug.ticket_id}: {bug.title}[/bold cyan]")
+    console.print(f"  • Trạng thái: [bold]{bug.status.value}[/bold] | Mức độ: {bug.severity.value} | Session: {bug.session_id or '-'}")
+    console.print(f"  • Mô tả: {bug.description}")
+    if bug.repro_steps:
+        console.print(f"  • Tái lập: {bug.repro_steps}")
+    if bug.root_cause:
+        console.print(f"  • Nguyên nhân gốc: {bug.root_cause}")
+    if bug.evidence_refs:
+        console.print(f"  • Bằng chứng xác minh: {', '.join(bug.evidence_refs)}")
+    if bug.resolution:
+        console.print(f"  • Giải pháp: {bug.resolution}")
 
 
 @bug_app.command("triage")
@@ -600,15 +574,13 @@ def bug_triage(
     """Phân loại Bug Ticket (OPEN -> TRIAGED)."""
     if not json_output:
         print_banner()
-    sev_enum = _parse_enum(BugSeverity, severity, "severity", json_output=json_output) if severity else None
-    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
-        bug = manager.triage_bug(ticket_id, severity=sev_enum, root_cause=root_cause)
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+        bug = _service().triage_bug(ticket_id, severity=severity, root_cause=root_cause)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "ticket": bug.model_dump(mode="json")})
+        _emit_ticket(bug)
     else:
         console.print(f"[green]✅ Đã triage {bug.ticket_id} [{bug.severity.value}] -> TRIAGED.[/green]")
 
@@ -621,14 +593,13 @@ def bug_start(
     """Chuyển Bug Ticket sang IN_PROGRESS."""
     if not json_output:
         print_banner()
-    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
-        bug = manager.start_bug(ticket_id)
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+        bug = _service().start_bug(ticket_id)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "ticket": bug.model_dump(mode="json")})
+        _emit_ticket(bug)
     else:
         console.print(f"[cyan]▶ Đã bắt đầu sửa {bug.ticket_id} -> IN_PROGRESS.[/cyan]")
 
@@ -643,14 +614,13 @@ def bug_verify(
     """Xác minh đã sửa lỗi với bằng chứng thực tế (IN_PROGRESS -> VERIFIED)."""
     if not json_output:
         print_banner()
-    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
-        bug = manager.verify_bug(ticket_id, evidence=evidence, resolution=resolution)
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+        bug = _service().verify_bug(ticket_id, evidence, resolution=resolution)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "ticket": bug.model_dump(mode="json")})
+        _emit_ticket(bug)
     else:
         console.print(f"[green]✅ Đã xác minh {bug.ticket_id} -> VERIFIED (bằng chứng: {bug.evidence_refs[-1]}).[/green]")
 
@@ -663,13 +633,12 @@ def bug_close(
     """Đóng Bug Ticket sau khi đã VERIFIED có bằng chứng (L-04)."""
     if not json_output:
         print_banner()
-    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
-        bug = manager.close_bug(ticket_id)
-    except ValueError as err:
-        _fail(str(err), json_output=json_output)
+        bug = _service().close_bug(ticket_id)
+    except (LunaError, ValueError) as err:
+        _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "ticket": bug.model_dump(mode="json")})
+        _emit_ticket(bug)
     else:
         console.print(f"[green]🏁 Đã đóng {bug.ticket_id} -> CLOSED.[/green]")

@@ -361,7 +361,7 @@ def test_parse_enum_error_names_field_and_allowed_values() -> None:
     with pytest.raises(InvalidInputError) as info:
         parse_enum(DoorType, "type_3", "door_type")
     assert info.value.code == "VALIDATION_ERROR"
-    assert info.value.details == {"field": "door_type", "allowed": ["type_1", "type_2"]}
+    assert info.value.details == {"field": "door_type", "value": "type_3", "allowed": ["type_1", "type_2"]}
     assert isinstance(info.value, ValueError)  # old `except ValueError` callers still catch it
 
 
