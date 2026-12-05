@@ -835,3 +835,38 @@ def test_show_and_mcp_session_status_read_tickets_from_ticket_store(
     assert [(t["ticket_id"], t["title"], t["description"]) for t in status["data"]["open_tickets"]] == [
         (cr, "Tiêu đề MỚI sau khi lưu phiên", "Mô tả MỚI")
     ]
+
+
+# ---- 26.5 / 21.9: no Luna version stored a ticket copy in a session (Owner choice A, 2026-12-05) ----
+
+# Every artifact key any commit of luna/ ever assigned (`git log -p --all -G 'artifacts\['`, measured 2026-12-05
+# at 7295629 with tmp/wc_26_5_keys.py). Kept as a literal because CI checks out a shallow clone.
+ARTIFACT_KEYS_EVER_WRITTEN = frozenset({
+    "baseline_test_dir", "baseline_test_files_map", "baseline_test_signature", "baseline_test_suite_hash",
+    "bezos_door_classification", "breaker_report", "dependency_registry_audit", "independent_review",
+    "intake_analysis", "kb_preflight_context", "live_execution_report", "model_diversity", "planning_review",
+    "planning_spec", "requirement", "synthetic", "type1_door_approved",
+})
+
+
+def test_no_artifact_key_ever_written_holds_a_ticket_copy() -> None:
+    """21.9 has no real input: no artifact key of any version is a ticket copy, and every one is declared."""
+    assert not any(word in key for key in ARTIFACT_KEYS_EVER_WRITTEN for word in ("ticket", "cr", "bug"))
+    assert ARTIFACT_KEYS_EVER_WRITTEN == set(SessionArtifacts.model_fields)
+
+
+@pytest.mark.parametrize("key", ["ticket", "tickets", "change_request", "linked_cr"])
+def test_session_file_with_a_ticket_copy_is_refused_not_kept(key: str, tmp_path: Path) -> None:
+    """A session file carrying a ticket copy (hand-edited, or from a Luna outside this history) cannot be read
+    with a divergent copy silently kept: it reports SESSION_SCHEMA_INVALID naming the key, and the
+    Ticket_Store stays the only source of ticket content (Requirement 21.7, 21.9; Owner choice A)."""
+    from luna.core.errors import SessionSchemaInvalidError
+    from luna.core.persistence import SessionStorage
+
+    raw = _valid_raw("copy-1")
+    raw["artifacts"] = {key: {"ticket_id": "CR-001", "title": "Bản sao lệch", "description": "khác Ticket_Store"}}
+    (tmp_path / "copy-1.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(SessionSchemaInvalidError) as err:
+        SessionStorage(tmp_path).get("copy-1")
+    assert err.value.details["field"] == f"artifacts.{key}"
+    assert "Bản sao lệch" not in json.dumps(err.value.to_dict(), ensure_ascii=False)
