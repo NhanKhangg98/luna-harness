@@ -368,3 +368,65 @@ def test_parse_enum_error_names_field_and_allowed_values() -> None:
 def test_parse_optional_enum_treats_none_and_blank_as_not_given() -> None:
     assert parse_optional_enum(DoorType, None, "door_type") is None
     assert parse_optional_enum(DoorType, "  ", "door_type") is None
+
+
+# ---- Requirement 20.5 (task 25.5): a Type-1 approval through the service asks the guard before any change --
+class _SpyGuard(ApprovalGuard):
+    """Fixed outcome; records the on-disk status at the moment it is asked."""
+
+    def __init__(self, accept: bool, probe: Callable[[], str]) -> None:
+        super().__init__(None)
+        self.accept = accept
+        self.probe = probe
+        self.seen: list[str] = []
+
+    def authorize(self, request, credential, *, entry_point, **kwargs):  # type: ignore[override]
+        from luna.core.security.approval_audit import build_audit_record
+        from luna.core.security.approval_guard import ApprovalDecision
+
+        self.seen.append(self.probe())
+        if self.accept:
+            audit = build_audit_record(
+                outcome="approved", entry_point=entry_point, verified_label="spy",
+                key_fingerprint="SHA256:" + "1" * 64, credential_ref="0" * 16,
+            )
+            return ApprovalDecision(accepted=True, denial_reason=None, audit=audit)
+        audit = build_audit_record(outcome="denied", entry_point=entry_point, denial_reason="CREDENTIAL_MISSING")
+        return ApprovalDecision(accepted=False, denial_reason="CREDENTIAL_MISSING", audit=audit)
+
+
+@pytest.mark.parametrize("accept", [False, True], ids=["denied", "accepted"])
+@pytest.mark.parametrize("target", ["cr", "type1_door", "planning_gate", "dependency_audit"])
+def test_type1_approval_through_service_calls_guard_before_state_change(
+    target: str, accept: bool, svc: GovernanceService
+) -> None:
+    if target == "cr":
+        tid = _assessed(svc, "type_1")
+        spy = _SpyGuard(accept, lambda: svc.ticket_storage.get_cr(tid).status.value)
+        svc.ticket_manager.approval_guard = spy
+
+        def act() -> Any:
+            return svc.approve_cr(tid, "x")
+
+        def final() -> str:
+            return svc.ticket_storage.get_cr(tid).status.value
+    else:
+        _pending_session(svc, "g1", target)
+        spy = _SpyGuard(accept, lambda: svc.session_storage.get("g1").status.value)
+        svc.approval_guard = spy
+
+        def act() -> Any:
+            return asyncio.run(svc.resolve_session_checkpoint("g1", HITLAction.APPROVE, reason="x"))
+
+        def final() -> str:
+            return svc.session_storage.get("g1").status.value
+
+    if accept:
+        act()
+    else:
+        with pytest.raises(HumanApprovalRequiredError):
+            act()
+
+    assert len(spy.seen) == 1, "the guard must be asked exactly once"
+    assert spy.seen[0].upper() == "HITL_PENDING", "state changed before the guard was asked"
+    assert (final().upper() == "HITL_PENDING") is (not accept)
