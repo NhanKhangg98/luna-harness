@@ -623,7 +623,7 @@ class DeliveryManager(BaseAgent):
                 unvetted_packages: list[str] = []
                 if detected_pkgs:
                     audit_result = registry_audit.audit_packages(detected_pkgs)
-                    session.artifacts.dependency_registry_audit = audit_result.model_dump(mode="json")
+                    session.artifacts.dependency_registry_audit = audit_result
                     if not audit_result.passed:
                         unvetted_packages = list(audit_result.unvetted_packages)
                         session.log_action(

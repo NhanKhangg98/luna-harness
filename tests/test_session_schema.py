@@ -168,3 +168,48 @@ def test_checkpoint_content_hash_is_the_same_for_typed_and_plain_session() -> No
     assert session_checkpoint_content_sha256(session, session.pending_checkpoint) == session_checkpoint_content_sha256(
         plain, checkpoint
     )
+
+
+# ---- artifacts that have a core model (Owner choice B, 2026-12-05) --------------------------
+
+
+def test_dependency_registry_audit_artifact_is_the_core_model(tmp_path: Path) -> None:
+    from luna.core.persistence import SessionStorage
+    from luna.core.security.registry_audit import DependencyRegistryAudit, RegistryAuditResult
+
+    result = DependencyRegistryAudit().audit_packages({"requests", "definitely-not-a-real-package-xyz"})
+    session = SessionState(session_id="audit-1", title="t")
+    session.artifacts.dependency_registry_audit = result
+    storage = SessionStorage(tmp_path)
+    storage.save(session)
+    loaded = storage.get("audit-1")
+    assert loaded is not None
+    assert isinstance(loaded.artifacts.dependency_registry_audit, RegistryAuditResult)
+    assert loaded.artifacts.dependency_registry_audit == result
+    with pytest.raises(ValidationError):
+        session.artifacts.dependency_registry_audit = {"passed": "not-a-bool-or-anything"}  # type: ignore[assignment]
+
+
+def test_malformed_stored_signature_is_tampered_baseline_not_an_unreadable_session(tmp_path: Path) -> None:
+    """`baseline_test_signature` stays JSON in the session: typed, a tampered signature would make the
+    whole session unreadable and the caller would never see TAMPERED_BASELINE (Owner choice B, task 26.1)."""
+    from luna.application.verification import VerificationService
+    from luna.core.persistence import SessionStorage
+    from luna.core.security.approval_guard import ApprovalGuard
+    from luna.core.security.test_integrity import TAMPERED_BASELINE
+
+    storage = SessionStorage(tmp_path)
+    storage.save(SessionState(session_id="tamper-1", title="t"))
+    path = tmp_path / "tamper-1.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["artifacts"] = {
+        "baseline_test_dir": "suite",
+        "baseline_test_suite_hash": "a" * 64,
+        "baseline_test_files_map": {},
+        "baseline_test_signature": {"payload": "garbage"},
+    }
+    path.write_text(json.dumps(data), encoding="utf-8")
+    outcome = VerificationService(session_storage=storage, actor="t").verify_baseline(
+        tmp_path, "suite", ApprovalGuard(None), session_id="tamper-1", baseline_file=tmp_path / "unused.json"
+    )
+    assert outcome.status == TAMPERED_BASELINE

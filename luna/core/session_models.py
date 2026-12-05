@@ -1,11 +1,15 @@
 """Typed building blocks of Session_State (Requirement 21.1, D27).
 
 Seven fields of `SessionState` used to be `dict[str, Any]` / `list[dict[str, Any]]`. They now carry
-the models below. Nothing here imports another `luna` package except `luna.core.rework`, so the
+the models below. Nothing here imports another `luna` package except modules of `luna.core`, so the
 Import_Contract of `luna.core` still holds.
 
-Phase outputs that live in other packages (`IntakeAnalysisResult`, `PlanningSpec`, `BreakerReport`,
-`LiveExecutionReport`, reviewer verdicts) are stored as `JsonObject`: `luna.core` may not import those
+`dependency_registry_audit` uses its core model `RegistryAuditResult` (Owner choice B, 2026-12-05).
+`baseline_test_signature` also has a core model (`ApprovalCredential`) but stays JSON: `check_baseline_signature`
+must see a malformed signature and answer TAMPERED_BASELINE; typed here, a tampered session file would not
+load at all and the caller would only see "session not found". Phase outputs that live in
+other packages (`IntakeAnalysisResult`, `PlanningSpec`, `BreakerReport`, `LiveExecutionReport`, reviewer
+verdicts) are stored as `JsonObject` (backlog BL-17): `luna.core` may not import those
 packages (Requirement 18.2), and the stored form is the JSON the model dumped.
 
 Every model that has optional keys drops a `None` value when it is serialized (`SparseModel`), so a
@@ -25,6 +29,8 @@ from pydantic import (
     SerializerFunctionWrapHandler,
     model_serializer,
 )
+
+from luna.core.security.registry_audit import RegistryAuditResult
 
 JsonObject = dict[str, JsonValue]
 
@@ -104,14 +110,14 @@ class SessionArtifacts(SparseModel):
     planning_review: JsonObject | None = None
     model_diversity: dict[str, ModelDiversity] | None = None
     bezos_door_classification: DoorClassification | None = None
-    dependency_registry_audit: JsonObject | None = None
+    dependency_registry_audit: RegistryAuditResult | None = None
     type1_door_approved: bool | None = None
     breaker_report: JsonObject | None = None
     live_execution_report: JsonObject | None = None
     baseline_test_dir: str | None = None
     baseline_test_suite_hash: str | None = None
     baseline_test_files_map: dict[str, str] | None = None
-    baseline_test_signature: JsonObject | None = None
+    baseline_test_signature: JsonObject | None = None  # stays JSON on purpose, see module docstring
 
 
 class AuditLogEntry(SparseModel):
