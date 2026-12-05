@@ -15,7 +15,7 @@ from typing import Any
 
 from pydantic import JsonValue
 
-from luna.core.errors import require_dependency
+from luna.core.errors import LinkedSessionNotFoundError, TaskNotFoundError, require_dependency
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.persistence import SessionStorage
 from luna.core.security.dlp import ZeroTrustDLP
@@ -97,7 +97,9 @@ class TaskTracker:
     def _load_session(self, session_id: str) -> SessionState:
         session = self.session_storage.get(session_id)
         if session is None:
-            raise ValueError(f"Fail-Closed: Session '{session_id}' does not exist.")
+            raise LinkedSessionNotFoundError(
+                f"Fail-Closed: Session '{session_id}' does not exist.", details={"session_id": session_id}
+            )
         return session
 
     @staticmethod
@@ -305,7 +307,10 @@ class TaskTracker:
         clean_tid = validate_task_id(task_id.strip())
         record = records.get(clean_tid)
         if record is None:
-            raise ValueError(f"Task '{clean_tid}' not found in session '{session_id}'.")
+            raise TaskNotFoundError(
+                f"Task '{clean_tid}' not found in session '{session_id}'.",
+                details={"task_id": clean_tid, "session_id": session_id},
+            )
 
         if record.status == TaskStatus.DONE:
             raise ValueError(f"Task '{clean_tid}' is already DONE and cannot be restarted.")
@@ -348,7 +353,10 @@ class TaskTracker:
         clean_tid = validate_task_id(task_id.strip())
         record = records.get(clean_tid)
         if record is None:
-            raise ValueError(f"Task '{clean_tid}' not found in session '{session_id}'.")
+            raise TaskNotFoundError(
+                f"Task '{clean_tid}' not found in session '{session_id}'.",
+                details={"task_id": clean_tid, "session_id": session_id},
+            )
 
         if record.status == TaskStatus.DONE:
             raise ValueError(f"Task '{clean_tid}' is already DONE.")
@@ -403,7 +411,10 @@ class TaskTracker:
         clean_tid = validate_task_id(task_id.strip())
         record = records.get(clean_tid)
         if record is None:
-            raise ValueError(f"Task '{clean_tid}' not found in session '{session_id}'.")
+            raise TaskNotFoundError(
+                f"Task '{clean_tid}' not found in session '{session_id}'.",
+                details={"task_id": clean_tid, "session_id": session_id},
+            )
 
         if record.status == TaskStatus.DONE:
             raise ValueError(f"Task '{clean_tid}' is already DONE and cannot be blocked.")

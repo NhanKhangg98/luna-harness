@@ -19,7 +19,15 @@ from typing import Any, Literal
 from filelock import FileLock
 from pydantic import BaseModel, Field, ValidationError
 
-from luna.core.errors import HumanApprovalRequiredError, require_dependency
+from luna.core.errors import (
+    CRBlockedByCriticalBugError,
+    CRSessionBlockedError,
+    HumanApprovalRequiredError,
+    LinkedSessionNotFoundError,
+    SessionLineageViolationError,
+    TicketNotFoundError,
+    require_dependency,
+)
 from luna.core.events import BaseEvent, EventBus, EventType, HITLRequestedEvent
 from luna.core.persistence import SessionStorage, atomic_write_text, validate_session_id
 from luna.core.ports.approver import ApprovalCredential
@@ -355,7 +363,9 @@ class TicketManager:
             return None
         clean_sid = validate_session_id(session_id)
         if self.session_storage is not None and self.session_storage.get(clean_sid) is None:
-            raise ValueError(f"Fail-Closed: Session '{clean_sid}' does not exist.")
+            raise LinkedSessionNotFoundError(
+                f"Fail-Closed: Session '{clean_sid}' does not exist.", details={"session_id": clean_sid}
+            )
         return clean_sid
 
     # --- Change Request (CR-xxx) Lifecycle ---
@@ -421,7 +431,9 @@ class TicketManager:
         """
         cr = self.storage.get_cr(ticket_id)
         if cr is None:
-            raise ValueError(f"Change Request '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Change Request '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
         clean_sid = validate_session_id(session_id)
         if cr.session_id and cr.session_id not in cr.session_history:
@@ -456,7 +468,7 @@ class TicketManager:
         old_sid = cr.session_id
         clean_reason = self._clean(reason)
         if not supersede_session_id or supersede_session_id.strip() != old_sid or not clean_reason:
-            raise ValueError(
+            raise SessionLineageViolationError(
                 f"SESSION_LINEAGE_VIOLATION: CR '{ticket_id}' is already bound to session '{old_sid}'. "
                 f"Resume '{old_sid}' or pass --supersede {old_sid} --supersede-reason \"<reason>\" "
                 "to create a linked replacement without erasing history."
@@ -507,16 +519,16 @@ class TicketManager:
         if cr.session_id and self.session_storage is not None:
             sess = self.session_storage.get(cr.session_id)
             if sess is None:
-                raise ValueError(
+                raise CRSessionBlockedError(
                     f"CR_SESSION_BLOCKED: Linked session '{cr.session_id}' for CR '{cr.ticket_id}' does not exist."
                 )
             if sess.status in (PipelineStatus.FAILED, PipelineStatus.CANCELLED, PipelineStatus.SUPERSEDED):
-                raise ValueError(
+                raise CRSessionBlockedError(
                     f"CR_SESSION_BLOCKED: Cannot {action} CR '{cr.ticket_id}' while linked session "
                     f"'{cr.session_id}' is in status '{sess.status.value}'."
                 )
             if sess.trust_level == SessionTrustLevel.SELF_EVALUATED:
-                raise ValueError(
+                raise CRSessionBlockedError(
                     f"CR_SESSION_BLOCKED: Cannot {action} CR '{cr.ticket_id}' while linked session "
                     f"'{cr.session_id}' is SELF_EVALUATED (unverified). Confirm via `luna approve` "
                     "or run independent Blind Reviewer first."
@@ -534,7 +546,7 @@ class TicketManager:
                         blocking_bugs.append(item.ticket_id)
 
         if blocking_bugs:
-            raise ValueError(
+            raise CRBlockedByCriticalBugError(
                 f"CR_BLOCKED_BY_CRITICAL_BUG: Cannot {action} CR '{cr.ticket_id}' while open "
                 f"CRITICAL bug(s) exist: {', '.join(blocking_bugs)}."
             )
@@ -552,7 +564,9 @@ class TicketManager:
         """`claimed_name` is a self-declared name (CLI `--actor`), stored only as such."""
         cr = self.storage.get_cr(ticket_id)
         if cr is None:
-            raise ValueError(f"Change Request '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Change Request '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
         clean_claimed = self._clean(claimed_name) if claimed_name else ""
 
         clean_impact = self._clean(impact_summary)
@@ -618,7 +632,9 @@ class TicketManager:
         HUMAN_APPROVAL_REQUIRED (1.5) even when a precondition would also fail."""
         cr = self.storage.get_cr(ticket_id)
         if cr is None:
-            raise ValueError(f"Change Request '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Change Request '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
         clean_reason = self._clean(reason)
         guard_kwargs: dict[str, Any] = {
@@ -745,7 +761,9 @@ class TicketManager:
         identity `unknown` (no default actor)."""
         cr = self.storage.get_cr(ticket_id)
         if cr is None:
-            raise ValueError(f"Change Request '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Change Request '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
         clean_reason = self._clean(reason)
         if not clean_reason:
@@ -780,7 +798,9 @@ class TicketManager:
     ) -> ChangeRequest:
         cr = self.storage.get_cr(ticket_id)
         if cr is None:
-            raise ValueError(f"Change Request '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Change Request '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
         if CRStatus.APPLIED not in CR_ALLOWED_TRANSITIONS[cr.status]:
             raise ValueError(
@@ -865,7 +885,9 @@ class TicketManager:
     ) -> BugTicket:
         bug = self.storage.get_bug(ticket_id)
         if bug is None:
-            raise ValueError(f"Bug Ticket '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Bug Ticket '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
         if BugStatus.TRIAGED not in BUG_ALLOWED_TRANSITIONS[bug.status]:
             raise ValueError(
@@ -890,7 +912,9 @@ class TicketManager:
     def start_bug(self, ticket_id: str, *, actor: str = "Dev") -> BugTicket:
         bug = self.storage.get_bug(ticket_id)
         if bug is None:
-            raise ValueError(f"Bug Ticket '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Bug Ticket '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
         if BugStatus.IN_PROGRESS not in BUG_ALLOWED_TRANSITIONS[bug.status]:
             raise ValueError(
@@ -918,7 +942,9 @@ class TicketManager:
     ) -> BugTicket:
         bug = self.storage.get_bug(ticket_id)
         if bug is None:
-            raise ValueError(f"Bug Ticket '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Bug Ticket '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
         clean_evidence = self._clean(evidence)
         if not clean_evidence:
@@ -946,7 +972,9 @@ class TicketManager:
     def close_bug(self, ticket_id: str, *, actor: str = "Lead") -> BugTicket:
         bug = self.storage.get_bug(ticket_id)
         if bug is None:
-            raise ValueError(f"Bug Ticket '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Bug Ticket '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
         if BugStatus.CLOSED not in BUG_ALLOWED_TRANSITIONS[bug.status]:
             raise ValueError(

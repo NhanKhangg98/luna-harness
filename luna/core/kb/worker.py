@@ -21,6 +21,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from luna.core.errors import PathEscapeBlockedError
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.kb.models import (
     CompactReport,
@@ -62,13 +63,13 @@ class SyncReport(BaseModel):
 
 
 def _confine_path(workspace_root: Path, candidate: Path) -> Path:
-    """Resolves symlinks and raises ValueError if candidate escapes workspace_root."""
+    """Resolves symlinks and raises PathEscapeBlockedError (a ValueError) if candidate escapes workspace_root."""
     root = workspace_root.resolve()
     resolved = candidate.resolve()
     try:
         resolved.relative_to(root)
     except ValueError as exc:
-        raise ValueError(f"PATH_ESCAPE_BLOCKED: '{candidate}' escapes workspace '{root}'.") from exc
+        raise PathEscapeBlockedError(f"PATH_ESCAPE_BLOCKED: '{candidate}' escapes workspace '{root}'.") from exc
     return resolved
 
 

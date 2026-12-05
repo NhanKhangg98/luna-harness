@@ -1,8 +1,17 @@
 """Luna domain errors with stable error codes (seeded in Wave A).
 
-Wave A seeds only the root class and the five codes Wave A needs. The full
-Error_Catalog, its documentation and the single CLI catch point belong to
-Requirement 22 (Wave C).
+Wave A seeded the root class and five codes. Requirement 22 (Wave C, task 27.1) completes the
+Error_Catalog: every domain error that used to be a `ValueError` / `RuntimeError` with a code written
+into the message has its own class and code. `docs/ERRORS.md` lists the catalog and a test compares it
+with this module (task 27.2).
+
+Rules of the catalog:
+- A class that sets `code` in its own body owns that code; no two classes own the same code.
+- A class that does not set `code` shares the code of its parent on purpose (the `*NotFoundError`
+  classes below all report `NOT_FOUND`).
+- A class that replaced a `ValueError` / `RuntimeError` also inherits it, so an existing
+  `except ValueError` handler and `pytest.raises(ValueError)` keep working. The message keeps the
+  `CODE: ` prefix it always had.
 
 This module imports only the standard library.
 """
@@ -57,11 +66,21 @@ class EventLogWriteError(LunaError):
     code: ClassVar[str] = "EVENT_LOG_WRITE_FAILED"
 
 
-class InternalStateError(LunaError):
+class InternalError(LunaError):
+    """An exception that is not a Luna domain error reached the entry point (Requirement 22.5).
+
+    The CLI and MCP catch points wrap any other exception in this code; the message has passed the DLP
+    filter. A subclass can be raised on purpose for a broken invariant.
+    """
+
+    code: ClassVar[str] = "INTERNAL_ERROR"
+
+
+class InternalStateError(InternalError):
     """A value that must exist at this point is None (Requirement 13.3).
 
-    The code `INTERNAL_STATE_ERROR` is provisional: confirm it when the full
-    Error_Catalog is completed (task 27.1).
+    Own code, kept (task 27.1): tests and callers already read `INTERNAL_STATE_ERROR`, and it says more
+    than the catch-all `INTERNAL_ERROR`.
     """
 
     code: ClassVar[str] = "INTERNAL_STATE_ERROR"
@@ -119,6 +138,84 @@ class LLMProviderRequiredError(ConfigurationError):
     code: ClassVar[str] = "LLM_PROVIDER_REQUIRED"
 
 
+class TicketNotFoundError(NotFoundError, ValueError):
+    """A CR or BUG ticket that an operation names does not exist. Shares `NOT_FOUND`."""
+
+
+class TaskNotFoundError(NotFoundError, ValueError):
+    """A PlanTask that an operation names is not in the session. Shares `NOT_FOUND`."""
+
+
+class LinkedSessionNotFoundError(NotFoundError, ValueError):
+    """The session a ticket or task operation points at has no file. Shares `NOT_FOUND`."""
+
+
+class SessionLineageViolationError(LunaError, ValueError):
+    """A CR is already bound to another session and the caller did not supersede it (Requirement 5)."""
+
+    code: ClassVar[str] = "SESSION_LINEAGE_VIOLATION"
+
+
+class CRSessionBlockedError(LunaError, ValueError):
+    """The session linked to a CR is missing, in a terminal state or unverified, so the CR step is refused."""
+
+    code: ClassVar[str] = "CR_SESSION_BLOCKED"
+
+
+class CRBlockedByCriticalBugError(LunaError, ValueError):
+    """An open CRITICAL bug blocks the CR step."""
+
+    code: ClassVar[str] = "CR_BLOCKED_BY_CRITICAL_BUG"
+
+
+class WorkspaceAccessDeniedError(LunaError, ValueError):
+    """A path from an MCP tool is empty, outside `workspace_root`, a URI, missing or of the wrong type (T-03)."""
+
+    code: ClassVar[str] = "WORKSPACE_ACCESS_DENIED"
+
+
+class TrustPromotionBlockedError(LunaError, ValueError):
+    """A Knowledge Base unit was given a trust level its tier or its author may not have."""
+
+    code: ClassVar[str] = "TRUST_PROMOTION_BLOCKED"
+
+
+class Tier1CapExceededError(LunaError, ValueError):
+    """The Knowledge Base already holds the maximum number of active Tier 1 Owner Principles."""
+
+    code: ClassVar[str] = "TIER1_CAP_EXCEEDED"
+
+
+class ProposalNotFoundError(LunaError, ValueError):
+    """The `kb_inbox` proposal id does not exist."""
+
+    code: ClassVar[str] = "PROPOSAL_NOT_FOUND"
+
+
+class ProposalAlreadyResolvedError(LunaError, ValueError):
+    """The `kb_inbox` proposal was already accepted or rejected."""
+
+    code: ClassVar[str] = "PROPOSAL_ALREADY_RESOLVED"
+
+
+class InvalidTargetTierError(LunaError, ValueError):
+    """An accepted proposal must target Tier 1 or Tier 2."""
+
+    code: ClassVar[str] = "INVALID_TARGET_TIER"
+
+
+class KBDatabaseCorruptError(LunaError, RuntimeError):
+    """The Knowledge Base SQLite file fails its integrity check."""
+
+    code: ClassVar[str] = "KB_DB_CORRUPT"
+
+
+class PathEscapeBlockedError(LunaError, ValueError):
+    """A path read by the KB worker resolves outside the workspace."""
+
+    code: ClassVar[str] = "PATH_ESCAPE_BLOCKED"
+
+
 def require_dependency(value: _T | None, *, component: str, name: str) -> _T:
     """Return `value`, or raise CONFIGURATION_ERROR naming what the caller has to pass in.
 
@@ -135,18 +232,33 @@ def require_dependency(value: _T | None, *, component: str, name: str) -> _T:
 
 __all__ = [
     "ApproverKeyNotRegisteredError",
+    "CRBlockedByCriticalBugError",
+    "CRSessionBlockedError",
     "ConcurrentModificationError",
     "ConfigurationError",
     "EventLogWriteError",
     "HumanApprovalRequiredError",
+    "InternalError",
     "InternalStateError",
     "InvalidInputError",
     "InvalidSessionIdError",
+    "InvalidTargetTierError",
+    "KBDatabaseCorruptError",
+    "LLMProviderRequiredError",
+    "LinkedSessionNotFoundError",
+    "LunaError",
+    "NotFoundError",
+    "PathEscapeBlockedError",
+    "ProposalAlreadyResolvedError",
+    "ProposalNotFoundError",
+    "SessionLineageViolationError",
     "SessionNotFoundError",
     "SessionSchemaInvalidError",
-    "LLMProviderRequiredError",
-    "NotFoundError",
-    "LunaError",
-    "require_dependency",
     "TamperedBaselineError",
+    "TaskNotFoundError",
+    "TicketNotFoundError",
+    "Tier1CapExceededError",
+    "TrustPromotionBlockedError",
+    "WorkspaceAccessDeniedError",
+    "require_dependency",
 ]
