@@ -208,6 +208,12 @@ def test_sync_then_check_is_clean_roundtrip(tmp_path):
 
 @pytest.mark.parametrize("bad", ["../outside.md", "..\\outside.md", "a/../../outside.md"])
 def test_path_traversal_rejected(tmp_path, bad):
+    if "\\" in bad and os.name != "nt":
+        # On POSIX a backslash is an ordinary file-name character: "..\\outside.md" names a file
+        # inside the workspace, so it must resolve there, never outside (CI ubuntu run 47480547262).
+        (tmp_path / bad).write_text("x", encoding="utf-8")
+        assert safe_path(tmp_path, bad).parent == tmp_path.resolve()
+        return
     with pytest.raises(DocSyncError) as exc:
         safe_path(tmp_path, bad)
     assert exc.value.kind == "path_outside_workspace"

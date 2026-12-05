@@ -137,39 +137,42 @@ def test_property8_two_processes_same_revision_exactly_one_wins(tmp_path: Path) 
     script = tmp_path / "worker.py"
     script.write_text(WORKER, encoding="utf-8")
     rounds = 20
-    procs = [
-        subprocess.Popen([sys.executable, str(script), str(sessions), str(sync), name, str(rounds)])
+    procs = {
+        name: subprocess.Popen([sys.executable, str(script), str(sessions), str(sync), name, str(rounds)])
         for name in ("a", "b")
-    ]
+    }
 
-    def wait_for(path: Path) -> None:
+    def wait_for(path: Path, name: str) -> None:
+        # Only the worker that must write `path` matters: in the last round the other one may already
+        # have finished and exited (that false "worker died" failed CI windows run 47480547262).
         deadline = time.monotonic() + 60
         while not path.exists():
             assert time.monotonic() < deadline, f"timeout waiting for {path.name}"
-            assert all(p.poll() is None for p in procs) or path.exists(), "worker died"
+            if procs[name].poll() is not None and not path.exists():
+                raise AssertionError(f"worker {name} exited ({procs[name].returncode}) before writing {path.name}")
             time.sleep(0.005)
 
     try:
         for r in range(rounds):
             for name in ("a", "b"):
-                wait_for(sync / f"loaded-{r}-{name}")
+                wait_for(sync / f"loaded-{r}-{name}", name)
             loaded = {(sync / f"loaded-{r}-{n}").read_text() for n in ("a", "b")}
             assert len(loaded) == 1, f"round {r}: workers loaded different revisions {loaded}"
             before = int(loaded.pop())
             (sync / f"go-{r}").write_text("go")
             for name in ("a", "b"):
-                wait_for(sync / f"result-{r}-{name}")
+                wait_for(sync / f"result-{r}-{name}", name)
             results = sorted((sync / f"result-{r}-{n}").read_text() for n in ("a", "b"))
             assert results == ["CONCURRENT_MODIFICATION", "OK"], f"round {r}: {results}"
             after = SessionStorage(storage_dir=sessions).get("race").revision
             assert after == before + 1, f"round {r}: revision {before} -> {after}"
     finally:
-        for p in procs:
+        for p in procs.values():
             try:
                 p.wait(timeout=30)
             except subprocess.TimeoutExpired:
                 p.kill()
-    assert [p.returncode for p in procs] == [0, 0]
+    assert [p.returncode for p in procs.values()] == [0, 0]
 
 
 def test_save_retries_while_a_reader_holds_the_file_open(tmp_path: Path) -> None:
