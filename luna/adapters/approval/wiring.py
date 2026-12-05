@@ -6,9 +6,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from luna.adapters.approval import env
 from luna.core.ports.approver import ApprovalCredential, Approver, decode_token
 from luna.core.security.approval_guard import ApprovalGuard
+from luna.settings import LunaSettings
 
 
 def make_approver(workspace: Path | None = None) -> Approver:
@@ -18,15 +18,15 @@ def make_approver(workspace: Path | None = None) -> Approver:
     return default_signing_key_approver(workspace=workspace)
 
 
-def make_guard(approver: Approver | None) -> ApprovalGuard:
-    return ApprovalGuard(approver, pinned_fingerprints=env.pinned_fingerprints())
+def make_guard(approver: Approver | None, settings: LunaSettings | None = None) -> ApprovalGuard:
+    return ApprovalGuard(approver, pinned_fingerprints=(settings or LunaSettings()).pinned_fingerprints())
 
 
-def token_from_option_or_env(option_value: str | None) -> str | None:
+def token_from_option_or_env(option_value: str | None, settings: LunaSettings | None = None) -> str | None:
     """`--approval-token` wins over the environment variable."""
     if option_value and option_value.strip():
         return option_value.strip()
-    return env.approval_token()
+    return (settings or LunaSettings()).approval_token()
 
 
 def parse_token(token: str) -> ApprovalCredential:

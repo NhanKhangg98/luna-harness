@@ -71,15 +71,16 @@ def obtain_credential(
 
 def warn_if_strict_tty_env(*, to_stderr: bool = False) -> None:
     """The legacy strict-TTY switch is still accepted but has no effect (D6)."""
-    from luna.adapters.approval import env
+    from luna.adapters.cli.settings_context import current
+    from luna.settings import STRICT_TTY_VAR
 
-    if not env.strict_tty_env_set():
+    if not current().strict_tty_env_set():
         return
     from rich.console import Console
 
     target = Console(stderr=True) if to_stderr else console
     target.print(
-        f"[yellow]⚠️ {env.STRICT_TTY_VAR} không còn tác dụng: duyệt Type-1 nay cần chữ ký của người duyệt "
+        f"[yellow]⚠️ {STRICT_TTY_VAR} không còn tác dụng: duyệt Type-1 nay cần chữ ký của người duyệt "
         "(passphrase trên console hoặc --approval-token).[/yellow]"
     )
 

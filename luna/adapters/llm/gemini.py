@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 import time
 from typing import Any, ClassVar, TypeVar
 
@@ -12,6 +11,7 @@ from pydantic import BaseModel, ValidationError
 from luna.core.events import EventBus, TelemetryRecordedEvent
 from luna.core.ports.llm import BaseLLMProvider
 from luna.core.security.dlp import ZeroTrustDLP
+from luna.settings import LunaSettings, reveal
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -52,13 +52,17 @@ class GeminiProvider(BaseLLMProvider):
         event_bus: EventBus | None = None,
         session_id: str = "global",
         client: httpx.AsyncClient | None = None,
+        settings: LunaSettings | None = None,
     ) -> None:
-        self.api_key: str = os.getenv("GEMINI_API_KEY", "") if not api_key else api_key
-        self.model: str = os.getenv("GEMINI_MODEL", "gemini-4-neon") if not model else model
+        # Environment values come from Luna_Settings (Requirement 19.2); an explicit argument wins.
+        # Settings are built only when an argument is missing, so a fully explicit provider needs no environment.
+        env = (settings or LunaSettings()) if not (api_key and model and thinking_level) else None
+        self.api_key: str = api_key or (reveal(env.gemini_api_key) if env else "")
+        self.model: str = model or (env.gemini_model if env else "gemini-4-neon")
         self.base_url = base_url.rstrip("/")
         self.dlp = dlp or ZeroTrustDLP()
         self.max_retries = max(0, max_retries)
-        raw_thinking = os.getenv("GEMINI_THINKING_LEVEL", "") if not thinking_level else thinking_level
+        raw_thinking = thinking_level or ((env.gemini_thinking_level or "") if env else "")
         self.thinking_level = raw_thinking.strip().lower() or None
         if self.thinking_level and self.thinking_level not in self.VALID_THINKING_LEVELS:
             raise ValueError(

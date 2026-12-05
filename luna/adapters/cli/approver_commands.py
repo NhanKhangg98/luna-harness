@@ -13,10 +13,10 @@ from typing import Any
 
 import typer
 
-from luna.adapters.approval import env, wiring
+from luna.adapters.approval import wiring
 from luna.adapters.cli.approval_flow import print_approval_request
 from luna.adapters.cli.console import console
-from luna.core.persistence import SessionStorage
+from luna.adapters.cli.settings_context import session_storage, ticket_storage
 from luna.core.ports.approver import ApproverUnavailableError, encode_token
 from luna.core.security.approval_requests import (
     cr_approval_request,
@@ -24,7 +24,7 @@ from luna.core.security.approval_requests import (
     session_approval_request,
     session_is_type1_pending,
 )
-from luna.core.tickets import TicketStorage
+from luna.settings import FINGERPRINT_PIN_VAR
 
 approver_app = typer.Typer(
     help="🔏 Quản lý khoá ký của người duyệt Type-1 (keygen, register, show, presign).",
@@ -105,7 +105,7 @@ def approver_show(
     """In nhãn và Key_Fingerprint các khoá đã đăng ký, kèm dòng cấu hình ghim mẫu cho CI."""
     approver = _signing_approver()
     entries = approver.registered()
-    pin_line = f"{env.FINGERPRINT_PIN_VAR}=" + ",".join(e["fingerprint"] for e in entries)
+    pin_line = f"{FINGERPRINT_PIN_VAR}=" + ",".join(e["fingerprint"] for e in entries)
     if json_output:
         typer.echo(
             json.dumps(
@@ -137,7 +137,7 @@ def approver_presign(
     kind_clean = kind.strip().lower()
     if kind_clean == "cr":
         try:
-            cr = TicketStorage().get_cr(object_id)
+            cr = ticket_storage().get_cr(object_id)
         except ValueError as err:
             _fail(str(err))
         if cr is None:
@@ -147,7 +147,7 @@ def approver_presign(
         request = cr_approval_request(cr)
     elif kind_clean == "session":
         try:
-            session = SessionStorage().get(object_id)
+            session = session_storage().get(object_id)
         except ValueError as err:
             _fail(str(err))
         if session is None:

@@ -15,6 +15,7 @@ from rich.table import Table
 
 from luna import __version__
 from luna.adapters.approval import wiring
+from luna.adapters.cli import settings_context
 from luna.adapters.cli.approval_flow import (
     CredentialAttempt,
     denial_text,
@@ -38,6 +39,7 @@ from luna.adapters.cli.errors import wrap_luna_errors
 from luna.adapters.cli.governance_commands import bug_app, cr_app, task_app
 from luna.adapters.cli.json_output import emit_json
 from luna.adapters.cli.kb_commands import kb_app
+from luna.adapters.cli.settings_context import session_storage, ticket_storage
 from luna.adapters.llm.antigravity import AntigravityNativeProvider
 from luna.adapters.llm.gemini import GeminiProvider
 from luna.adapters.llm.tiering import ModelTierRegistry
@@ -71,7 +73,7 @@ from luna.core.security.test_integrity import (
 )
 from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.tasks import TaskExecutionRecord
-from luna.core.tickets import TicketManager, TicketStorage
+from luna.core.tickets import TicketManager
 from luna.core.watchdog import WatchdogTimer
 from luna.execution import (
     APIEndpointSpec,
@@ -91,6 +93,7 @@ from luna.phases.b0_intake.analyzer import IntakeAnalyzer
 from luna.phases.b0_intake.models import IntakeAnalysisResult
 from luna.phases.b0_planning.models import PlanningSpec
 from luna.phases.b5_breaker import BreakerReport, SASTScanner
+from luna.settings import reveal
 
 load_dotenv()
 
@@ -172,7 +175,7 @@ def version() -> None:
 
 
 @app.command()
-def doctor() -> None:  # noqa: PLR0915  # listed in complexity-baseline.json
+def doctor() -> None:  # listed in complexity-baseline.json
     """Pre-flight system verification (real checks — eliminates O-05 false sense of control)."""
     import sys
 
@@ -182,7 +185,8 @@ def doctor() -> None:  # noqa: PLR0915  # listed in complexity-baseline.json
     critical_failures: list[str] = []
 
     # 1. Check Gemini API Key
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    settings = settings_context.current()
+    gemini_key = reveal(settings.gemini_api_key).strip()
     if gemini_key:
         masked_key = gemini_key[:4] + "..." + gemini_key[-4:] if len(gemini_key) > 8 else "****"
         console.print(f"  ✅ [green]LLM Gateway (Gemini):[/green] GEMINI_API_KEY đã thiết lập ({masked_key})")
@@ -190,34 +194,28 @@ def doctor() -> None:  # noqa: PLR0915  # listed in complexity-baseline.json
         console.print("  ⚠️ [yellow]LLM Gateway (Gemini):[/yellow] GEMINI_API_KEY chưa set (fail-closed khi chạy `luna run`, cần key hoặc `luna evaluate`)")
 
     # 2. Check active Gemini 4 Tier Profile & Matrix
-    tier_profile = os.getenv("LUNA_TIER_PROFILE", "paid").strip().lower()
+    tier_profile = settings.luna_tier_profile
     active_tiers = ModelTierRegistry.get_active_tiers(profile=tier_profile)
     tier_summary = ", ".join(f"{r}={cfg['model']}" for r, cfg in active_tiers.items())
     console.print(f"  ℹ️ [cyan]Model Tier Profile ({tier_profile}):[/cyan] {tier_summary}")
 
     # 3. Check Antigravity Bridge file realistically (no hardcoded green check!)
-    bridge_path = Path(os.getenv("LUNA_BRIDGE_FILE", ".luna/bridge.json"))
+    bridge_path = settings.luna_bridge_file
     if bridge_path.is_file():
         console.print(f"  ✅ [green]Native IDE Bridge:[/green] Tìm thấy payload tại {bridge_path}")
     else:
         console.print(f"  ℹ️ [dim]Native IDE Bridge:[/dim] Chưa có file {bridge_path} (dùng `luna evaluate <json>` khi chạy qua IDE Agent)")
 
     # 4. Check Watchdog timeout config realistically
-    raw_timeout = os.getenv("LUNA_WATCHDOG_TIMEOUT", "300")
-    try:
-        timeout_val = float(raw_timeout)
-        if timeout_val <= 0:
-            console.print(f"  ❌ [red]Watchdog Engine:[/red] LUNA_WATCHDOG_TIMEOUT={raw_timeout} (<= 0 sẽ tắt bảo vệ chống treo!)")
-            critical_failures.append("Watchdog timeout <= 0")
-        else:
-            console.print(f"  ✅ [green]Watchdog Engine:[/green] Hợp lệ (Timeout cứng = {timeout_val}s)")
-    except ValueError:
-        console.print(f"  ❌ [red]Watchdog Engine:[/red] LUNA_WATCHDOG_TIMEOUT='{raw_timeout}' không phải số hợp lệ")
-        critical_failures.append("Invalid LUNA_WATCHDOG_TIMEOUT")
+    # Luna_Settings rejects a non-numeric or non-positive timeout before any command runs (19.3),
+    # so a value that reaches this point is valid.
+    console.print(
+        f"  ✅ [green]Watchdog Engine:[/green] Hợp lệ (Timeout cứng = {settings.luna_watchdog_timeout}s)"
+    )
 
     # 5. Check Session Storage writability
     try:
-        storage = SessionStorage()
+        storage = session_storage()
         probe_file = storage.storage_dir / ".doctor_write_probe"
         probe_file.write_text("ok", encoding="utf-8")
         probe_file.unlink()
@@ -227,10 +225,10 @@ def doctor() -> None:  # noqa: PLR0915  # listed in complexity-baseline.json
         critical_failures.append("Session storage unwritable")
 
     # 6. Check Sandbox Runtime mode
-    sandbox_mode = os.getenv("LUNA_SANDBOX_MODE", "local").strip().lower()
+    sandbox_mode = settings.luna_sandbox_mode
     docker_ok = DockerSandboxRuntime.is_docker_available()
     try:
-        runtime = resolve_sandbox_runtime(sandbox_mode)
+        runtime = resolve_sandbox_runtime(sandbox_mode, settings=settings)
         if runtime.mode_name == "docker-sandbox" and not docker_ok:
             console.print("  ❌ [red]Execution Sandbox:[/red] LUNA_SANDBOX_MODE=docker nhưng Docker daemon không khả dụng (fail-closed)")
             critical_failures.append("Docker unavailable for docker sandbox mode")
@@ -292,7 +290,7 @@ def _resolve_cli_provider(
         return AntigravityNativeProvider(allow_demo_fallback=False)
 
     if normalized in ("auto", "gemini"):
-        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        api_key = reveal(settings_context.current().gemini_api_key).strip()
         if not api_key:
             console.print(
                 "[bold red]❌ Fail-Closed: GEMINI_API_KEY chưa được cấu hình.[/bold red]\n"
@@ -374,7 +372,7 @@ def intake(
     llm_provider = _resolve_cli_provider(provider_name, offline_demo=offline_demo)
 
     async def _run() -> int:
-        storage = SessionStorage()
+        storage = session_storage()
         session = SessionState(title=content[:50].strip() + ("..." if len(content) > 50 else ""))
         if session_id:
             session.session_id = session_id
@@ -389,7 +387,7 @@ def intake(
         if hasattr(llm_provider, "bind_telemetry"):
             llm_provider.bind_telemetry(event_bus, session.session_id)
 
-        watchdog = WatchdogTimer(default_timeout_seconds=float(os.getenv("LUNA_WATCHDOG_TIMEOUT", "300")))
+        watchdog = WatchdogTimer(default_timeout_seconds=settings_context.current().luna_watchdog_timeout)
         analyzer = IntakeAnalyzer(llm=llm_provider, event_bus=event_bus, threshold=threshold)
 
         with console.status("[bold magenta]🌙 Luna Agent đang phân tích 6 chiều yêu cầu...[/bold magenta]"):
@@ -521,7 +519,7 @@ def evaluate(  # noqa: PLR0915  # listed in complexity-baseline.json
         console.print(f"[red]❌ Dữ liệu đầu vào không hợp lệ với schema IntakeAnalysisResult: {err}[/red]")
         raise typer.Exit(code=1) from err
 
-    storage = SessionStorage()
+    storage = session_storage()
     dlp = ZeroTrustDLP()
     clean_topic = dlp.sanitize(extracted_result.topic).clean_text or "Untitled Intake"
     session = SessionState(title=clean_topic)
@@ -530,7 +528,7 @@ def evaluate(  # noqa: PLR0915  # listed in complexity-baseline.json
 
     ticket_manager: TicketManager | None = None
     if ticket:
-        ticket_manager = TicketManager(storage=TicketStorage(), session_storage=storage)
+        ticket_manager = TicketManager(storage=ticket_storage(), session_storage=storage)
         try:
             bound_cr = ticket_manager.bind_session(
                 ticket,
@@ -621,7 +619,7 @@ def sessions(  # noqa: PLR0912  # listed in complexity-baseline.json
     """Danh sách hoặc xóa phiên làm việc đã lưu (solves C-02 & A-01)."""
     if not json_output:
         print_banner()
-    storage = SessionStorage()
+    storage = session_storage()
 
     if delete is not None:
         try:
@@ -644,7 +642,7 @@ def sessions(  # noqa: PLR0912  # listed in complexity-baseline.json
         blockers: list[str] = []
         if existing.status == PipelineStatus.HITL_PENDING:
             blockers.append("status=HITL_PENDING")
-        open_tickets = TicketStorage().list_open_for_session(existing.session_id)
+        open_tickets = ticket_storage().list_open_for_session(existing.session_id)
         if open_tickets:
             open_ids = ", ".join(t.ticket_id for t in open_tickets)
             blockers.append(f"open_tickets=[{open_ids}]")
@@ -737,7 +735,7 @@ def show(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
     """Xem chi tiết trạng thái, tiến độ PlanTask, CR/BUG mở và lịch sử audit của một phiên làm việc."""
     if not json_output:
         print_banner()
-    storage = SessionStorage()
+    storage = session_storage()
     try:
         session = storage.get(session_id)
     except ValueError as err:
@@ -757,7 +755,7 @@ def show(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
     events = storage.get_events(session_id)
     tel_summary = _aggregate_session_telemetry(events)
     tracked_tasks = [TaskExecutionRecord.model_validate(raw) for raw in session.task_executions.values()]
-    open_tickets = TicketStorage().list_open_for_session(session.session_id)
+    open_tickets = ticket_storage().list_open_for_session(session.session_id)
 
     if json_output:
         done_count = sum(1 for t in tracked_tasks if t.status.value == "DONE")
@@ -856,7 +854,7 @@ def _render_pipeline_outcome(session: SessionState, save_plan: Path | None = Non
             save_plan.write_text(spec.to_markdown(), encoding="utf-8")
             console.print(f"\n[green]💾 Đã lưu artifact kế hoạch tại: [bold]{save_plan.resolve()}[/bold][/green]")
 
-    tel_summary = _aggregate_session_telemetry(SessionStorage().get_events(session.session_id))
+    tel_summary = _aggregate_session_telemetry(session_storage().get_events(session.session_id))
     if tel_summary:
         console.print(f"\n[dim]{_format_telemetry_line(tel_summary)}[/dim]")
 
@@ -952,11 +950,11 @@ def run(
     llm = _resolve_cli_provider(provider, offline_demo=offline_demo)
 
     async def _run() -> SessionState:
-        storage = SessionStorage()
+        storage = session_storage()
         target_session_id = session_id or f"luna-{os.urandom(4).hex()}"
 
         if ticket:
-            tm = TicketManager(storage=TicketStorage(), session_storage=storage)
+            tm = TicketManager(storage=ticket_storage(), session_storage=storage)
             tm.bind_session(
                 ticket,
                 target_session_id,
@@ -1023,7 +1021,7 @@ def approve_command(
 ) -> None:
     """Phê duyệt HITL checkpoint (Type-1 Bezos Door / Override) và tiếp tục pipeline từ đúng điểm dừng."""
     print_banner()
-    storage = SessionStorage()
+    storage = session_storage()
     existing = storage.get(session_id)
     if not existing:
         console.print(f"[red]❌ Không tìm thấy phiên: {session_id}[/red]")
@@ -1082,7 +1080,7 @@ def feedback_command(
 ) -> None:
     """Gửi phản hồi bổ sung vào HITL checkpoint và tự động rework lại ĐÚNG pha bị dừng."""
     print_banner()
-    storage = SessionStorage()
+    storage = session_storage()
     existing = storage.get(session_id)
     if not existing:
         console.print(f"[red]❌ Không tìm thấy phiên: {session_id}[/red]")
@@ -1118,7 +1116,7 @@ def reject_command(
 ) -> None:
     """Từ chối HITL checkpoint và chuyển phiên sang trạng thái CANCELLED."""
     print_banner()
-    storage = SessionStorage()
+    storage = session_storage()
     event_bus = create_session_event_bus(storage, session_id)
     manager = _make_delivery_manager(
         AntigravityNativeProvider(allow_demo_fallback=True),
@@ -1145,7 +1143,7 @@ def resume_command(
 ) -> None:
     """Tiếp tục chạy một phiên từ đúng pha chưa hoàn tất (không chạy lại các pha đã PASS)."""
     print_banner()
-    storage = SessionStorage()
+    storage = session_storage()
     existing = storage.get(session_id)
     if not existing:
         console.print(f"[red]❌ Không tìm thấy phiên: {session_id}[/red]")
@@ -1189,7 +1187,7 @@ def harvest_command(
     print_banner()
     console.print(f"[bold cyan]🔍 Đang tìm kiếm ứng viên trên GitHub cho bài toán: '[bold white]{query}[/bold white]'...[/bold cyan]")
 
-    harvester = GitHubHarvester(min_stars=min_stars)
+    harvester = GitHubHarvester(min_stars=min_stars, settings=settings_context.current())
     candidates = harvester.search_repositories_sync(query=query, language=language, limit=limit)
 
     if not candidates:
@@ -1393,7 +1391,7 @@ def register_capability_command(
 
 def _load_existing_session_or_exit(session_id: str) -> tuple[SessionStorage, SessionState]:
     """Fail-closed helper: validates session_id and requires an existing persisted session."""
-    storage = SessionStorage()
+    storage = session_storage()
     try:
         existing = storage.get(session_id)
     except ValueError as err:
@@ -2043,11 +2041,11 @@ def benchmark_model_command(
     llm: BaseLLMProvider
     if provider in ("openai", "vllm", "ollama", "deepseek"):
         target_url = base_url or ("http://localhost:8000/v1" if provider == "vllm" else "http://localhost:11434/v1")
-        llm = OpenAICompatibleProvider(api_key=os.getenv("OPENAI_API_KEY", "dummy"), model=model, base_url=target_url)
+        llm = OpenAICompatibleProvider(api_key=reveal(settings_context.current().openai_api_key) or "dummy", model=model, base_url=target_url)
     elif provider == "antigravity":
         llm = AntigravityNativeProvider(allow_demo_fallback=False)
     else:
-        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        api_key = reveal(settings_context.current().gemini_api_key).strip()
         if not api_key:
             console.print(
                 "[bold red]❌ Fail-Closed: GEMINI_API_KEY chưa được cấu hình.[/bold red]\n"

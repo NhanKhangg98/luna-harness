@@ -21,8 +21,8 @@ from pathlib import Path
 
 
 def setup_key(out_dir: str) -> int:
-    from luna.adapters.approval import env
     from luna.adapters.approval.signing_key import SigningKeyApprover
+    from luna.settings import LunaSettings
 
     # Digits and dashes only: Vietnamese input methods (Telex/VNI) do not rewrite them, so what the
     # tester types is what the reader receives. Throw-away key, deleted with the work dir.
@@ -34,8 +34,8 @@ def setup_key(out_dir: str) -> int:
 
     approver = SigningKeyApprover(
         secret_reader=_Reader(),
-        key_file=env.approver_key_file(),
-        approvers_file=env.approvers_file(),
+        key_file=LunaSettings().approver_key_file(),
+        approvers_file=LunaSettings().approvers_file(),
         passphrase_env_present=lambda: False,
     )
     fingerprint = approver.generate_key("verify-script-owner", force=True)

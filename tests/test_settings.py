@@ -1,9 +1,13 @@
 """Requirement 19: Luna_Settings declares every environment variable Luna reads."""
 
+import ast
+from pathlib import Path
+
 import pytest
 from pydantic import SecretStr, ValidationError
 from pydantic_settings import BaseSettings
 
+import luna
 from luna.adapters.llm.gemini import GeminiProvider
 from luna.adapters.llm.tiering import AgentRole
 from luna.settings import ROLES, SANDBOX_MODES, THINKING_LEVELS, LunaSettings
@@ -184,3 +188,87 @@ def test_values_v030_accepted_are_still_accepted(
 def test_value_sets_match_the_adapters() -> None:
     assert frozenset(THINKING_LEVELS) == GeminiProvider.VALID_THINKING_LEVELS
     assert {"local", "docker"} <= SANDBOX_MODES
+
+
+# ---- 19.2 / task 24.2: the environment is read in Luna_Settings and in the sandbox child env only ----
+LUNA_PACKAGE = Path(luna.__file__).parent
+SANDBOX_CHILD_ENV_FUNCTION = ("execution/lifecycle/runtime.py", "build_sanitized_env")
+_ENV_NAMES = {"environ", "getenv", "putenv", "unsetenv", "environb"}
+
+
+def _environment_accesses(tree: ast.AST) -> list[tuple[int, str]]:
+    """(line, enclosing function) of every use of os.environ / os.getenv / os.putenv / os.unsetenv."""
+    found: list[tuple[int, str]] = []
+
+    def visit(node: ast.AST, function: str) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            function = node.name
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "os"
+            and node.attr in _ENV_NAMES
+        ):
+            found.append((node.lineno, function))
+        if isinstance(node, ast.ImportFrom) and node.module == "os":
+            found.extend((node.lineno, function) for alias in node.names if alias.name in _ENV_NAMES)
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(tree, "<module>")
+    return found
+
+
+def test_env_is_read_only_in_settings_and_sandbox_child_env() -> None:
+    offenders: list[str] = []
+    seen_in_sandbox: list[str] = []
+    for path in sorted(LUNA_PACKAGE.rglob("*.py")):
+        rel = path.relative_to(LUNA_PACKAGE).as_posix()
+        if rel == "settings.py":
+            continue
+        for line, function in _environment_accesses(ast.parse(path.read_text(encoding="utf-8-sig"))):
+            if (rel, function) == SANDBOX_CHILD_ENV_FUNCTION:
+                seen_in_sandbox.append(f"{rel}:{line}")
+            else:
+                offenders.append(f"{rel}:{line} in {function}()")
+    assert offenders == []
+    # The one allowed exception must still exist, or this test is guarding nothing.
+    assert seen_in_sandbox, "the sandbox child-env allowlist no longer reads os.environ"
+
+
+def test_environment_scan_detects_each_access_form() -> None:
+    sample = ast.parse(
+        "import os\nfrom os import getenv\n"
+        "def f():\n    a = os.getenv('X')\n    b = os.environ['Y']\n    c = os.environ.get('Z')\n"
+    )
+    assert [fn for _, fn in _environment_accesses(sample)] == ["<module>", "f", "f", "f"]
+
+
+def test_core_storage_defaults_equal_the_settings_defaults() -> None:
+    from luna.core.persistence import DEFAULT_STORAGE_DIR
+    from luna.core.tickets import DEFAULT_TICKETS_DIR
+    from luna.settings import DEFAULT_STORAGE_DIR as SETTINGS_STORAGE
+    from luna.settings import DEFAULT_TICKETS_DIR as SETTINGS_TICKETS
+
+    assert DEFAULT_STORAGE_DIR == SETTINGS_STORAGE
+    assert DEFAULT_TICKETS_DIR == SETTINGS_TICKETS
+
+
+def test_core_stores_do_not_read_the_environment(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from luna.core.persistence import SessionStorage
+    from luna.core.tickets import TicketStorage
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "from-env-sessions"))
+    monkeypatch.setenv("LUNA_TICKETS_DIR", str(tmp_path / "from-env-tickets"))
+    assert SessionStorage().storage_dir.as_posix() == ".luna/sessions"
+    assert TicketStorage().tickets_dir.as_posix() == ".luna/tickets"
+    assert not (tmp_path / "from-env-sessions").exists()
+
+
+def test_settings_directories_reach_the_stores(tmp_path) -> None:
+    from luna.adapters.cli.settings_context import session_storage, ticket_storage
+
+    settings = LunaSettings(luna_storage_dir=tmp_path / "s", luna_tickets_dir=tmp_path / "t")
+    assert session_storage(settings).storage_dir == tmp_path / "s"
+    assert ticket_storage(settings).tickets_dir == tmp_path / "t"

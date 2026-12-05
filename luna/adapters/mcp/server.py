@@ -14,7 +14,6 @@ import asyncio
 import functools
 import json
 import logging
-import os
 import sys
 from enum import Enum
 from pathlib import Path
@@ -50,6 +49,7 @@ from luna.core.watchdog import WatchdogTimer
 from luna.phases.b0_intake.analyzer import IntakeAnalyzer
 from luna.phases.b0_intake.models import IntakeAnalysisResult
 from luna.phases.b5_breaker import BreakerReport, SASTScanner
+from luna.settings import LunaSettings
 
 MCP_INSTRUCTIONS = (
     "LUNA-HARNESS deterministic governance and verification control plane. "
@@ -93,21 +93,25 @@ class LunaMCPService:
         sessions_dir: Path | None = None,
         tickets_dir: Path | None = None,
         kb_path: Path | None = None,
+        settings: LunaSettings | None = None,
     ) -> None:
         self.guard = WorkspaceGuard(workspace_root or Path.cwd())
+        # Loaded once here (Requirement 19). A directory counts as configured only when the environment
+        # (or the caller) set it; otherwise the workspace default below applies, as in v0.3.0.
+        settings = settings or LunaSettings()
         self.allow_exec = bool(allow_exec)
         self.watchdog = WatchdogTimer(default_timeout_seconds=watchdog_timeout)
         self.dlp = ZeroTrustDLP()
         self.event_bus = EventBus()
 
         resolved_sessions = sessions_dir or (
-            Path(os.environ["LUNA_STORAGE_DIR"])
-            if os.getenv("LUNA_STORAGE_DIR")
+            settings.luna_storage_dir
+            if "luna_storage_dir" in settings.model_fields_set
             else self.guard.workspace_root / ".luna" / "sessions"
         )
         resolved_tickets = tickets_dir or (
-            Path(os.environ["LUNA_TICKETS_DIR"])
-            if os.getenv("LUNA_TICKETS_DIR")
+            settings.luna_tickets_dir
+            if "luna_tickets_dir" in settings.model_fields_set
             else self.guard.workspace_root / ".luna" / "tickets"
         )
         self.kb_path = (

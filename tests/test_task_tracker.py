@@ -15,6 +15,10 @@ from luna.core.events import EventBus, EventType
 from luna.core.persistence import SessionStorage
 from luna.core.state import SessionState
 from luna.core.tasks import TaskStatus, TaskTracker, validate_task_id
+from tests.storage_helpers import env_session_storage
+
+# cũ → mới (task 24.2): cũ `SessionStorage()` / `TicketStorage()` tự đọc LUNA_STORAGE_DIR / LUNA_TICKETS_DIR;
+# mới lớp lõi không đọc môi trường, nên test lấy thư mục từ LunaSettings (tests/storage_helpers.py).
 
 runner = CliRunner()
 
@@ -206,7 +210,7 @@ def test_cli_task_workflow_with_json_and_show(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
     monkeypatch.setenv("LUNA_TICKETS_DIR", str(tmp_path / "tickets"))
 
-    storage = SessionStorage()
+    storage = env_session_storage()
     storage.save(SessionState(session_id="cli-task-01", title="CLI Task Demo"))
 
     r_add1 = runner.invoke(

@@ -6,12 +6,12 @@ Addresses:
 - S-03: Multi-LLM Diversity / Model Sovereignty
 """
 
-import os
 from enum import Enum
 from typing import ClassVar
 
 from luna.core.model_diversity import classify_model_diversity
 from luna.core.ports.llm import BaseLLMProvider
+from luna.settings import LunaSettings, reveal
 
 from .antigravity import AntigravityNativeProvider
 from .gemini import GeminiProvider
@@ -106,8 +106,10 @@ class ModelTierRegistry:
     }
 
     @classmethod
-    def get_active_tiers(cls, profile: str | None = None) -> dict[str, dict[str, str]]:
-        raw_profile = os.getenv("LUNA_TIER_PROFILE", "paid") if not profile else profile
+    def get_active_tiers(
+        cls, profile: str | None = None, settings: LunaSettings | None = None
+    ) -> dict[str, dict[str, str]]:
+        raw_profile = profile or (settings or LunaSettings()).luna_tier_profile
         selected = raw_profile.strip().lower()
         return cls.FREE_TIERS if selected == "free" else cls.DEFAULT_TIERS
 
@@ -117,18 +119,23 @@ class ModelTierRegistry:
         role: AgentRole | str,
         default_llm: BaseLLMProvider | None = None,
         profile: str | None = None,
+        settings: LunaSettings | None = None,
     ) -> BaseLLMProvider:
-        """Instantiates or routes the appropriate LLM provider for a specific agent role."""
+        """Instantiates or routes the appropriate LLM provider for a specific agent role.
+
+        Overrides (`LUNA_<ROLE>_*`) and keys come from `settings`; without it the process environment is read once here.
+        """
+        settings = settings or LunaSettings()
         role_key = role.value if isinstance(role, AgentRole) else str(role).lower()
-        role_upper = role_key.upper()
 
-        env_provider = os.getenv(f"LUNA_{role_upper}_PROVIDER", "").lower()
-        env_model = os.getenv(f"LUNA_{role_upper}_MODEL", "")
-        env_thinking = os.getenv(f"LUNA_{role_upper}_THINKING_LEVEL", "").lower()
-        env_base_url = os.getenv(f"LUNA_{role_upper}_BASE_URL", "")
-        env_api_key = os.getenv(f"LUNA_{role_upper}_API_KEY", "")
+        override = settings.role_override(role_key)
+        env_provider = override.provider
+        env_model = override.model
+        env_thinking = override.thinking_level
+        env_base_url = override.base_url
+        env_api_key = override.api_key
 
-        active_tiers = cls.get_active_tiers(profile=profile)
+        active_tiers = cls.get_active_tiers(profile=profile, settings=settings)
         tier_default = active_tiers.get(
             role_key,
             {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking_level": "low"},
@@ -154,7 +161,7 @@ class ModelTierRegistry:
                 else:
                     base_url = "https://api.openai.com/v1"
 
-            api_key = env_api_key or os.getenv("DEEPSEEK_API_KEY") or os.getenv("OPENAI_API_KEY") or "dummy-key"
+            api_key = env_api_key or reveal(settings.deepseek_api_key) or reveal(settings.openai_api_key) or "dummy-key"
             return OpenAICompatibleProvider(
                 api_key=api_key,
                 model=model_name,
@@ -165,13 +172,13 @@ class ModelTierRegistry:
         if provider_type == "antigravity":
             if isinstance(default_llm, AntigravityNativeProvider):
                 return default_llm
-            return AntigravityNativeProvider()
+            return AntigravityNativeProvider(settings=settings)
 
         # 3. Gemini Route with Role-Specific Gemini 4 Tier (never flattened by default_llm!)
         inherited_key = default_llm.api_key if isinstance(default_llm, GeminiProvider) else ""
         inherited_base = default_llm.base_url if isinstance(default_llm, GeminiProvider) else "https://generativelanguage.googleapis.com/v1beta"
         inherited_dlp = default_llm.dlp if isinstance(default_llm, GeminiProvider) else None
-        gemini_api_key = env_api_key or inherited_key or os.getenv("GEMINI_API_KEY", "")
+        gemini_api_key = env_api_key or inherited_key or reveal(settings.gemini_api_key)
 
         return GeminiProvider(
             api_key=gemini_api_key,
@@ -186,6 +193,7 @@ class ModelTierRegistry:
         cls,
         default_llm: BaseLLMProvider | None = None,
         profile: str | None = None,
+        settings: LunaSettings | None = None,
     ) -> dict[str, BaseLLMProvider]:
         """Role providers for `DeliveryManager`, resolved at the composition root (Requirement 18.3).
 
@@ -193,13 +201,15 @@ class ModelTierRegistry:
         `get_provider_for_role(role, default_llm=default_llm)` call per pipeline role. The keys
         are the `DeliveryManager` keyword arguments.
         """
+        settings = settings or LunaSettings()
         return {
-            "intake_llm": cls.get_provider_for_role(AgentRole.INTAKE, default_llm=default_llm, profile=profile),
-            "reviewer_llm": cls.get_provider_for_role(AgentRole.REVIEWER, default_llm=default_llm, profile=profile),
-            "planning_llm": cls.get_provider_for_role(AgentRole.PLANNING, default_llm=default_llm, profile=profile),
-            "planning_reviewer_llm": cls.get_provider_for_role(
-                AgentRole.PLANNING_REVIEWER, default_llm=default_llm, profile=profile
-            ),
+            role_arg: cls.get_provider_for_role(role, default_llm=default_llm, profile=profile, settings=settings)
+            for role_arg, role in (
+                ("intake_llm", AgentRole.INTAKE),
+                ("reviewer_llm", AgentRole.REVIEWER),
+                ("planning_llm", AgentRole.PLANNING),
+                ("planning_reviewer_llm", AgentRole.PLANNING_REVIEWER),
+            )
         }
 
     @staticmethod

@@ -140,9 +140,11 @@ def test_passphrase_env_var_is_refused(signing_kit) -> None:
 
 
 def test_passphrase_env_var_is_refused_via_real_env(signing_kit, monkeypatch) -> None:
-    from luna.adapters.approval import env
+    # cũ → mới (task 24.2): cũ `env.passphrase_env_present` (luna/adapters/approval/env.py); mới
+    # `passphrase_in_environment` (đọc môi trường qua LunaSettings khi được gọi).
+    from luna.adapters.approval.signing_key import passphrase_in_environment
 
-    signing_kit.approver._passphrase_env_present = env.passphrase_env_present
+    signing_kit.approver._passphrase_env_present = passphrase_in_environment
     monkeypatch.setenv("LUNA_APPROVER_PASSPHRASE", TEST_PASSPHRASE)
     with pytest.raises(ApproverUnavailableError):
         signing_kit.approver.issue(REQ, ttl_seconds=300)

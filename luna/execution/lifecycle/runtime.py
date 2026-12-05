@@ -22,6 +22,7 @@ from uuid import uuid4
 
 from luna.execution.lifecycle.port_manager import PortManager
 from luna.execution.models import ServiceConfig, ServiceInstance
+from luna.settings import DEFAULT_DOCKER_IMAGE, LunaSettings
 
 SAFE_HOST_ENV_ALLOWLIST: frozenset[str] = frozenset({
     "PATH",
@@ -294,7 +295,7 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
         pids_limit: int = 128,
         network_mode: str = "bridge",
     ) -> None:
-        self.image: str = os.getenv("LUNA_DOCKER_IMAGE", "python:3.12-slim") if not image else image
+        self.image: str = image or DEFAULT_DOCKER_IMAGE
         self.memory_limit = memory_limit
         self.cpu_limit = cpu_limit
         self.pids_limit = pids_limit
@@ -441,12 +442,13 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
             self.instance.is_alive = False
 
 
-def resolve_sandbox_runtime(mode: str | None = None) -> BaseSandboxRuntime:
-    """Resolves the configured sandbox runtime adapter via `LUNA_SANDBOX_MODE`."""
-    raw_mode = os.getenv("LUNA_SANDBOX_MODE", "local") if not mode else mode
+def resolve_sandbox_runtime(mode: str | None = None, *, settings: LunaSettings | None = None) -> BaseSandboxRuntime:
+    """Resolves the configured sandbox runtime adapter (`LUNA_SANDBOX_MODE`, `LUNA_DOCKER_IMAGE` via Luna_Settings)."""
+    settings = settings or LunaSettings()
+    raw_mode = mode or settings.luna_sandbox_mode
     selected = raw_mode.strip().lower()
     if selected in ("docker", "docker-sandbox"):
-        return DockerSandboxRuntime()
+        return DockerSandboxRuntime(image=settings.luna_docker_image)
     if selected in ("local", "local-hardened"):
         return HardenedLocalRuntime()
     raise ValueError(f"Unknown LUNA_SANDBOX_MODE '{selected}'. Use 'local' or 'docker'.")

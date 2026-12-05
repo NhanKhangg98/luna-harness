@@ -26,8 +26,8 @@ from luna.adapters.cli.console import (
     print_banner,
 )
 from luna.adapters.cli.json_output import emit_json
+from luna.adapters.cli.settings_context import session_storage, ticket_storage
 from luna.core.errors import HumanApprovalRequiredError
-from luna.core.persistence import SessionStorage
 from luna.core.security.approval_requests import cr_approval_request, cr_is_type1
 from luna.core.tasks import TaskStatus, TaskTracker
 from luna.core.tickets import (
@@ -35,7 +35,6 @@ from luna.core.tickets import (
     CRStatus,
     DoorType,
     TicketManager,
-    TicketStorage,
     TicketType,
 )
 
@@ -93,7 +92,7 @@ def task_init(
     """Khởi tạo PlanTask Execution Tracker từ planning_spec của phiên."""
     if not json_output:
         print_banner()
-    tracker = TaskTracker(session_storage=SessionStorage())
+    tracker = TaskTracker(session_storage=session_storage())
     try:
         tasks = tracker.init_from_plan(session_id, overwrite=overwrite)
     except ValueError as err:
@@ -119,7 +118,7 @@ def task_add(
     """Thêm thủ công một PlanTask vào tracker của phiên (có kiểm tra DAG)."""
     if not json_output:
         print_banner()
-    tracker = TaskTracker(session_storage=SessionStorage())
+    tracker = TaskTracker(session_storage=session_storage())
     try:
         rec = tracker.add_task(
             session_id,
@@ -148,7 +147,7 @@ def task_list(
     if not json_output:
         print_banner()
     status_enum = _parse_enum(TaskStatus, status, "status", json_output=json_output) if status else None
-    tracker = TaskTracker(session_storage=SessionStorage())
+    tracker = TaskTracker(session_storage=session_storage())
     try:
         summary = tracker.summary(session_id)
         tasks = tracker.list_tasks(session_id, status=status_enum)
@@ -181,7 +180,7 @@ def task_start(
     """Chuyển PlanTask sang IN_PROGRESS (chặn nếu còn dependency chưa DONE)."""
     if not json_output:
         print_banner()
-    tracker = TaskTracker(session_storage=SessionStorage())
+    tracker = TaskTracker(session_storage=session_storage())
     try:
         rec = tracker.start_task(session_id, task_id, owner=owner)
     except ValueError as err:
@@ -203,7 +202,7 @@ def task_done(
     """Đánh dấu PlanTask hoàn tất DONE (cưỡng chế đủ dependencies + --evidence)."""
     if not json_output:
         print_banner()
-    tracker = TaskTracker(session_storage=SessionStorage())
+    tracker = TaskTracker(session_storage=session_storage())
     try:
         rec = tracker.complete_task(session_id, task_id, evidence=evidence)
     except ValueError as err:
@@ -229,7 +228,7 @@ def task_block(
     """Đánh dấu PlanTask đang bị chặn BLOCKED (có thể gắn CR-xxx / BUG-xxx)."""
     if not json_output:
         print_banner()
-    tracker = TaskTracker(session_storage=SessionStorage())
+    tracker = TaskTracker(session_storage=session_storage())
     try:
         rec = tracker.block_task(session_id, task_id, reason=reason, ticket_id=ticket)
     except ValueError as err:
@@ -259,7 +258,7 @@ def cr_create(
     if not json_output:
         print_banner()
     door_enum = _parse_enum(DoorType, door, "door", json_output=json_output)
-    manager = TicketManager(storage=TicketStorage(), session_storage=SessionStorage())
+    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
         cr = manager.create_cr(
             title=title,
@@ -291,7 +290,7 @@ def cr_list(
         print_banner()
     if status:
         _parse_enum(CRStatus, status, "status", json_output=json_output)
-    storage = TicketStorage()
+    storage = ticket_storage()
     try:
         items = storage.list_tickets(ticket_type=TicketType.CR, session_id=session_id, status=status)
     except ValueError as err:
@@ -311,7 +310,7 @@ def cr_show(
     """Xem chi tiết một Change Request."""
     if not json_output:
         print_banner()
-    storage = TicketStorage()
+    storage = ticket_storage()
     try:
         cr = storage.get_cr(ticket_id)
     except ValueError as err:
@@ -355,7 +354,7 @@ def cr_assess(
     if not json_output:
         print_banner()
     door_enum = _parse_enum(DoorType, door, "door", json_output=json_output) if door else None
-    manager = TicketManager(storage=TicketStorage(), session_storage=SessionStorage())
+    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
         cr = manager.assess_cr(
             ticket_id,
@@ -404,10 +403,10 @@ def cr_approve(
     if not json_output:
         print_banner()
     warn_if_strict_tty_env(to_stderr=json_output)
-    storage = TicketStorage()
+    storage = ticket_storage()
     approver = wiring.make_approver()
     manager = TicketManager(
-        storage=storage, session_storage=SessionStorage(), approval_guard=wiring.make_guard(approver)
+        storage=storage, session_storage=session_storage(), approval_guard=wiring.make_guard(approver)
     )
     attempt: CredentialAttempt | None = None
     try:
@@ -457,7 +456,7 @@ def cr_reject(
     """Từ chối Change Request."""
     if not json_output:
         print_banner()
-    manager = TicketManager(storage=TicketStorage(), session_storage=SessionStorage())
+    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
         cr = manager.reject_cr(ticket_id, reason=reason, entry_point="cli", claimed_name=actor or "")
     except ValueError as err:
@@ -478,7 +477,7 @@ def cr_apply(
     """Áp dụng CR đã được duyệt và tăng spec_version của phiên liên kết."""
     if not json_output:
         print_banner()
-    manager = TicketManager(storage=TicketStorage(), session_storage=SessionStorage())
+    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
         cr = manager.apply_cr(ticket_id, spec_version=spec_version)
     except ValueError as err:
@@ -510,7 +509,7 @@ def bug_create(
     if not json_output:
         print_banner()
     sev_enum = _parse_enum(BugSeverity, severity, "severity", json_output=json_output)
-    manager = TicketManager(storage=TicketStorage(), session_storage=SessionStorage())
+    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
         bug = manager.create_bug(
             title=title,
@@ -542,7 +541,7 @@ def bug_list(
     if not json_output:
         print_banner()
     sev_enum = _parse_enum(BugSeverity, severity, "severity", json_output=json_output) if severity else None
-    storage = TicketStorage()
+    storage = ticket_storage()
     try:
         items = storage.list_tickets(
             ticket_type=TicketType.BUG,
@@ -567,7 +566,7 @@ def bug_show(
     """Xem chi tiết một Bug Ticket."""
     if not json_output:
         print_banner()
-    storage = TicketStorage()
+    storage = ticket_storage()
     try:
         bug = storage.get_bug(ticket_id)
     except ValueError as err:
@@ -602,7 +601,7 @@ def bug_triage(
     if not json_output:
         print_banner()
     sev_enum = _parse_enum(BugSeverity, severity, "severity", json_output=json_output) if severity else None
-    manager = TicketManager(storage=TicketStorage(), session_storage=SessionStorage())
+    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
         bug = manager.triage_bug(ticket_id, severity=sev_enum, root_cause=root_cause)
     except ValueError as err:
@@ -622,7 +621,7 @@ def bug_start(
     """Chuyển Bug Ticket sang IN_PROGRESS."""
     if not json_output:
         print_banner()
-    manager = TicketManager(storage=TicketStorage(), session_storage=SessionStorage())
+    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
         bug = manager.start_bug(ticket_id)
     except ValueError as err:
@@ -644,7 +643,7 @@ def bug_verify(
     """Xác minh đã sửa lỗi với bằng chứng thực tế (IN_PROGRESS -> VERIFIED)."""
     if not json_output:
         print_banner()
-    manager = TicketManager(storage=TicketStorage(), session_storage=SessionStorage())
+    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
         bug = manager.verify_bug(ticket_id, evidence=evidence, resolution=resolution)
     except ValueError as err:
@@ -664,7 +663,7 @@ def bug_close(
     """Đóng Bug Ticket sau khi đã VERIFIED có bằng chứng (L-04)."""
     if not json_output:
         print_banner()
-    manager = TicketManager(storage=TicketStorage(), session_storage=SessionStorage())
+    manager = TicketManager(storage=ticket_storage(), session_storage=session_storage())
     try:
         bug = manager.close_bug(ticket_id)
     except ValueError as err:

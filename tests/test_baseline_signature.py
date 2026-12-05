@@ -27,6 +27,10 @@ from luna.core.state import SessionState
 from tests.approval_fakes import ConstantSecretReader, HmacFakeApprover
 from tests.cli_fakes import patch_verify_tests_signer, seed_signed_baseline
 from tests.conftest import TEST_SCRYPT_N
+from tests.storage_helpers import env_session_storage
+
+# cũ → mới (task 24.2): cũ `SessionStorage()` / `TicketStorage()` tự đọc LUNA_STORAGE_DIR / LUNA_TICKETS_DIR;
+# mới lớp lõi không đọc môi trường, nên test lấy thư mục từ LunaSettings (tests/storage_helpers.py).
 
 RUNNER = CliRunner()
 
@@ -76,10 +80,10 @@ def test_snapshot_stores_signature_with_baseline(ws: Path, monkeypatch) -> None:
     assert payload["expires_at"] is None
     assert payload["key_fingerprint"] == signer.registered()[0]["fingerprint"]
 
-    SessionStorage().save(SessionState(session_id="bl-sess", title="t"))
+    env_session_storage().save(SessionState(session_id="bl-sess", title="t"))
     r = RUNNER.invoke(app, ["verify-tests", "snapshot", "suite", "--session-id", "bl-sess"])
     assert r.exit_code == 0, r.stdout
-    artifacts = SessionStorage().get("bl-sess").artifacts
+    artifacts = env_session_storage().get("bl-sess").artifacts
     assert artifacts["baseline_test_dir"] == "suite"
     assert artifacts["baseline_test_signature"]["payload"]["purpose"] == "baseline"
 
@@ -142,9 +146,9 @@ def test_snapshot_audit_records_key_fingerprint(ws: Path, monkeypatch) -> None:
     signer = _signer(ws, monkeypatch)
     fp = signer.registered()[0]["fingerprint"]
     assert _snapshot_file(ws)["audit"]["key_fingerprint"] == fp
-    SessionStorage().save(SessionState(session_id="bl-audit", title="t"))
+    env_session_storage().save(SessionState(session_id="bl-audit", title="t"))
     assert RUNNER.invoke(app, ["verify-tests", "snapshot", "suite", "--session-id", "bl-audit"]).exit_code == 0
-    entry = SessionStorage().get("bl-audit").audit_log[-1]
+    entry = env_session_storage().get("bl-audit").audit_log[-1]
     assert entry["action"] == "TEST_INTEGRITY_SNAPSHOT_SIGNED"
     assert entry["details"]["key_fingerprint"] == fp
 
@@ -211,10 +215,10 @@ def test_cli_snapshot_without_signer_writes_nothing_and_keeps_existing_baseline(
     r = RUNNER.invoke(app, ["verify-tests", "snapshot", "suite", "--baseline-file", "baseline.json"])
     assert r.exit_code != 0
     assert (ws / "baseline.json").read_bytes() == before
-    SessionStorage().save(SessionState(session_id="bl-keep", title="t"))
+    env_session_storage().save(SessionState(session_id="bl-keep", title="t"))
     r2 = RUNNER.invoke(app, ["verify-tests", "snapshot", "suite", "--session-id", "bl-keep"])
     assert r2.exit_code != 0
-    assert "baseline_test_suite_hash" not in SessionStorage().get("bl-keep").artifacts
+    assert "baseline_test_suite_hash" not in env_session_storage().get("bl-keep").artifacts
 
 
 def test_cli_verify_lists_modified_and_deleted_files_with_nonzero_exit(ws: Path, monkeypatch) -> None:
@@ -261,12 +265,12 @@ def test_agent_resnapshot_without_key_cannot_reach_pass(ws: Path, monkeypatch) -
 def test_mcp_snapshot_is_always_refused(ws: Path, monkeypatch) -> None:
     _signer(ws, monkeypatch)
     service = LunaMCPService(workspace_root=ws)
-    SessionStorage().save(SessionState(session_id="mcp-bl", title="t"))
+    env_session_storage().save(SessionState(session_id="mcp-bl", title="t"))
     for sid in (None, "mcp-bl"):
         out = json.loads(service.verify_tests("snapshot", "suite", session_id=sid))
         assert out["ok"] is False
         assert out["error"]["code"] == "HUMAN_APPROVAL_REQUIRED"
-    assert "baseline_test_suite_hash" not in SessionStorage().get("mcp-bl").artifacts
+    assert "baseline_test_suite_hash" not in env_session_storage().get("mcp-bl").artifacts
     assert not (ws / ".luna" / "test_baseline.json").exists()
     denied = json.loads(service.verify_tests("snapshot", ".."))
     assert denied["error"]["code"] == "WORKSPACE_ACCESS_DENIED"  # path check still first
@@ -281,7 +285,7 @@ async def test_mcp_verify_tests_has_no_expected_hash_parameter(ws: Path) -> None
 
 def test_mcp_verify_reports_tampered_baseline(ws: Path, monkeypatch) -> None:
     signer = _signer(ws, monkeypatch)
-    storage = SessionStorage()
+    storage = env_session_storage()
     storage.save(SessionState(session_id="mcp-tamper", title="t"))
     seed_signed_baseline(storage, "mcp-tamper", ws / "suite", ws, signer)
     service = LunaMCPService(workspace_root=ws)

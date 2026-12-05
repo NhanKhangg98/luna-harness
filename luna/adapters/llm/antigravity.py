@@ -5,13 +5,13 @@ directly without requiring external API keys.
 """
 
 import json
-import os
 from pathlib import Path
 from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
 
 from luna.core.ports.llm import BaseLLMProvider
+from luna.settings import LunaSettings
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -31,10 +31,16 @@ class AntigravityNativeProvider(BaseLLMProvider):
         self,
         bridge_file: Path | None = None,
         allow_demo_fallback: bool = False,
+        settings: LunaSettings | None = None,
     ) -> None:
-        self.bridge_file = bridge_file or Path(os.getenv("LUNA_BRIDGE_FILE", ".luna/bridge.json"))
+        self._settings = settings
+        self.bridge_file = bridge_file or self._env().luna_bridge_file
         self.allow_demo_fallback = allow_demo_fallback
         self.model = "antigravity-native-demo" if allow_demo_fallback else "antigravity-native-bridge"
+
+    def _env(self) -> LunaSettings:
+        """Injected settings, else the process environment read now (the payload may be set after construction)."""
+        return self._settings or LunaSettings()
 
     @property
     def is_synthetic(self) -> bool:
@@ -60,7 +66,7 @@ class AntigravityNativeProvider(BaseLLMProvider):
                 except (json.JSONDecodeError, OSError) as err:
                     raise RuntimeError(f"Failed to read Antigravity bridge file {self.bridge_file}: {err}") from err
 
-            env_payload = os.getenv("LUNA_NATIVE_RESPONSE")
+            env_payload = self._env().luna_native_response
             if env_payload:
                 return env_payload
 
@@ -101,7 +107,7 @@ class AntigravityNativeProvider(BaseLLMProvider):
                 except (ValidationError, json.JSONDecodeError) as err:
                     raise RuntimeError(f"Failed to validate Antigravity bridge payload against {schema.__name__}: {err}") from err
 
-            env_payload = os.getenv("LUNA_NATIVE_PAYLOAD")
+            env_payload = self._env().luna_native_payload
             if env_payload:
                 try:
                     data = json.loads(env_payload)

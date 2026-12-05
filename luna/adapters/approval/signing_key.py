@@ -31,7 +31,6 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-from luna.adapters.approval import env
 from luna.core.errors import ApproverKeyNotRegisteredError
 from luna.core.persistence import atomic_write_text
 from luna.core.ports.approver import (
@@ -45,6 +44,7 @@ from luna.core.ports.approver import (
     format_utc,
     signing_message,
 )
+from luna.settings import PASSPHRASE_VAR, LunaSettings
 
 DEFAULT_SCRYPT_N = 2**17
 SCRYPT_R = 8
@@ -77,6 +77,11 @@ def _derive(passphrase: str, salt: bytes, n: int, r: int, p: int) -> bytes:
     return Scrypt(salt=salt, length=32, n=n, r=r, p=p).derive(passphrase.encode("utf-8"))
 
 
+def passphrase_in_environment() -> bool:
+    """True when the process environment hands over a passphrase (2.15); read when called."""
+    return LunaSettings().passphrase_env_present()
+
+
 class SigningKeyApprover(Approver):
     interactive_channel = "signed_key"
 
@@ -86,14 +91,19 @@ class SigningKeyApprover(Approver):
         secret_reader: SecretReader,
         key_file: Path | None = None,
         approvers_file: Path | None = None,
-        passphrase_env_present: Callable[[], bool] = env.passphrase_env_present,
+        passphrase_env_present: Callable[[], bool] | None = None,
+        settings: LunaSettings | None = None,
         scrypt_n: int = DEFAULT_SCRYPT_N,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.secret_reader = secret_reader
-        self.key_file = Path(key_file) if key_file is not None else env.approver_key_file()
-        self.approvers_file = Path(approvers_file) if approvers_file is not None else env.approvers_file()
-        self._passphrase_env_present = passphrase_env_present
+        self.key_file = Path(key_file) if key_file is not None else (settings or LunaSettings()).approver_key_file()
+        self.approvers_file = (
+            Path(approvers_file) if approvers_file is not None else (settings or LunaSettings()).approvers_file()
+        )
+        self._passphrase_env_present = passphrase_env_present or (
+            settings.passphrase_env_present if settings is not None else passphrase_in_environment
+        )
         self.scrypt_n = int(scrypt_n)
         self._clock = clock or (lambda: datetime.now(UTC))
 
@@ -102,7 +112,7 @@ class SigningKeyApprover(Approver):
     def _refuse_env_passphrase(self) -> None:
         if self._passphrase_env_present():
             raise ApproverUnavailableError(
-                f"{env.PASSPHRASE_VAR} is set: Luna refuses to use a passphrase passed through the "
+                f"{PASSPHRASE_VAR} is set: Luna refuses to use a passphrase passed through the "
                 "environment. Unset it and type the passphrase on the console."
             )
 
@@ -272,15 +282,22 @@ class SigningKeyApprover(Approver):
         )
 
 
-def default_signing_key_approver(*, workspace: Path | None = None, timeout_seconds: float | None = None) -> SigningKeyApprover:
+def default_signing_key_approver(
+    *,
+    workspace: Path | None = None,
+    timeout_seconds: float | None = None,
+    settings: LunaSettings | None = None,
+) -> SigningKeyApprover:
     """The default adapter wired at CLI/MCP start-up."""
     from luna.adapters.approval.console_secret import DEFAULT_TIMEOUT_SECONDS, ConsoleSecretReader
 
     reader = ConsoleSecretReader(timeout_seconds=timeout_seconds or DEFAULT_TIMEOUT_SECONDS)
+    env = settings or LunaSettings()
     return SigningKeyApprover(
         secret_reader=reader,
         key_file=env.approver_key_file(),
         approvers_file=env.approvers_file(workspace),
+        settings=env,
     )
 
 

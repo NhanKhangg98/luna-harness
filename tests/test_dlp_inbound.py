@@ -15,6 +15,10 @@ from luna.core.security.dlp import ZeroTrustDLP, sanitize_data, sanitize_model
 from luna.phases.b0_intake.models import DimensionScore, IntakeAnalysisResult, IntakeVerdict
 from luna.phases.b0_planning.models import APIContract, PlanningSpec, PlanTask
 from tests.dlp_samples import DLP_SAMPLES, SAMPLE_IDS, SECRET
+from tests.storage_helpers import env_session_storage
+
+# cũ → mới (task 24.2): cũ `SessionStorage()` / `TicketStorage()` tự đọc LUNA_STORAGE_DIR / LUNA_TICKETS_DIR;
+# mới lớp lõi không đọc môi trường, nên test lấy thư mục từ LunaSettings (tests/storage_helpers.py).
 
 # ---- 11.1 -------------------------------------------------------------------------------
 
@@ -269,13 +273,12 @@ def test_test_live_response_body_is_sanitized_before_session_write(tmp_path: Pat
     from typer.testing import CliRunner
 
     from luna.cli import app
-    from luna.core.persistence import SessionStorage
     from luna.core.state import SessionState
     from tests.cli_fakes import fake_report, patch_test_live
 
     secret = SECRET
     monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
-    SessionStorage().save(SessionState(session_id="live-dlp", title="t"))
+    env_session_storage().save(SessionState(session_id="live-dlp", title="t"))
     report = fake_report(
         body_snippet='{"token": "' + secret + '", "email": "a.b@example.com"}',
         failure_reason="leaked " + secret,
@@ -289,5 +292,5 @@ def test_test_live_response_body_is_sanitized_before_session_write(tmp_path: Pat
     assert "live_execution_report" in raw
     assert secret not in raw
     assert "a.b@example.com" not in raw
-    stored = SessionStorage().get("live-dlp").artifacts["live_execution_report"]["scenarios_results"][0]
+    stored = env_session_storage().get("live-dlp").artifacts["live_execution_report"]["scenarios_results"][0]
     assert "REDACTED" in stored["response_body_snippet"]

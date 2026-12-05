@@ -10,7 +10,6 @@ Addresses Pain Points:
 from __future__ import annotations
 
 import json
-import os
 import re
 from datetime import UTC, datetime
 from enum import Enum
@@ -185,15 +184,21 @@ def _bump_minor_version(version: str) -> str:
     return "1.1"
 
 
+DEFAULT_TICKETS_DIR = Path(".luna/tickets")
+
+
 class TicketStorage:
-    """Persists CR-xxx and BUG-xxx tickets atomically under .luna/tickets/."""
+    """Persists CR-xxx and BUG-xxx tickets atomically under .luna/tickets/.
+
+    The directory comes from the caller (`LunaSettings.luna_tickets_dir` at the entry point); this
+    class does not read the environment (Requirement 19.2).
+    """
 
     def __init__(self, tickets_dir: Path | None = None) -> None:
         if tickets_dir is not None:
             self.tickets_dir = Path(tickets_dir)
         else:
-            env_dir = os.getenv("LUNA_TICKETS_DIR", ".luna/tickets")
-            self.tickets_dir = Path(env_dir)
+            self.tickets_dir = DEFAULT_TICKETS_DIR
 
         self.tickets_dir.mkdir(parents=True, exist_ok=True)
         self._resolved_root = self.tickets_dir.resolve()

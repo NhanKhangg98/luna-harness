@@ -25,6 +25,10 @@ from luna.core.tickets import (
     TicketStorage,
     validate_ticket_id,
 )
+from tests.storage_helpers import env_session_storage
+
+# cũ → mới (task 24.2): cũ `SessionStorage()` / `TicketStorage()` tự đọc LUNA_STORAGE_DIR / LUNA_TICKETS_DIR;
+# mới lớp lõi không đọc môi trường, nên test lấy thư mục từ LunaSettings (tests/storage_helpers.py).
 
 runner = CliRunner()
 
@@ -236,7 +240,7 @@ def test_cli_cr_bug_json_and_show_integration(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setenv("LUNA_TICKETS_DIR", str(tmp_path / "tickets"))
 
     sess = SessionState(session_id="cli-sess-01", title="CLI Ticket Test")
-    SessionStorage().save(sess)
+    env_session_storage().save(sess)
 
     # Create CR with --json
     res_create = runner.invoke(

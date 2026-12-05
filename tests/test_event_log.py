@@ -16,6 +16,10 @@ from luna.core.events import BaseEvent, EventType
 from luna.core.persistence import SessionStorage
 from luna.core.state import SessionState
 from tests.dlp_samples import DLP_SAMPLES, SAMPLE_IDS
+from tests.storage_helpers import env_session_storage, env_ticket_storage
+
+# cũ → mới (task 24.2): cũ `SessionStorage()` / `TicketStorage()` tự đọc LUNA_STORAGE_DIR / LUNA_TICKETS_DIR;
+# mới lớp lõi không đọc môi trường, nên test lấy thư mục từ LunaSettings (tests/storage_helpers.py).
 
 
 @pytest.mark.parametrize("entry_point", ["cli", "mcp"])
@@ -53,7 +57,7 @@ def _break_event_log(tmp_path: Path, sid: str) -> None:
 def test_event_log_write_failure_surfaces_error_code_cli(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
     monkeypatch.setenv("LUNA_TICKETS_DIR", str(tmp_path / "tickets"))
-    SessionStorage().save(SessionState(session_id="ev-fail", title="t"))
+    env_session_storage().save(SessionState(session_id="ev-fail", title="t"))
     _break_event_log(tmp_path, "ev-fail")
     result = CliRunner().invoke(
         app, ["cr", "create", "--title", "X", "--desc", "Y", "--session-id", "ev-fail", "--json"]
@@ -122,7 +126,7 @@ PLAN = {"tasks_breakdown": [{"task_id": "TASK-01", "title": "Core", "layer": "co
 
 
 def _seed(sid: str, **fields) -> None:
-    SessionStorage().save(SessionState(session_id=sid, title="seed", **fields))
+    env_session_storage().save(SessionState(session_id=sid, title="seed", **fields))
 
 
 def _hitl(sid: str, gate: str = "intake_self_evaluated") -> None:
@@ -155,10 +159,10 @@ def _with_task(sid: str) -> None:
 
 
 def _approved_t2_cr(sid: str) -> str:
-    from luna.core.tickets import DoorType, TicketManager, TicketStorage
+    from luna.core.tickets import DoorType, TicketManager
 
     _seed(sid)
-    tm = TicketManager(storage=TicketStorage(), session_storage=SessionStorage())
+    tm = TicketManager(storage=env_ticket_storage(), session_storage=env_session_storage())
     cr = tm.create_cr("T2", "d", session_id=sid, door_type=DoorType.TYPE_2)
     tm.assess_cr(cr.ticket_id, impact_summary="none")
     tm.approve_cr(cr.ticket_id, reason="ok")
@@ -259,7 +263,7 @@ def _case_mcp(name: str, tmp: Path, monkeypatch) -> tuple[str, Callable[[], obje
         from tests.cli_fakes import patch_verify_tests_signer, seed_signed_baseline
 
         signer = patch_verify_tests_signer(monkeypatch, tmp)
-        seed_signed_baseline(SessionStorage(), sid, Path(_tests_dir(tmp)), tmp, signer)
+        seed_signed_baseline(env_session_storage(), sid, Path(_tests_dir(tmp)), tmp, signer)
         return sid, lambda: service.verify_tests("verify", "suite", session_id=sid)
     raise AssertionError(name)
 
@@ -279,7 +283,7 @@ def p13_env(tmp_path: Path, monkeypatch):
 )
 def test_property13_every_state_changing_command_appends_event(surface: str, name: str, p13_env: Path, monkeypatch) -> None:
     sid, run = (_case_cli if surface == "cli" else _case_mcp)(name, p13_env, monkeypatch)
-    storage = SessionStorage()
+    storage = env_session_storage()
     before_events = len(storage.get_events(sid))
     before_rev = storage.get(sid).revision if storage.get(sid) else 0
     run()
@@ -343,11 +347,11 @@ def test_gate_commands_with_session_id_log_gate_event(surface, name, gate, p13_e
     else:
         _signed_baseline(tmp, sid, monkeypatch)
         LunaMCPService(workspace_root=tmp).verify_tests("verify", "suite", session_id=sid)
-    gate_events = [e for e in SessionStorage().get_events(sid) if e["event_type"] == "gate_evaluated"]
+    gate_events = [e for e in env_session_storage().get_events(sid) if e["event_type"] == "gate_evaluated"]
     assert gate_events, f"{name}: no gate_evaluated event"
     last = gate_events[-1]
     assert last["gate_name"] == gate
-    verdict = SessionStorage().get(sid).gate_results[gate]["verdict"]
+    verdict = env_session_storage().get(sid).gate_results[gate]["verdict"]
     assert last["evidence"]["verdict"] == verdict == last["payload"]["verdict"]
     assert verdict in ("PASS", "WARN", "FAIL")
 

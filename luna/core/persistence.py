@@ -115,8 +115,15 @@ def validate_session_id(session_id: str) -> str:
     return session_id
 
 
+DEFAULT_STORAGE_DIR = Path(".luna/sessions")
+
+
 class SessionStorage:
-    """Persists and recovers full harness session state and typed event streams."""
+    """Persists and recovers full harness session state and typed event streams.
+
+    The directory comes from the caller (`LunaSettings.luna_storage_dir` at the entry point); this
+    class does not read the environment (Requirement 19.2).
+    """
 
     def __init__(self, storage_dir: Path | None = None, *, entry_point: str = "cli") -> None:
         # Entry point stamped on every Event_Log line: `cli` or `mcp` (Requirement 11.4).
@@ -124,8 +131,7 @@ class SessionStorage:
         if storage_dir:
             self.storage_dir = Path(storage_dir)
         else:
-            env_dir = os.getenv("LUNA_STORAGE_DIR", ".luna/sessions")
-            self.storage_dir = Path(env_dir)
+            self.storage_dir = DEFAULT_STORAGE_DIR
 
         self.storage_dir.mkdir(parents=True, exist_ok=True)
         self._resolved_root = self.storage_dir.resolve()

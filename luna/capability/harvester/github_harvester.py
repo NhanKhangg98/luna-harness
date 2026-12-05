@@ -6,13 +6,13 @@ Addresses:
 - M-05: Curated and evaluated capabilities instead of unvetted external tools
 """
 
-import os
 from datetime import UTC, datetime, timedelta
 
 import httpx
 
 from luna.capability.audit.license_auditor import LicenseAuditor
 from luna.capability.models import RepoCandidate
+from luna.settings import LunaSettings, reveal
 
 
 class GitHubHarvester:
@@ -31,8 +31,9 @@ class GitHubHarvester:
         github_token: str | None = None,
         min_stars: int = 500,
         max_age_days: int = 365,
+        settings: LunaSettings | None = None,
     ) -> None:
-        self.github_token = github_token or os.getenv("GITHUB_TOKEN", "")
+        self.github_token = github_token or reveal((settings or LunaSettings()).github_token)
         self.min_stars = min_stars
         self.max_age_days = max_age_days
 

@@ -7,12 +7,12 @@ Addresses:
 
 import hashlib
 import json
-import os
 import re
 from pathlib import Path
 
 from luna.capability.models import CapabilityManifest
 from luna.core.persistence import atomic_write_text
+from luna.settings import LunaSettings
 
 CAPABILITY_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -30,12 +30,11 @@ def validate_capability_id(capability_id: str) -> str:
 class CapabilityRegistry:
     """Stores, verifies, and catalogs vetted capabilities in a local private repository."""
 
-    def __init__(self, registry_dir: Path | None = None) -> None:
+    def __init__(self, registry_dir: Path | None = None, settings: LunaSettings | None = None) -> None:
         if registry_dir is not None:
             self.root_dir = Path(registry_dir).resolve()
         else:
-            env_dir = os.getenv("LUNA_REGISTRY_DIR", ".luna/registry")
-            self.root_dir = Path(env_dir).resolve()
+            self.root_dir = (settings or LunaSettings()).luna_registry_dir.resolve()
         self.items_dir = self.root_dir / "items"
         self.index_file = self.root_dir / "capabilities.json"
         self._ensure_storage()

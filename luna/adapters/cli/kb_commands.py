@@ -7,13 +7,13 @@ All commands support `--json` for CI/Agent consumption with zero stdout pollutio
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 import typer
 from rich.table import Table
 
 from luna.adapters.cli.console import console
+from luna.adapters.cli.settings_context import current as current_settings
 from luna.core.kb import (
     KBSearchRequest,
     KBWorker,
@@ -30,9 +30,9 @@ kb_app = typer.Typer(
 
 
 def _resolve_kb_path(workspace: Path) -> Path:
-    env_db = os.getenv("LUNA_KB_PATH")
-    if env_db:
-        return Path(env_db)
+    configured = current_settings().luna_kb_path
+    if configured is not None:
+        return configured
     return workspace.resolve() / ".luna" / "kb" / "kb.sqlite"
 
 
