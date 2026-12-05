@@ -142,12 +142,14 @@ def test_each_pack_item_carries_trust_label(tmp_path: Path) -> None:
     from luna.agents.delivery_manager import DeliveryManager
     from luna.core.kb import KBWorker, SQLiteKBStore
     from luna.core.state import SessionState
+    from tests import llm_fakes
 
     with SQLiteKBStore(tmp_path / "kb.sqlite") as store:
         KBWorker(tmp_path, store).add_decision(
             title="Storage Choice", problem="KB storage", chosen="SQLite WAL", rejected_alternatives=["Postgres"]
         )
-        ctx = DeliveryManager(kb_store=store)._build_preflight_kb_context("KB storage", SessionState(session_id="t", title="t"))
+        # cũ → mới (task 23.3): cũ dựa vào GeminiProvider() mặc định; mới truyền provider tường minh
+        ctx = DeliveryManager(llm=llm_fakes.NoCallLLM(), kb_store=store)._build_preflight_kb_context("KB storage", SessionState(session_id="t", title="t"))
     items = [ln for ln in ctx.splitlines() if ln.startswith("- ") and "revisit when" not in ln]
     assert items
     assert all(ln.startswith("- [trust=") for ln in items)

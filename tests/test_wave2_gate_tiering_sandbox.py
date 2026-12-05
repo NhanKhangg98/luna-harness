@@ -14,7 +14,6 @@ import pytest
 from luna.adapters.llm.gemini import GeminiProvider
 from luna.adapters.llm.openai_compatible import OpenAICompatibleProvider
 from luna.adapters.llm.tiering import AgentRole, ModelTierRegistry
-from luna.agents.delivery_manager import DeliveryManager
 from luna.core.events import BaseEvent, EventBus, EventType, GateEvaluatedEvent
 from luna.execution.lifecycle.runtime import (
     DockerSandboxRuntime,
@@ -119,7 +118,11 @@ def test_c4_default_gemini_provider_does_not_flatten_gemini4_tiers():
     """Passing a base GeminiProvider to DeliveryManager must still preserve distinct Gemini 4 tiers per role."""
     with patch.dict(os.environ, {"LUNA_TIER_PROFILE": "paid"}, clear=False):
         base_gemini = GeminiProvider(api_key="test-key-123", model="gemini-4-neon")
-        dm = DeliveryManager(llm=base_gemini)
+        # cũ → mới (task 23.3): cũ DeliveryManager(llm=base_gemini) tự chia tier; mới việc chia tier nằm ở
+        # điểm khởi tạo của CLI (_make_delivery_manager), nên test đi qua đúng điểm đó.
+        from luna.cli import _make_delivery_manager
+
+        dm = _make_delivery_manager(base_gemini)
 
         assert dm.intake_llm.model == "gemini-4-hydrogen"
         assert dm.reviewer_llm.model == "gemini-4-neon"

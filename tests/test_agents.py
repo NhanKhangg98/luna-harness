@@ -126,8 +126,9 @@ class MockMultiAgentLLM(BaseLLMProvider):
 
 def test_agent_inheritance():
     """Verify that IntakeAgent and ReviewerAgent properly inherit from BaseAgent."""
-    intake = IntakeAgent()
-    reviewer = ReviewerAgent()
+    # cũ → mới (task 23.3): cũ dựa vào GeminiProvider() mặc định; mới truyền provider tường minh
+    intake = IntakeAgent(llm=MockMultiAgentLLM(should_pass=True))
+    reviewer = ReviewerAgent(llm=MockMultiAgentLLM(should_pass=True))
     assert isinstance(intake, BaseAgent)
     assert isinstance(reviewer, BaseAgent)
     assert intake.name == "IntakeAgent"

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
-from luna.adapters.llm.gemini import GeminiProvider
+from luna.core.errors import LLMProviderRequiredError
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.ports.llm import BaseLLMProvider
 from luna.core.security.dlp import ZeroTrustDLP, sanitize_model
@@ -32,7 +32,14 @@ class BaseAgent(ABC):
         self.agent_id: str = f"{name}-{uuid4().hex[:6]}"
         self.name: str = name
         self.role: str = role
-        self.llm: BaseLLMProvider | None = llm or (GeminiProvider() if require_llm else None)
+        if llm is None and require_llm:
+            # No silent GeminiProvider() default (Requirement 18.6, D24): the entry point
+            # (CLI, MCP) builds the provider and passes it in.
+            raise LLMProviderRequiredError(
+                f"{name} needs an LLM provider; build one at the entry point and pass llm=...",
+                details={"component": name},
+            )
+        self.llm: BaseLLMProvider | None = llm
         self.event_bus: EventBus = event_bus or EventBus()
         self.watchdog: WatchdogTimer = watchdog or WatchdogTimer(default_timeout_seconds=300.0)
 

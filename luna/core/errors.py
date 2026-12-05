@@ -65,12 +65,26 @@ class InternalStateError(LunaError):
     code: ClassVar[str] = "INTERNAL_STATE_ERROR"
 
 
+class ConfigurationError(LunaError):
+    """Luna is configured in a way it cannot run with (Requirements 18.6, 19.3)."""
+
+    code: ClassVar[str] = "CONFIGURATION_ERROR"
+
+
+class LLMProviderRequiredError(ConfigurationError):
+    """A phase or agent that calls a model was given no LLM_Port implementation (Requirement 18.6)."""
+
+    code: ClassVar[str] = "LLM_PROVIDER_REQUIRED"
+
+
 __all__ = [
     "ApproverKeyNotRegisteredError",
     "ConcurrentModificationError",
+    "ConfigurationError",
     "EventLogWriteError",
     "HumanApprovalRequiredError",
     "InternalStateError",
+    "LLMProviderRequiredError",
     "LunaError",
     "TamperedBaselineError",
 ]

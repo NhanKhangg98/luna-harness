@@ -22,6 +22,7 @@ from luna.core.kb import (
     SQLiteKBStore,
 )
 from luna.core.state import SessionState
+from tests.llm_fakes import NoCallLLM
 
 
 def _extract_mcp_json(raw_result: Any) -> dict[str, Any]:
@@ -133,7 +134,8 @@ def test_delivery_manager_preflight_kb_injection_preserves_raw_requirement(tmp_p
             revisit_when="Multi-tenant SaaS scale",
         )
 
-        dm = DeliveryManager(kb_store=store)
+        # cũ → mới (task 23.3): cũ dựa vào GeminiProvider() mặc định; mới truyền provider tường minh (NoCallLLM: pre-flight KB không gọi model)
+        dm = DeliveryManager(llm=NoCallLLM(), kb_store=store)
         session = SessionState(session_id="s-preflight", title="Test")
         original_req = "Design KB storage"
 
@@ -184,12 +186,13 @@ def test_adversarial_delivery_manager_preflight_noop_when_kb_missing_or_broken()
             raise RuntimeError("Simulated DB crash")
 
     session = SessionState(session_id="s-noop", title="Test")
-    dm_none = DeliveryManager(kb_store=None)
+    # cũ → mới (task 23.3): cũ dựa vào GeminiProvider() mặc định; mới truyền provider tường minh
+    dm_none = DeliveryManager(llm=NoCallLLM(), kb_store=None)
     assert dm_none._build_preflight_kb_context("Build API", session) == ""
 
     # cũ -> mới (task 10.2): cũ KB hỏng trả chuỗi rỗng, không dấu vết; mới vẫn trả chuỗi rỗng và có
     # một event KB_QUERY_FAILED kèm lý do.
-    dm_broken = DeliveryManager(kb_store=_BrokenKBStore())  # type: ignore[arg-type]
+    dm_broken = DeliveryManager(llm=NoCallLLM(), kb_store=_BrokenKBStore())  # type: ignore[arg-type]
     assert dm_broken._build_preflight_kb_context("Build API", session) == ""
     failed = [e for e in dm_broken.event_bus.history if e.event_type.value == "kb_query_failed"]
     assert len(failed) == 1

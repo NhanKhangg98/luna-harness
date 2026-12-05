@@ -10,8 +10,11 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
-from luna.adapters.llm.tiering import AgentRole, ModelTierRegistry
-from luna.core.errors import HumanApprovalRequiredError, InternalStateError
+from luna.core.errors import (
+    HumanApprovalRequiredError,
+    InternalStateError,
+    LLMProviderRequiredError,
+)
 from luna.core.events import (
     BaseEvent,
     EventBus,
@@ -20,6 +23,7 @@ from luna.core.events import (
     HITLResolvedEvent,
 )
 from luna.core.kb import BaseKBStore, KBSearchRequest, build_context_pack
+from luna.core.model_diversity import classify_model_diversity
 from luna.core.persistence import SessionStorage
 from luna.core.ports.approver import ApprovalCredential
 from luna.core.ports.llm import BaseLLMProvider
@@ -80,13 +84,36 @@ class DeliveryManager(BaseAgent):
         kb_store: BaseKBStore | None = None,
         approval_guard: ApprovalGuard | None = None,
     ) -> None:
+        # The conductor itself never calls a model; its four sub-agents do. Role tiering
+        # (`ModelTierRegistry.pipeline_providers`) runs at the entry point, not here, so this
+        # agent imports no adapter (Requirement 18.3, D24). A role without its own provider
+        # uses `llm`; a role with neither raises LLM_PROVIDER_REQUIRED.
         super().__init__(
             name="DeliveryManager",
             role="Lead AI Delivery Manager & Pipeline Conductor",
             llm=llm,
             event_bus=event_bus,
             watchdog=watchdog,
+            require_llm=False,
         )
+        roles: dict[str, BaseLLMProvider] = {}
+        missing: list[str] = []
+        for role_name, role_llm in (
+            ("intake_llm", intake_llm),
+            ("reviewer_llm", reviewer_llm),
+            ("planning_llm", planning_llm),
+            ("planning_reviewer_llm", planning_reviewer_llm),
+        ):
+            chosen = role_llm or llm
+            if chosen is None:
+                missing.append(role_name)
+            else:
+                roles[role_name] = chosen
+        if missing:
+            raise LLMProviderRequiredError(
+                "DeliveryManager needs llm=... or a provider for each role: " + ", ".join(missing),
+                details={"component": "DeliveryManager", "missing_roles": missing},
+            )
         self.storage = storage or SessionStorage()
         self.threshold = threshold
         self.max_rework_rounds = max(1, max_rework_rounds)
@@ -95,13 +122,10 @@ class DeliveryManager(BaseAgent):
         # Without a guard every Type-1 checkpoint approval is denied (fail-closed).
         self.approval_guard = approval_guard
 
-        self.intake_llm = intake_llm or ModelTierRegistry.get_provider_for_role(AgentRole.INTAKE, default_llm=llm)
-        self.reviewer_llm = reviewer_llm or ModelTierRegistry.get_provider_for_role(AgentRole.REVIEWER, default_llm=llm)
-        self.planning_llm = planning_llm or ModelTierRegistry.get_provider_for_role(AgentRole.PLANNING, default_llm=llm)
-        self.planning_reviewer_llm = planning_reviewer_llm or ModelTierRegistry.get_provider_for_role(
-            AgentRole.PLANNING_REVIEWER,
-            default_llm=llm,
-        )
+        self.intake_llm = roles["intake_llm"]
+        self.reviewer_llm = roles["reviewer_llm"]
+        self.planning_llm = roles["planning_llm"]
+        self.planning_reviewer_llm = roles["planning_reviewer_llm"]
 
         self.intake_agent = IntakeAgent(
             llm=self.intake_llm,
@@ -477,8 +501,8 @@ class DeliveryManager(BaseAgent):
             session.is_synthetic = True
             session.artifacts["synthetic"] = True
 
-        intake_div = ModelTierRegistry.classify_model_diversity(self.intake_llm, self.reviewer_llm)
-        planning_div = ModelTierRegistry.classify_model_diversity(self.planning_llm, self.planning_reviewer_llm)
+        intake_div = classify_model_diversity(self.intake_llm, self.reviewer_llm)
+        planning_div = classify_model_diversity(self.planning_llm, self.planning_reviewer_llm)
         session.artifacts["model_diversity"] = {
             "intake_vs_reviewer": intake_div,
             "planning_vs_reviewer": planning_div,

@@ -1,6 +1,6 @@
 """Intake Analyzer Agent Implementation."""
 
-from luna.adapters.llm.gemini import GeminiProvider
+from luna.core.errors import LLMProviderRequiredError
 from luna.core.events import EventBus, GateEvaluatedEvent
 from luna.core.ports.llm import BaseLLMProvider
 
@@ -76,7 +76,10 @@ class IntakeAnalyzer:
         event_bus: EventBus | None = None,
         threshold: float = 3.5,
     ) -> None:
-        self.llm = llm or GeminiProvider()
+        # `llm` may stay None: the deterministic scaffold (`evaluate_verdict*`) needs no model,
+        # so `luna evaluate` and MCP `evaluate_intake` keep working offline. Only `analyze()`
+        # calls the model and raises LLM_PROVIDER_REQUIRED without one (Owner, option A, 2026-12-05).
+        self.llm: BaseLLMProvider | None = llm
         self.event_bus = event_bus or EventBus()
         self.threshold = threshold
 
@@ -197,6 +200,11 @@ class IntakeAnalyzer:
         reference_context: str = "",
     ) -> IntakeAnalysisResult:
         """`reference_context` (KB_Context_Pack) goes in its own block outside INPUT (D11)."""
+        if self.llm is None:
+            raise LLMProviderRequiredError(
+                "IntakeAnalyzer.analyze() calls a model; pass llm=... (evaluate_verdict needs none)",
+                details={"component": "IntakeAnalyzer"},
+            )
         prompt = build_intake_prompt(raw_requirement, topic_hint=topic_hint, reference_context=reference_context)
 
         # Call LLM for structured analysis

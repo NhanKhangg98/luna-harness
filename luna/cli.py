@@ -308,6 +308,24 @@ def _resolve_cli_provider(
     raise typer.Exit(code=1)
 
 
+def _make_delivery_manager(llm: BaseLLMProvider, **kwargs: Any) -> DeliveryManager:
+    """Composition root for the pipeline (Requirement 18.3, D24).
+
+    Role tiering used to run inside `DeliveryManager.__init__` through the adapter
+    `ModelTierRegistry`; it now runs here so `luna.agents` imports no adapter. Each role
+    gets `ModelTierRegistry.get_provider_for_role(role, default_llm=llm)` exactly as before.
+    """
+    roles = ModelTierRegistry.pipeline_providers(llm)
+    return DeliveryManager(
+        llm=llm,
+        intake_llm=roles["intake_llm"],
+        reviewer_llm=roles["reviewer_llm"],
+        planning_llm=roles["planning_llm"],
+        planning_reviewer_llm=roles["planning_reviewer_llm"],
+        **kwargs,
+    )
+
+
 @app.command()
 def intake(
     input_text: str = typer.Argument(
@@ -951,8 +969,8 @@ def run(
         event_bus.subscribe(console_event_listener)
 
         approver = wiring.make_approver() if interactive else None
-        manager = DeliveryManager(
-            llm=llm,
+        manager = _make_delivery_manager(
+            llm,
             event_bus=event_bus,
             storage=storage,
             threshold=threshold,
@@ -1020,7 +1038,7 @@ def approve_command(
     llm = AntigravityNativeProvider(allow_demo_fallback=True) if effective_no_resume else _resolve_cli_provider(provider, offline_demo=use_demo)
     warn_if_strict_tty_env()
     approver = wiring.make_approver()
-    manager = DeliveryManager(llm=llm, event_bus=event_bus, storage=storage, approval_guard=wiring.make_guard(approver))
+    manager = _make_delivery_manager(llm, event_bus=event_bus, storage=storage, approval_guard=wiring.make_guard(approver))
 
     attempt: CredentialAttempt | None = None
     if existing.status == PipelineStatus.HITL_PENDING and session_is_type1_pending(existing):
@@ -1075,7 +1093,7 @@ def feedback_command(
 
     use_demo = offline_demo or existing.is_synthetic
     llm = _resolve_cli_provider(provider, offline_demo=use_demo)
-    manager = DeliveryManager(llm=llm, event_bus=event_bus, storage=storage)
+    manager = _make_delivery_manager(llm, event_bus=event_bus, storage=storage)
 
     try:
         session = asyncio.run(
@@ -1102,8 +1120,8 @@ def reject_command(
     print_banner()
     storage = SessionStorage()
     event_bus = create_session_event_bus(storage, session_id)
-    manager = DeliveryManager(
-        llm=AntigravityNativeProvider(allow_demo_fallback=True),
+    manager = _make_delivery_manager(
+        AntigravityNativeProvider(allow_demo_fallback=True),
         event_bus=event_bus,
         storage=storage,
     )
@@ -1142,7 +1160,7 @@ def resume_command(
 
     use_demo = offline_demo or existing.is_synthetic
     llm = _resolve_cli_provider(provider, offline_demo=use_demo)
-    manager = DeliveryManager(llm=llm, event_bus=event_bus, storage=storage)
+    manager = _make_delivery_manager(llm, event_bus=event_bus, storage=storage)
 
     try:
         session = asyncio.run(

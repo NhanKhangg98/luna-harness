@@ -10,6 +10,7 @@ import os
 from enum import Enum
 from typing import ClassVar
 
+from luna.core.model_diversity import classify_model_diversity
 from luna.core.ports.llm import BaseLLMProvider
 
 from .antigravity import AntigravityNativeProvider
@@ -180,34 +181,31 @@ class ModelTierRegistry:
             thinking_level=thinking_level,
         )
 
+    @classmethod
+    def pipeline_providers(
+        cls,
+        default_llm: BaseLLMProvider | None = None,
+        profile: str | None = None,
+    ) -> dict[str, BaseLLMProvider]:
+        """Role providers for `DeliveryManager`, resolved at the composition root (Requirement 18.3).
+
+        Same resolution `DeliveryManager.__init__` did before Wave C: one
+        `get_provider_for_role(role, default_llm=default_llm)` call per pipeline role. The keys
+        are the `DeliveryManager` keyword arguments.
+        """
+        return {
+            "intake_llm": cls.get_provider_for_role(AgentRole.INTAKE, default_llm=default_llm, profile=profile),
+            "reviewer_llm": cls.get_provider_for_role(AgentRole.REVIEWER, default_llm=default_llm, profile=profile),
+            "planning_llm": cls.get_provider_for_role(AgentRole.PLANNING, default_llm=default_llm, profile=profile),
+            "planning_reviewer_llm": cls.get_provider_for_role(
+                AgentRole.PLANNING_REVIEWER, default_llm=default_llm, profile=profile
+            ),
+        }
+
     @staticmethod
     def classify_model_diversity(
         producer_llm: BaseLLMProvider,
         reviewer_llm: BaseLLMProvider,
     ) -> dict[str, object]:
-        """Transparently classifies Producer vs Reviewer model independence (addresses Q-05)."""
-        p_cls = producer_llm.__class__.__name__
-        r_cls = reviewer_llm.__class__.__name__
-        p_model = str(getattr(producer_llm, "model", p_cls))
-        r_model = str(getattr(reviewer_llm, "model", r_cls))
-
-        if p_cls != r_cls:
-            level = "cross_vendor"
-            warning = ""
-        elif p_model != r_model:
-            level = "same_family_cross_tier"
-            warning = ""
-        else:
-            level = "same_model_self_review"
-            warning = (
-                f"Cảnh báo Q-05: Producer và Reviewer đang dùng chung model ({p_model}). "
-                "Nguy cơ tự thiên vị (self-preference bias). Hãy bật paid tier hoặc cấu hình LUNA_REVIEWER_PROVIDER khác."
-            )
-
-        return {
-            "producer": f"{p_cls}:{p_model}",
-            "reviewer": f"{r_cls}:{r_model}",
-            "diversity_level": level,
-            "is_same_model": level == "same_model_self_review",
-            "warning": warning,
-        }
+        """Delegates to `luna.core.model_diversity.classify_model_diversity` (kept for callers)."""
+        return classify_model_diversity(producer_llm, reviewer_llm)
