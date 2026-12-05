@@ -5,25 +5,38 @@ from __future__ import annotations
 import json
 import types
 import typing
+from datetime import UTC, datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 from pydantic import BaseModel, ValidationError
 
-from luna.core.rework import HITLCheckpoint, ReworkRoundRecord
+from luna.core.rework import (
+    CritiqueItem,
+    CritiqueSeverity,
+    HITLAction,
+    HITLCheckpoint,
+    ReworkRoundRecord,
+)
 from luna.core.security.approval_requests import session_approval_request, session_is_type1_pending
 from luna.core.security.content_hash import session_checkpoint_content_sha256
+from luna.core.security.registry_audit import PackageAuditFinding, RegistryAuditResult
 from luna.core.session_models import (
     AuditLogEntry,
     DoorClassification,
     GateResult,
     HumanFeedbackEntry,
+    KBPreflightSummary,
+    ModelDiversity,
     SessionArtifacts,
     TaskExecutionRecord,
+    TaskStatus,
 )
-from luna.core.state import SessionState
+from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 
 SEVEN_FIELDS = (
     "artifacts",
@@ -529,3 +542,138 @@ def test_run_on_a_broken_session_file_does_not_overwrite_it(tmp_path: Path, monk
     assert result.exit_code == 1, result.stdout
     assert "SESSION_SCHEMA_INVALID" in result.stdout
     assert path.read_bytes() == before
+
+
+# ---- 26.4: read after write gives an equivalent Session_State (Requirement 21.6) ------------
+
+
+
+
+_text = st.text(max_size=12)
+_key = st.text(min_size=1, max_size=8)
+_finite = st.floats(allow_nan=False, allow_infinity=False, width=64)
+_moment = st.datetimes(
+    min_value=datetime(2000, 1, 1), max_value=datetime(2100, 1, 1),
+    timezones=st.sampled_from([UTC, timezone(timedelta(hours=7)), timezone(timedelta(hours=-3, minutes=-30))]),
+)
+_json = st.recursive(
+    st.none() | st.booleans() | st.integers(min_value=-(2**63), max_value=2**63 - 1) | _finite | _text,
+    lambda inner: st.lists(inner, max_size=3) | st.dictionaries(_key, inner, max_size=3),
+    max_leaves=8,
+)
+_json_object = st.dictionaries(_key, _json, max_size=4)
+
+
+def _opt(strategy: st.SearchStrategy[Any]) -> st.SearchStrategy[Any]:
+    return st.none() | strategy
+
+
+_gate = st.builds(
+    GateResult,
+    verdict=_opt(st.sampled_from(["PASS", "WARN", "FAIL"])), score=_opt(_finite), threshold=_opt(_finite),
+    round=_opt(st.integers(0, 9)), approved=_opt(st.booleans()), trust_level=_opt(_text), verified=_opt(st.booleans()),
+    target=_opt(_text), passed=_opt(st.booleans()), tampered_files=_opt(st.lists(_text, max_size=3)),
+    unhandled_500_errors=_opt(st.integers(0, 99)),
+)
+_artifacts = st.builds(
+    SessionArtifacts,
+    requirement=_opt(_text), synthetic=_opt(st.booleans()), intake_analysis=_opt(_json_object),
+    kb_preflight_context=_opt(st.builds(KBPreflightSummary, active_principles_count=st.integers(0, 9))),
+    planning_spec=_opt(_json_object), planning_review=_opt(_json_object), independent_review=_opt(_json_object),
+    model_diversity=_opt(st.dictionaries(_key, st.builds(
+        ModelDiversity, producer=_text, reviewer=_text, diversity_level=_text, is_same_model=st.booleans(), warning=_text,
+    ), max_size=2)),
+    bezos_door_classification=_opt(st.builds(DoorClassification, door_type=_text, reasons=st.lists(_text, max_size=2))),
+    dependency_registry_audit=_opt(st.builds(
+        RegistryAuditResult, passed=st.booleans(),
+        findings=st.lists(st.builds(PackageAuditFinding, package_name=_text, reason=_text), max_size=2),
+    )),
+    type1_door_approved=_opt(st.booleans()), breaker_report=_opt(_json_object), live_execution_report=_opt(_json_object),
+    baseline_test_dir=_opt(_text), baseline_test_suite_hash=_opt(_text),
+    baseline_test_files_map=_opt(st.dictionaries(_key, _text, max_size=3)), baseline_test_signature=_opt(_json_object),
+)
+_round = st.builds(
+    ReworkRoundRecord, phase=_text, round_number=st.integers(0, 9), producer_score=_finite, reviewer_score=_finite,
+    approved=st.booleans(), reflexion_note=_text, timestamp=_text,
+    critiques=st.lists(st.builds(CritiqueItem, item_id=_text, finding=_text, severity=st.sampled_from(CritiqueSeverity)), max_size=2),
+)
+_checkpoint = st.builds(
+    HITLCheckpoint, checkpoint_id=_text, phase=_text, gate_type=_text, title=_text, description=_text,
+    pending=st.booleans(), resolved_action=_opt(st.sampled_from(HITLAction)), resolved_at=_opt(_text),
+)
+_feedback = st.builds(
+    HumanFeedbackEntry, action=_text, actor=_text, checkpoint_id=_text, timestamp=_opt(_text), reason=_opt(_text),
+    feedback=_opt(_text), outcome=_opt(_text), identity=_opt(_text), key_fingerprint=_opt(_text),
+)
+_task = st.builds(
+    TaskExecutionRecord, task_id=_key, title=_text, status=st.sampled_from(TaskStatus),
+    dependencies=st.lists(_key, max_size=2), evidence_refs=st.lists(_text, max_size=2),
+    started_at=_opt(_moment), completed_at=_opt(_moment), updated_at=_moment,
+)
+_audit = st.builds(AuditLogEntry, timestamp=_text, actor=_text, action=_text, details=_json_object)
+
+session_states = st.builds(
+    SessionState,
+    session_id=st.from_regex(r"\A[A-Za-z0-9_-]{1,64}\Z"),
+    title=_text,
+    status=st.sampled_from(PipelineStatus), current_phase=st.sampled_from(PhaseName),
+    trust_level=st.sampled_from(SessionTrustLevel),
+    ticket_id=_opt(_text), parent_session_id=_opt(_text), superseded_by=_opt(_text), supersede_reason=_text,
+    is_synthetic=st.booleans(), created_at=_moment, updated_at=_moment,
+    completed_phases=st.lists(_text, max_size=3), spec_version=_text,
+    artifacts=_artifacts,
+    gate_results=st.dictionaries(_key, _gate, max_size=3),
+    rework_history=st.lists(_round, max_size=2),
+    pending_checkpoint=_opt(_checkpoint),
+    human_feedback_history=st.lists(_feedback, max_size=2),
+    task_executions=st.dictionaries(_key, _task, max_size=2),
+    audit_log=st.lists(_audit, max_size=3),
+)
+
+
+def _roundtrip(session: SessionState, directory: Path) -> SessionState:
+    from luna.core.persistence import SessionStorage
+
+    storage = SessionStorage(directory)
+    storage.delete(session.session_id)  # Hypothesis reuses the directory between examples
+    storage.save(session)
+    loaded = storage.get(session.session_id)
+    assert loaded is not None
+    return loaded
+
+
+@settings(max_examples=150, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture, HealthCheck.too_slow])
+@given(session=session_states)
+def test_roundtrip_preserves_valid_session_state(session: SessionState, tmp_path: Path) -> None:
+    """Requirement 21.6: for every valid Session_State, save then get gives an equal object.
+
+    `save` stamps `revision` and `schema_version` on the object it was given, so the comparison is with that
+    object after the save.
+    """
+    loaded = _roundtrip(session, tmp_path)
+    assert loaded == session
+    assert loaded.model_dump(mode="json") == session.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("path", V030_FILES, ids=[p.stem for p in V030_FILES])
+def test_roundtrip_preserves_v030_fixture_sessions(path: Path, tmp_path: Path) -> None:
+    """The fixed examples of 21.6: every v0.3.0 fixture, loaded, saved and read back, is equal to itself."""
+    session = SessionState.model_validate(json.loads(path.read_text(encoding="utf-8")))
+    assert _roundtrip(session, tmp_path) == session
+
+
+@pytest.mark.parametrize(
+    "assign",
+    [
+        lambda s: s.gate_results.__setitem__("G", GateResult(score=float("nan"))),
+        lambda s: setattr(s.artifacts, "intake_analysis", {"weighted_score": float("inf")}),
+        lambda s: s.rework_history.append(ReworkRoundRecord(phase="p", round_number=1, reviewer_score=float("nan"))),
+    ],
+    ids=["gate-score-nan", "artifact-json-inf", "rework-score-nan"],
+)
+def test_non_finite_floats_are_refused_where_they_are_written(assign: Any) -> None:
+    """JSON has no NaN/infinity: Pydantic would write `null`, read back a different value, or (for a required
+    score) leave a file that no longer loads. Found by measuring in task 26.4; refused at the point of writing."""
+    session = SessionState(session_id="nan-1", title="t")
+    with pytest.raises(ValidationError, match="finite"):
+        assign(session)

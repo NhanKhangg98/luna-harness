@@ -36,9 +36,14 @@ JsonObject = dict[str, JsonValue]
 
 
 class SparseModel(BaseModel):
-    """Strict model that omits `None` fields from its serialized form and validates every assignment."""
+    """Strict model that omits `None` fields from its serialized form and validates every assignment.
 
-    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+    NaN and infinity are refused (also inside `JsonObject` values): JSON has no literal for them, so Pydantic
+    writes `null` and the value read back differs, or a required float makes the file unreadable
+    (Requirement 21.6, measured in task 26.4).
+    """
+
+    model_config = ConfigDict(extra="forbid", validate_assignment=True, allow_inf_nan=False)
 
     @model_serializer(mode="wrap")
     def _omit_none(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from enum import Enum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from luna.core.session_models import HumanFeedbackEntry
 
@@ -45,7 +45,13 @@ class CritiqueItem(BaseModel):
 
 
 class ReworkRoundRecord(BaseModel):
-    """Audit record of one Producer <-> Adversarial Reviewer iteration."""
+    """Audit record of one Producer <-> Adversarial Reviewer iteration.
+
+    Scores must be finite: a NaN written to the session file comes back as `null` and the session no longer
+    loads (Requirement 21.6, task 26.4).
+    """
+
+    model_config = ConfigDict(allow_inf_nan=False)
     phase: str
     round_number: int
     producer_score: float = 1.0
