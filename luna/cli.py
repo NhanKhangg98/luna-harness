@@ -32,6 +32,7 @@ from luna.adapters.cli.console import (
     display_tasks_table,
     display_tickets_table,
     print_banner,
+    set_banner_enabled,
 )
 from luna.adapters.cli.docs_commands import docs_app
 from luna.adapters.cli.errors import run_with_error_boundary, wrap_luna_errors
@@ -123,7 +124,11 @@ mcp_app = typer.Typer(
 
 
 @app.callback()
-def _load_settings(ctx: typer.Context) -> None:
+def _load_settings(
+    ctx: typer.Context,
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Không in banner ở bất kỳ lệnh nào."),
+) -> None:
+    set_banner_enabled(not quiet)
     # Loads Luna_Settings once per invocation (Requirement 19.3). An invalid value is reported by
     # variable name and reason, and the CLI stops before the command runs. No docstring: it would
     # replace the application help text.
@@ -301,9 +306,15 @@ def _resolve_cli_provider(
     provider_name: str,
     offline_demo: bool = False,
     model: str | None = None,
+    banner: bool = False,
 ) -> BaseLLMProvider:
-    """Fail-closed provider resolution (C1/C2): never silently returns fake data when API key is missing."""
+    """Fail-closed provider resolution (C1/C2): never silently returns fake data when API key is missing.
+
+    `banner=True` prints the banner once resolution has succeeded, so a refused provider shows no banner (25.2).
+    """
     if offline_demo:
+        if banner:
+            print_banner()
         console.print(
             "[bold yellow]⚠️ [SYNTHETIC DEMO MODE] Đang chạy mô phỏng (--offline-demo). "
             "Phiên sẽ gắn nhãn synthetic và bị loại khỏi Golden Dataset.[/bold yellow]"
@@ -312,6 +323,8 @@ def _resolve_cli_provider(
 
     normalized = provider_name.strip().lower()
     if normalized in ("native", "antigravity"):
+        if banner:
+            print_banner()
         return AntigravityNativeProvider(allow_demo_fallback=False)
 
     if normalized in ("auto", "gemini"):
@@ -325,6 +338,8 @@ def _resolve_cli_provider(
                 "  3. Truyền tường minh `--offline-demo` để xem mô phỏng."
             )
             raise typer.Exit(code=1)
+        if banner:
+            print_banner()
         return GeminiProvider(api_key=api_key, model=model)
 
     console.print(f"[red]❌ Provider không hợp lệ: '{provider_name}'. Dùng 'auto', 'gemini', hoặc 'native'.[/red]")
@@ -385,7 +400,6 @@ def intake(
     ),
 ) -> None:
     """Phân tích yêu cầu đầu vào theo 6 chiều và kiểm tra Gate Readiness."""
-    print_banner()
 
     # Read from file if path exists
     content = input_text
@@ -496,7 +510,6 @@ def evaluate(  # listed in complexity-baseline.json
     ),
 ) -> None:
     """Tính toán tất định điểm Readiness Gate từ dữ liệu trích xuất của Antigravity (0 cần API Key)."""
-    print_banner()
 
     # Read from file or raw JSON string
     raw_json = payload
@@ -570,8 +583,6 @@ def sessions(  # noqa: PLR0912  # listed in complexity-baseline.json
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Danh sách hoặc xóa phiên làm việc đã lưu (solves C-02 & A-01)."""
-    if not json_output:
-        print_banner()
     storage = session_storage()
 
     if delete is not None:
@@ -686,8 +697,6 @@ def show(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Xem chi tiết trạng thái, tiến độ PlanTask, CR/BUG mở và lịch sử audit của một phiên làm việc."""
-    if not json_output:
-        print_banner()
     storage = session_storage()
     try:
         session = storage.get(session_id)
@@ -892,15 +901,13 @@ def run(
     interactive: bool = typer.Option(False, "--interactive", "-i", help="Hỏi đáp trực tiếp trên terminal khi gặp HITL_PENDING"),
 ) -> None:
     """Delivery Manager điều phối luồng Multi-Agent với Bounded Rework, Blind Review và HITL Checkpoint."""
-    print_banner()
 
     content = requirement
     path = Path(requirement)
+    llm = _resolve_cli_provider(provider, offline_demo=offline_demo, banner=True)
     if path.is_file():
         console.print(f"[dim]Đọc yêu cầu từ file: {path.resolve()}[/dim]")
         content = path.read_text(encoding="utf-8")
-
-    llm = _resolve_cli_provider(provider, offline_demo=offline_demo)
 
     async def _run() -> SessionState:
         storage = session_storage()
@@ -973,7 +980,6 @@ def approve_command(
     no_resume: bool = typer.Option(False, "--no-resume", help="Chỉ ghi nhận phê duyệt, chưa chạy tiếp ngay"),
 ) -> None:
     """Phê duyệt HITL checkpoint (Type-1 Bezos Door / Override) và tiếp tục pipeline từ đúng điểm dừng."""
-    print_banner()
     storage = session_storage()
     existing = storage.get(session_id)
     if not existing:
@@ -1032,7 +1038,6 @@ def feedback_command(
     offline_demo: bool = typer.Option(False, "--offline-demo", help="Chạy ở chế độ synthetic demo"),
 ) -> None:
     """Gửi phản hồi bổ sung vào HITL checkpoint và tự động rework lại ĐÚNG pha bị dừng."""
-    print_banner()
     storage = session_storage()
     existing = storage.get(session_id)
     if not existing:
@@ -1068,7 +1073,6 @@ def reject_command(
     ),
 ) -> None:
     """Từ chối HITL checkpoint và chuyển phiên sang trạng thái CANCELLED."""
-    print_banner()
     storage = session_storage()
     event_bus = create_session_event_bus(storage, session_id)
     manager = _make_delivery_manager(
@@ -1095,7 +1099,6 @@ def resume_command(
     offline_demo: bool = typer.Option(False, "--offline-demo", help="Chạy ở chế độ synthetic demo"),
 ) -> None:
     """Tiếp tục chạy một phiên từ đúng pha chưa hoàn tất (không chạy lại các pha đã PASS)."""
-    print_banner()
     storage = session_storage()
     existing = storage.get(session_id)
     if not existing:
@@ -1137,7 +1140,6 @@ def harvest_command(
     limit: int = typer.Option(5, "--limit", "-n", help="Số lượng repo tối đa"),
 ) -> None:
     """Thu hoạch kho mã nguồn mở GitHub chất lượng cao theo bài toán kỹ thuật (Phase 2)."""
-    print_banner()
     console.print(f"[bold cyan]🔍 Đang tìm kiếm ứng viên trên GitHub cho bài toán: '[bold white]{query}[/bold white]'...[/bold cyan]")
 
     harvester = GitHubHarvester(min_stars=min_stars, settings=settings_context.current())
@@ -1174,7 +1176,6 @@ def audit_code_command(
     license_spdx: str = typer.Option("MIT", "--license", "-l", help="Mã giấy phép bản quyền (SPDX)"),
 ) -> None:
     """Kiểm toán an ninh, lỗ hổng, secret leak và giấy phép trước khi đưa vào Private Registry."""
-    print_banner()
     if not file_path.is_file():
         console.print(f"[red]❌ File không tồn tại: {file_path}[/red]")
         raise typer.Exit(code=1)
@@ -1213,7 +1214,6 @@ def audit_code_command(
 @app.command("registry-list")
 def registry_list_command() -> None:
     """Liệt kê các công cụ/capabilities đã được kiểm toán an toàn trong Private Registry (solves S-04, C-04)."""
-    print_banner()
     registry = CapabilityRegistry()
     caps = registry.list_all()
 
@@ -1257,8 +1257,6 @@ def register_capability_command(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Kiểm toán bắt buộc (LicenseAuditor + SecurityScanner) và đăng ký capability vào Private Registry (S-04)."""
-    if not json_output:
-        print_banner()
 
     def _reject(code: str, msg: str, extra: dict | None = None) -> None:
         if json_output:
@@ -1369,8 +1367,6 @@ def break_command(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc (gồm rules_checked, rule_groups)"),
 ) -> None:
     """QA Breaker độc lập: Quét SAST Security Gate theo nguồn tính điểm thống nhất (Phase 3)."""
-    if not json_output:
-        print_banner()
     if not file_path.is_file():
         if json_output:
             emit_json({"ok": False, "error": {"code": "NOT_FOUND", "message": f"File not found: {file_path}"}})
@@ -1489,7 +1485,6 @@ def verify_tests_command(
     `snapshot` cần người duyệt gõ passphrase để ký Baseline (Baseline_Signature, Yêu cầu 7).
     `verify` chỉ chấp nhận Baseline có chữ ký hợp lệ của khoá đã đăng ký.
     """
-    print_banner()
     normalized_action = action.strip().lower()
     if normalized_action not in ("snapshot", "verify"):
         console.print("[red]❌ Hành động không hợp lệ. Chỉ chấp nhận 'snapshot' hoặc 'verify'.[/red]")
@@ -1635,7 +1630,6 @@ def test_live_command(  # noqa: PLR0915  # listed in complexity-baseline.json
     save_report: Path | None = typer.Option(None, "--save-report", "-s", help="Đường dẫn lưu file markdown báo cáo nghiệm thu"),
 ) -> None:
     """Khởi chạy Live Service Sandbox, quét OpenAPI, tập kích bằng Business QA & Red Team Hacker."""
-    print_banner()
     target_session: SessionState | None = None
     if session_id:
         _, target_session = _load_existing_session_or_exit(session_id)
@@ -1754,7 +1748,6 @@ def harvest_golden_command(
     output_dir: Path = typer.Option(Path(".luna/golden_dataset"), "--output", "-o", help="Thư mục lưu trữ các mẫu dữ liệu vàng"),
 ) -> None:
     """Tự động thu hoạch các phiên chạy đạt Quality Gate (PASS) thành bộ dữ liệu vàng SFT (Phase 5)."""
-    print_banner()
     console.print("[bold cyan]🌾 Đang quét kho phiên làm việc (.luna/sessions) để thu hoạch Golden Trajectories...[/bold cyan]")
 
     harvester = GoldenDataHarvester(output_dir=output_dir, min_quality_score=min_score)
@@ -1782,7 +1775,6 @@ def export_dataset_command(
     eval_ratio: float = typer.Option(0.1, "--eval-ratio", "-r", help="Tỷ lệ chia tập kiểm thử (Validation split)"),
 ) -> None:
     """Đóng gói dữ liệu vàng thành file JSONL (train/eval) và tự động tạo script Fine-Tuning 1-click (Phase 5)."""
-    print_banner()
     console.print(f"[bold cyan]📦 Đang đóng gói tập dữ liệu huấn luyện SFT (Format: [bold white]{format_type.upper()}[/bold white])...[/bold cyan]")
 
     harvester = GoldenDataHarvester()
@@ -1815,7 +1807,6 @@ def benchmark_model_command(
     save_report: Path | None = typer.Option(None, "--save-report", "-s", help="Đường dẫn lưu file markdown báo cáo"),
 ) -> None:
     """Đánh giá đối chứng model (Fine-Tuned hoặc Frontier) trực tiếp với bộ 90 nỗi đau (Phase 5)."""
-    print_banner()
     console.print(f"[bold cyan]🎯 Đang khởi động bộ kiểm chuẩn đối chứng 90-Pain cho model: [bold white]{model}[/bold white] ({provider})...[/bold cyan]")
 
     from luna.adapters.llm.openai_compatible import OpenAICompatibleProvider

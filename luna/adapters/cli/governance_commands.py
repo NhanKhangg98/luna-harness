@@ -26,7 +26,6 @@ from luna.adapters.cli.console import (
     console,
     display_tasks_table,
     display_tickets_table,
-    print_banner,
 )
 from luna.adapters.cli.json_output import emit_json
 from luna.application.error_codes import error_code
@@ -113,8 +112,6 @@ def task_init(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Khởi tạo PlanTask Execution Tracker từ planning_spec của phiên."""
-    if not json_output:
-        print_banner()
     try:
         tasks = _service().init_tasks(session_id, overwrite=overwrite)
     except (LunaError, ValueError) as err:
@@ -138,8 +135,6 @@ def task_add(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Thêm thủ công một PlanTask vào tracker của phiên (có kiểm tra DAG)."""
-    if not json_output:
-        print_banner()
     try:
         rec = _service().add_task(
             session_id, task_id=task_id, title=title, layer=layer, dependencies=dep, acceptance_criteria=ac
@@ -160,8 +155,6 @@ def task_list(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Hiển thị danh sách và tiến độ các PlanTask của phiên."""
-    if not json_output:
-        print_banner()
     try:
         listing = _service().list_tasks(session_id, status=status)
     except (LunaError, ValueError) as err:
@@ -192,8 +185,6 @@ def task_start(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Chuyển PlanTask sang IN_PROGRESS (chặn nếu còn dependency chưa DONE)."""
-    if not json_output:
-        print_banner()
     try:
         rec = _service().start_task(session_id, task_id, owner=owner)
     except (LunaError, ValueError) as err:
@@ -213,8 +204,6 @@ def task_done(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Đánh dấu PlanTask hoàn tất DONE (cưỡng chế đủ dependencies + --evidence)."""
-    if not json_output:
-        print_banner()
     try:
         rec = _service().complete_task(session_id, task_id, evidence=evidence)
     except (LunaError, ValueError) as err:
@@ -238,8 +227,6 @@ def task_block(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Đánh dấu PlanTask đang bị chặn BLOCKED (có thể gắn CR-xxx / BUG-xxx)."""
-    if not json_output:
-        print_banner()
     try:
         rec = _service().block_task(session_id, task_id, reason=reason, ticket_id=ticket)
     except (LunaError, ValueError) as err:
@@ -266,8 +253,6 @@ def cr_create(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Tạo Change Request mới (CR-xxx) tại .luna/tickets/."""
-    if not json_output:
-        print_banner()
     try:
         cr = _service().create_cr(
             title, description, session_id=session_id, door_type=door, affected_task_ids=affects
@@ -291,8 +276,6 @@ def cr_list(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Liệt kê các Change Request (CR-xxx)."""
-    if not json_output:
-        print_banner()
     try:
         items = _service().list_crs(session_id=session_id, status=status)
     except (LunaError, ValueError) as err:
@@ -310,8 +293,6 @@ def cr_show(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Xem chi tiết một Change Request."""
-    if not json_output:
-        print_banner()
     try:
         cr = _service().show_cr(ticket_id)
     except (LunaError, ValueError) as err:
@@ -350,8 +331,6 @@ def cr_assess(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Đánh giá tác động CR (Type-1 sẽ tự động dừng tại HITL_PENDING với exit code 2)."""
-    if not json_output:
-        print_banner()
     try:
         cr = _service().assess_cr(
             ticket_id,
@@ -396,8 +375,6 @@ def cr_approve(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Phê duyệt Change Request. CR Type-1 cần chữ ký của người duyệt (passphrase hoặc token)."""
-    if not json_output:
-        print_banner()
     warn_if_strict_tty_env(to_stderr=json_output)
     approver = wiring.make_approver()
     # The guard goes through `wiring.make_guard` so a test can observe it (Property 1).
@@ -446,8 +423,6 @@ def cr_reject(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Từ chối Change Request."""
-    if not json_output:
-        print_banner()
     try:
         cr = _service().reject_cr(ticket_id, reason, entry_point="cli", claimed_name=actor or "")
     except (LunaError, ValueError) as err:
@@ -466,8 +441,6 @@ def cr_apply(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Áp dụng CR đã được duyệt và tăng spec_version của phiên liên kết."""
-    if not json_output:
-        print_banner()
     try:
         cr = _service().apply_cr(ticket_id, spec_version=spec_version)
     except (LunaError, ValueError) as err:
@@ -496,8 +469,6 @@ def bug_create(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Tạo Bug Ticket mới (BUG-xxx) tại .luna/tickets/."""
-    if not json_output:
-        print_banner()
     try:
         bug = _service().create_bug(
             title, description, severity=severity, session_id=session_id, repro_steps=repro
@@ -522,8 +493,6 @@ def bug_list(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Liệt kê các Bug Ticket (BUG-xxx)."""
-    if not json_output:
-        print_banner()
     try:
         items = _service().list_bugs(session_id=session_id, status=status, severity=severity)
     except (LunaError, ValueError) as err:
@@ -541,8 +510,6 @@ def bug_show(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Xem chi tiết một Bug Ticket."""
-    if not json_output:
-        print_banner()
     try:
         bug = _service().show_bug(ticket_id)
     except (LunaError, ValueError) as err:
@@ -572,8 +539,6 @@ def bug_triage(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Phân loại Bug Ticket (OPEN -> TRIAGED)."""
-    if not json_output:
-        print_banner()
     try:
         bug = _service().triage_bug(ticket_id, severity=severity, root_cause=root_cause)
     except (LunaError, ValueError) as err:
@@ -591,8 +556,6 @@ def bug_start(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Chuyển Bug Ticket sang IN_PROGRESS."""
-    if not json_output:
-        print_banner()
     try:
         bug = _service().start_bug(ticket_id)
     except (LunaError, ValueError) as err:
@@ -612,8 +575,6 @@ def bug_verify(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Xác minh đã sửa lỗi với bằng chứng thực tế (IN_PROGRESS -> VERIFIED)."""
-    if not json_output:
-        print_banner()
     try:
         bug = _service().verify_bug(ticket_id, evidence, resolution=resolution)
     except (LunaError, ValueError) as err:
@@ -631,8 +592,6 @@ def bug_close(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Đóng Bug Ticket sau khi đã VERIFIED có bằng chứng (L-04)."""
-    if not json_output:
-        print_banner()
     try:
         bug = _service().close_bug(ticket_id)
     except (LunaError, ValueError) as err:

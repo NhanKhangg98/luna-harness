@@ -11,9 +11,18 @@ from luna.core.events import BaseEvent, GateEvaluatedEvent
 from luna.phases.b0_intake.models import IntakeAnalysisResult, IntakeVerdict
 
 console = Console()
+_banner_enabled = True
+
+
+def set_banner_enabled(enabled: bool) -> None:
+    """`luna --quiet` switches the banner off for the whole invocation (requirement 25.3)."""
+    global _banner_enabled
+    _banner_enabled = enabled
 
 
 def print_banner() -> None:
+    if not _banner_enabled:
+        return
     banner_text = Text()
     banner_text.append("🌙 LUNA-HARNESS ", style="bold magenta")
     banner_text.append("• Lukas Native AI Delivery & Control Engine\n", style="cyan")
