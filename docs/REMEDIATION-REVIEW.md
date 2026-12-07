@@ -24,7 +24,8 @@ cộng tài liệu này, hơn `main` (`89bca49`) 104 commit. Xem toàn bộ thay
 
 Kiểm ở đầu nhánh release (Windows, Python 3.14): `ruff check luna tests` 0 lỗi; `pytest` 2756 passed; coverage 87,7 %
 (ngưỡng 76 %); `mypy luna` 0 lỗi trên win32/linux/darwin; `lint-imports` 3 contract kept; `scripts/complexity_ratchet.py`
-ok; `luna docs check` và `luna schema --check` sạch. CI (ubuntu/windows × Python 3.11/3.12) đã xanh tới hết Đợt D.
+ok; `luna docs check` và `luna schema --check` sạch. CI (ubuntu/windows × Python 3.11/3.12) xanh ở nhánh sửa BL-20 (run
+47845232752) và ở nhánh release (run 47845240357).
 
 Thứ tự review gợi ý (rủi ro cao trước): mục 2 (duyệt Type-1, Baseline), mục 3 (DLP, sandbox, SAST, BL-20), mục 4 (ghi
 phiên, Session_State), rồi các mục còn lại.
@@ -193,7 +194,6 @@ Chưa kiểm được:
 - Đường console (passphrase) trên macOS và Linux; `DockerSandboxRuntime` chạy thật.
 - Hook Claude Code chạy thật; `mcp.json` trong Cursor thật (trang tài liệu Cursor chuyển hướng sang `docs.grok.com`).
 - Hook Kiro trên bản Kiro khác; mã 1 ở `PreToolUse` chưa thử.
-- Commit BL-20/BL-22 và tài liệu này chưa qua CI (CI xanh tới hết Đợt D).
 
 Còn mở, cần quyết trước hoặc sau khi vào `main`:
 - **OD-3 giấy phép (tiêu chí 17.4, BL-14):** README có badge "License: MIT" nhưng repo không có tệp `LICENSE` và
