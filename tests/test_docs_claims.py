@@ -142,6 +142,9 @@ def test_docs_state_language_convention() -> None:
     assert "Tiếng Anh" in section
     for item in ("log", "thông điệp exception", "mã lỗi", "khoá JSON"):
         assert item in section, item
+    agents = _read(AGENTS)
+    assert "### Quy Ước Ngôn Ngữ" in agents and "luna/adapters/cli/messages.py" in agents
+    assert "LLM chỉ sinh trích xuất thông tin; **toàn bộ phép tính trọng số" in agents, "the wording of principle 1 is unchanged"
 
 # --- Requirement 27 (README for a first run) ---------------------------------------------------------
 

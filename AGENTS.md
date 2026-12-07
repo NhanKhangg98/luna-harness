@@ -27,6 +27,12 @@ Bất kỳ AI nào làm việc trong repo này BẮT BUỘC phải tuân thủ 5
 5. **Pain-Driven Development (Bản 90 Nỗi Đau):**
    - Đọc tệp `docs/danh-muc-noi-dau-ai.html` trước khi thiết kế bất kỳ tính năng nào. Mọi tính năng mới sinh ra phải giải quyết một mã nỗi đau cụ thể (ví dụ: `Q-04`, `A-06`, `S-04`, `C-04`).
 
+### Quy Ước Ngôn Ngữ
+
+- **Tiếng Việt:** mọi thông điệp hiển thị cho người dùng (đầu ra của `luna ...` trên terminal, kể cả lỗi).
+- **Tiếng Anh:** log, thông điệp exception, mã lỗi và khoá JSON. Không viết tiếng Việt vào `raise` hay lời gọi logger; câu tiếng Việt trên terminal được dựng từ mã lỗi và `details` ở `luna/adapters/cli/messages.py`.
+- `tests/test_cli_output_conventions.py` kiểm quy ước này; thêm chuỗi hiển thị hoặc lỗi mới thì chạy test đó.
+
 ---
 
 ## 2. Cấu Trúc Mã Nguồn
