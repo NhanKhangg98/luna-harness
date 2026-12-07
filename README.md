@@ -37,7 +37,7 @@
 | **Golden Data Flywheel & LoRA Fine-Tuning (`harvest-golden`, `export-dataset`, `benchmark`)** | ❄️ **Tạm đóng băng (Experimental)** | Tránh Model Collapse cho tới khi đủ phiên chạy thật có bằng chứng thực thi (`breaker_report`/`live_execution_report`). |
 | **Benchmark ngoài repo (P0 A/B), `TaskProfileRouter` auto-wiring, chạy song song QA/RedTeam/SAST, `b5_build` Agent** | 🚧 **Backlog `v0.3.1 / v0.4`** | Chưa nằm trong pipeline hiện tại (xem [docs/ROADMAP.md](docs/ROADMAP.md)). |
 
-Mỗi lỗi miền có một mã ổn định để script, CI và agent xử lý theo mã: xem [docs/ERRORS.md](docs/ERRORS.md).
+Mỗi lỗi miền có một mã ổn định để script, CI và agent xử lý theo mã: xem [docs/ERRORS.md](docs/ERRORS.md). Thay đổi hành vi giữa các bản (kể cả cho người dùng Luna như thư viện): [CHANGELOG.md](CHANGELOG.md).
 
 ### 🔏 Cơ chế duyệt Type-1 và giới hạn của nó
 
@@ -51,34 +51,114 @@ Giới hạn đã biết của cơ chế này (mô hình đe dọa: agent chạy
 
 ---
 
-## 🚀 Cài Đặt & Sử Dụng Nhanh
+## 🚀 Bắt đầu trong 10 phút
+
+Cài Luna (Python >= 3.11) rồi chạy **6 lệnh** dưới đây theo thứ tự trong một thư mục trống. Không cần API key: lệnh 3 chạy chế độ mô phỏng offline (phiên gắn nhãn `synthetic`). `luna` là `python -m luna.cli` nếu bạn chưa cài console script.
 
 ```bash
-# 1. Cài đặt môi trường (Python >= 3.11)
 pip install -e ".[dev]"
-cp .env.example .env
-# Điền GEMINI_API_KEY vào file .env (tuyệt đối không commit .env)
+```
 
-# 2. Kiểm toán môi trường thực tế
-python -m luna.cli doctor
+<!-- QUICKSTART:START -->
+| Bước | Lệnh | Mã thoát kỳ vọng |
+|---|---|---|
+| 1 | `luna init` | 0 |
+| 2 | `luna doctor` | 0 |
+| 3 | `luna run "Demo VietQR" --offline-demo --session-id demo-01` | 2 |
+| 4 | `luna show demo-01 --debate` | 0 |
+| 5 | `luna sessions` | 0 |
+| 6 | `luna version` | 0 |
+<!-- QUICKSTART:END -->
 
-# 3. Chạy điều phối Intake -> Blind Review -> Planning -> HITL
+Mã thoát của Luna: `0` thành công, `1` thất bại, `2` pipeline dừng ở một checkpoint chờ người duyệt (ở lệnh 3 là cổng Type-1, không phải lỗi). Duyệt Type-1 cần chữ ký của người duyệt (xem mục "Cơ chế duyệt Type-1" ở trên), nên đường đi chính không có bước `approve`.
+
+### Chạy thật với model
+
+1. **Lấy API key Gemini** ở Google AI Studio (`https://aistudio.google.com/apikey`), rồi điền vào `.env` do `luna init` tạo: `GEMINI_API_KEY=<khoá của bạn>`. Không commit `.env`.
+2. **Chọn tier** bằng `LUNA_TIER_PROFILE`:
+   - `paid` (mặc định): bốn model Gemini 4 theo vai (`hydrogen`, `neon`, `argon`, `carbon`); cần tài khoản Cloud Billing. Mỗi vai dùng một model khác nhau để người phản biện không tự chấm chính mình (cảnh báo `Q-05`).
+   - `free`: chỉ `gemini-4-hydrogen` cho mọi vai, dùng khoá Free Tier. Phiên ghi cảnh báo `Q-05` vì người sinh và người phản biện cùng một model.
+3. **Chạy:** `luna run "Yêu cầu của bạn" --interactive`.
+
+### Điểm Intake được tính thế nào
+
+Model chỉ trả điểm thô từng chiều; Python cap điểm, nhân trọng số và suy ra verdict (`PASS` khi điểm tổng >= 3,5 và đủ 6 chiều, `WARN` từ 2,5, còn lại `FAIL`).
+
+| Chiều | Trọng số |
+|---|---|
+| `scope_context` | 20% |
+| `business_flow` | 20% |
+| `data_validation` | 15% |
+| `integration_api` | 15% |
+| `security_nfr` | 15% |
+| `ui_behavior` | 15% |
+
+Quy tắc cap (điểm khai càng cao càng cần bằng chứng; chiều bị cap hiện cảnh báo ngay trên dòng của nó):
+
+| Điểm khai từ | Điều kiện | Bị cap xuống |
+|---|---|---|
+| 3,5 | mục "Đã xác định" rỗng | 2,0 |
+| 4,0 | còn từ 3 khoảng trống trở lên | 3,0 |
+| 4,5 | còn khoảng trống | 3,5 |
+
+### Mã nỗi đau trên CLI
+
+Mỗi tính năng của Luna giải quyết một mã nỗi đau trong [danh mục 90 nỗi đau](docs/danh-muc-noi-dau-ai.html). Các mã xuất hiện trong trợ giúp (`--help`) của CLI:
+
+| Mã | Nỗi đau |
+|---|---|
+| `A-01` | Hành động phá hủy không đảo ngược (xóa database, hạ tầng, dữ liệu khách) |
+| `A-02` | Quyền quá rộng; agent bị dùng làm "confused deputy" |
+| `C-02` | Mất ngữ cảnh giữa các phiên, phải giải thích lại |
+| `C-04` | Thư viện skill lớn làm agent kém đi |
+| `L-04` | Hành động khắc phục không được đóng hay kiểm hiệu quả |
+| `M-04` | Chi phí nhân lên nhiều lần |
+| `O-05` | Harness cấu hình sai mà vẫn báo là "đã kiểm soát" |
+| `Q-06` | Báo "xong" khi lệnh chạy xong, chưa phải khi yêu cầu đạt |
+| `Q-07` | Gian lận test: sửa hoặc xóa test để pass |
+| `Q-09` | Tự báo cáo sai về việc đã làm |
+| `R-03` | Làm thừa ngoài phạm vi được giao |
+| `R-05` | Mục tiêu trôi trong task dài |
+| `S-04` | Chuỗi cung ứng: skill, agent, package giả mạo hoặc squatting |
+| `T-03` | MCP server có lỗ hổng (SQL injection, SSRF, path traversal) |
+| `T-04` | Tích hợp với hệ thống hiện có khó |
+| `T-05` | Môi trường chạy (shell, IDE) không ổn định làm hỏng thao tác của agent |
+
+---
+
+## 🔌 Tích hợp IDE
+
+Thư mục [`ide-assets/`](ide-assets/README.md) có tệp **mẫu** để agent trong IDE buộc phải đi qua cổng của Luna: cấu hình MCP (`luna mcp serve --workspace .`) cho Claude Code, Kiro và Cursor, và hook cho Claude Code và Kiro (chạy `luna verify-tests verify` khi agent sửa tệp test, chạy `luna break` khi agent kết thúc lượt). Đây là mẫu để chép và chỉnh: **hiệu lực của hook phụ thuộc IDE thực thi hook**, Luna không ép được.
+
+| Thành phần | Mức đã kiểm |
+|---|---|
+| Script `hooks/luna_gate.py` (đổi mã thoát 1 của Luna thành mã chặn của từng IDE) | Test tự động và chạy với Luna thật |
+| Hook Claude Code | Chỉ kiểm cú pháp và lệnh Luna được gọi có tồn tại; **chưa chạy thật trong Claude Code** |
+| Hook Kiro | Cú pháp đã kiểm; **chưa chạy trong Kiro IDE** |
+| `mcp.json` của Cursor | Định dạng đối chiếu tài liệu chính thức của Cursor (xem `ide-assets/README.md`) |
+
+---
+
+## 📚 Tham chiếu lệnh
+
+Cờ toàn cục: `luna --quiet <lệnh>` (hoặc `-q`) bỏ banner ở mọi lệnh. Banner chỉ in ở `doctor`, `run` và `version`.
+
+```bash
+# Điều phối Intake -> Blind Review -> Planning -> HITL (cần GEMINI_API_KEY)
 python -m luna.cli run "Xây dựng cổng thanh toán VietQR có webhook HMAC-SHA256" --interactive
-# Hoặc chạy mô phỏng offline không cần API key (gắn nhãn synthetic):
-python -m luna.cli run "Demo VietQR" --offline-demo --session-id demo-01
-python -m luna.cli show demo-01 --debate
 python -m luna.cli approve demo-01 --reason "Lead phê duyệt Type-1 Door" --offline-demo
 
-# 4. Theo dõi PlanTask, Change Request & Bug Ticket (có `--json` cho CI/Agent)
+# Theo dõi PlanTask, Change Request & Bug Ticket (có `--json` cho CI/Agent)
 python -m luna.cli task init demo-01 --json
 python -m luna.cli task done demo-01 TASK-01 --evidence "pytest: 100% passed" --json
 python -m luna.cli cr create --title "Thêm OAuth2" --desc "Đổi xác thực" --session-id demo-01 --json
+python -m luna.cli cr assess CR-001 --impact "Đổi luồng đăng nhập"   # --impact bắt buộc với CR Type-1, tùy chọn với Type-2
 python -m luna.cli bug create --title "Lỗi 500" --desc "Payload rỗng" --severity HIGH --json
 
-# 5. Cắm vào IDE Agent qua MCP Server (stdio local — cài `pip install -e ".[mcp]"`)
+# Cắm vào IDE Agent qua MCP Server (stdio local, cài `pip install -e ".[mcp]"`)
 python -m luna.cli mcp serve --workspace .
 
-# 6. Kiểm toán an ninh & xác minh thực thi
+# Kiểm toán an ninh & xác minh thực thi
 python -m luna.cli break path/to/service.py --session-id demo-01
 python -m luna.cli test-live examples/vietqr_service.py --sandbox local --session-id demo-01
 python -m luna.cli verify-tests snapshot tests --session-id demo-01

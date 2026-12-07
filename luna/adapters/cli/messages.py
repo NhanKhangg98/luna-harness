@@ -30,6 +30,11 @@ REASON_TTL_INVALID = "TTL_INVALID"
 REASON_TTL_NOT_POSITIVE = "TTL_NOT_POSITIVE"
 REASON_TTL_ABOVE_MAX = "TTL_ABOVE_MAX"
 
+#: What a person needs to know about a required variable that is missing (`luna init`, 27.2).
+REQUIRED_SETTING_HINTS: dict[str, str] = {
+    "GEMINI_API_KEY": "khoá API Gemini, lấy ở Google AI Studio; cần để chạy thật (không cần khi dùng --offline-demo)",
+}
+
 _GENERIC_LEAD = "Thao tác không thực hiện được."
 
 #: One Vietnamese lead per catalog code (docs/ERRORS.md). The English message follows as "Chi tiết".
@@ -173,6 +178,7 @@ def display_message(err: LunaError) -> str:
 
 
 __all__ = [
+    "REQUIRED_SETTING_HINTS",
     "REASON_TTL_ABOVE_MAX",
     "REASON_TTL_INVALID",
     "REASON_TTL_NOT_POSITIVE",

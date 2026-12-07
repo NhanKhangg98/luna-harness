@@ -5,7 +5,10 @@ does not cover them.
 """
 from __future__ import annotations
 
+import ast
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 README = REPO / "README.md"
@@ -139,3 +142,94 @@ def test_docs_state_language_convention() -> None:
     assert "Tiếng Anh" in section
     for item in ("log", "thông điệp exception", "mã lỗi", "khoá JSON"):
         assert item in section, item
+
+# --- Requirement 27 (README for a first run) ---------------------------------------------------------
+
+_QUICKSTART = re.compile(r"<!-- QUICKSTART:START -->(.*?)<!-- QUICKSTART:END -->", re.DOTALL)
+
+
+def quickstart_rows() -> list[tuple[str, int]]:
+    """(command, expected exit code) rows of the machine-readable table between the QUICKSTART markers."""
+    block = _QUICKSTART.search(_read(README))
+    assert block is not None, "README has no QUICKSTART markers"
+    rows: list[tuple[str, int]] = []
+    for line in block.group(1).splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) == 3 and cells[0].isdigit():
+            command = cells[1].strip("`")
+            rows.append((command, int(cells[2])))
+    return rows
+
+
+def test_readme_has_three_sections() -> None:
+    """27.5: README has the three sections, in this order."""
+    headings = [line.lstrip("# ").strip() for line in _read(README).splitlines() if line.startswith("## ")]
+    wanted = ["Bắt đầu trong 10 phút", "Tích hợp IDE", "Tham chiếu lệnh"]
+    positions = [next(i for i, h in enumerate(headings) if name in h) for name in wanted]
+    assert positions == sorted(positions)
+
+
+def test_quickstart_marks_at_most_six_commands() -> None:
+    """27.6: the main path is at most six commands, each with an exit code a machine can read."""
+    rows = quickstart_rows()
+    assert 1 <= len(rows) <= 6
+    for command, exit_code in rows:
+        assert command.startswith("luna "), command
+        assert exit_code in (0, 1, 2), command
+
+
+def test_readme_explains_api_key_tiers_weights_caps_and_pain_codes(tmp_path: Path) -> None:
+    """27.8: where to get a key, free vs paid, the weights, the caps and the pain codes the CLI shows.
+    The numbers in the README are checked against the code, not only quoted."""
+    from luna.phases.b0_intake.analyzer import IntakeAnalyzer
+    from luna.phases.b0_intake.models import DIMENSION_WEIGHTS, DimensionScore
+
+    text = _read(README)
+    assert "Google AI Studio" in text and "GEMINI_API_KEY" in text
+    assert "`paid`" in text and "`free`" in text and "LUNA_TIER_PROFILE" in text
+    # weights: the README table equals DIMENSION_WEIGHTS
+    weights = {
+        m.group(1): int(m.group(2)) / 100
+        for m in re.finditer(r"^\| `(\w+)` \| (\d+)% \|$", text, re.MULTILINE)
+    }
+    assert weights == DIMENSION_WEIGHTS
+    # caps: each README row, replayed on the real scaffold, gives the README value; just below the threshold nothing happens
+    cap_rows = re.findall(r"^\| ([\d,]+) \| (.+?) \| ([\d,]+) \|$", text, re.MULTILINE)
+    cap_rows = [(float(a.replace(",", ".")), why, float(c.replace(",", "."))) for a, why, c in cap_rows if "," in a]
+    assert len(cap_rows) == 3
+    for claimed, why, capped in cap_rows:
+        captured = [] if "rỗng" in why else ["x"]
+        gaps = ["g1", "g2", "g3"] if "3 khoảng trống" in why else (["g1"] if "còn khoảng trống" in why else [])
+        dim = DimensionScore(dimension_key="scope_context", dimension_name="s", score=claimed, captured=captured, gaps=gaps)
+        IntakeAnalyzer._cap_claimed_score(dim, "scope_context", captured, gaps)
+        assert dim.score == capped, (claimed, why)
+        below = DimensionScore(dimension_key="scope_context", dimension_name="s", score=claimed - 0.1, captured=captured, gaps=gaps)
+        IntakeAnalyzer._cap_claimed_score(below, "scope_context", captured, gaps)
+        assert below.capped_from is None, (claimed - 0.1, why)
+    # pain codes: every code a CLI string shows is in the README table
+    table = set(re.findall(r"^\| `([A-Z]-\d{2})` \|", text, re.MULTILINE))
+    shown: set[str] = set()
+    paths = [REPO / "luna" / "cli.py", *sorted((REPO / "luna" / "adapters" / "cli").glob("*.py"))]
+    for path in paths:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                shown.update(re.findall(r"\b[A-Z]-\d{2}\b", node.value))
+    assert shown, "the CLI shows no pain code: the table would be empty"
+    assert shown <= table, sorted(shown - table)
+
+def test_changelog_states_library_behaviour_changes_that_the_code_shows() -> None:
+    """BL-15, BL-16 (release notes): the CHANGELOG says what a library user now sees, and the code does that."""
+    from luna.adapters.llm.antigravity import AntigravityNativeProvider
+    from luna.adapters.llm.tiering import ModelTierRegistry
+    from luna.agents.delivery_manager import DeliveryManager
+    from luna.core.errors import ConfigurationError
+
+    changelog = _read(REPO / "CHANGELOG.md")
+    assert "BL-15" in changelog and "ModelTierRegistry.pipeline_providers" in changelog
+    assert hasattr(ModelTierRegistry, "pipeline_providers")
+    assert "BL-16" in changelog and "CONFIGURATION_ERROR" in changelog and 'details.missing = "storage"' in changelog
+    manager = DeliveryManager(llm=AntigravityNativeProvider(allow_demo_fallback=True))
+    with pytest.raises(ConfigurationError) as caught:
+        _ = manager.storage
+    assert caught.value.code == "CONFIGURATION_ERROR" and caught.value.details.get("missing") == "storage"
+    assert "CHANGELOG.md" in _read(README)

@@ -37,8 +37,10 @@ from luna.adapters.cli.console import (
 from luna.adapters.cli.docs_commands import docs_app
 from luna.adapters.cli.errors import run_with_error_boundary, wrap_luna_errors
 from luna.adapters.cli.governance_commands import bug_app, cr_app, task_app
+from luna.adapters.cli.init_flow import run_init
 from luna.adapters.cli.json_output import emit_json
 from luna.adapters.cli.kb_commands import kb_app
+from luna.adapters.cli.messages import REQUIRED_SETTING_HINTS
 from luna.adapters.llm.antigravity import AntigravityNativeProvider
 from luna.adapters.llm.gemini import GeminiProvider
 from luna.adapters.llm.tiering import ModelTierRegistry
@@ -184,6 +186,27 @@ def mcp_serve_command(
     except (RuntimeError, ValueError) as err:
         typer.echo(f"ERROR: {err}", err=True)
         raise typer.Exit(code=1) from None
+
+
+@app.command("init")
+def init_command() -> None:
+    """Tạo `.luna/` và `.env` mẫu ở thư mục hiện tại, rồi nêu cấu hình bắt buộc còn thiếu."""
+    report = run_init(Path.cwd(), settings_context.current())
+    console.print(
+        "✅ Đã tạo thư mục .luna/" if report.luna_dir_created else "ℹ Thư mục .luna/ đã có, giữ nguyên."
+    )
+    console.print(
+        "✅ Đã tạo .env từ mẫu (điền giá trị rồi KHÔNG commit tệp này)."
+        if report.env_created
+        else "ℹ .env đã tồn tại, giữ nguyên (không ghi đè)."
+    )
+    if report.missing_required:
+        console.print("\n[bold yellow]Cấu hình bắt buộc còn thiếu để chạy thật:[/bold yellow]")
+        for name in report.missing_required:
+            console.print(f"  • {name}: {REQUIRED_SETTING_HINTS.get(name, 'cần đặt giá trị')}", highlight=False)
+    else:
+        console.print("\n[green]✅ Không thiếu cấu hình bắt buộc.[/green]")
+    console.print("\nChạy thử không cần API key: [bold]luna run \"Yêu cầu mẫu\" --offline-demo[/bold]")
 
 
 @app.command()

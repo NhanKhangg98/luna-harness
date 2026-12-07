@@ -1,0 +1,32 @@
+# Changelog
+
+Ghi các thay đổi hành vi mà người dùng CLI, MCP, script/CI và người dùng Luna như thư viện cần biết khi cập nhật. Trạng thái hiện tại của sản phẩm nằm ở [README.md](README.md); mã lỗi ở [docs/ERRORS.md](docs/ERRORS.md).
+
+## Chưa phát hành (loạt sửa theo spec `luna-harness-remediation`, Đợt A đến D)
+
+### Cho người dùng thư viện (import Luna trong mã của bạn)
+
+- **`DeliveryManager` không còn tự chia tier model theo vai** (Đợt C, task 23.3, BL-15). Gọi `DeliveryManager(llm=GeminiProvider(...))` thì cả bốn vai (intake, reviewer, planning, planning_reviewer) dùng chung một model, không lỗi và không cảnh báo khi gọi; phiên vẫn ghi `model_diversity` mức `same_model_self_review` kèm cảnh báo `Q-05`. Muốn chia tier, truyền tường minh: `DeliveryManager(llm=gp, **ModelTierRegistry.pipeline_providers(gp))`. CLI không đổi (`luna run` vẫn chia tier); MCP không dựng `DeliveryManager`.
+- **Các lớp lõi không còn tự dựng kho phiên/ticket** (Đợt C, task 25.1, BL-16). `DeliveryManager`, `TaskTracker`, `TicketManager`, `GoldenDataHarvester` không truyền `storage` thì thuộc tính `.storage` ném `CONFIGURATION_ERROR` (`details.missing = "storage"`) ở lần dùng đầu, thay vì ghi vào `.luna/sessions` (trước đây còn đọc `LUNA_STORAGE_DIR`). CLI và MCP không bị ảnh hưởng. Mã thư viện phải truyền kho tường minh.
+- `luna.core.errors`: 30 lớp lỗi có mã ổn định (27 mã miền). Nhiều lớp kế thừa `ValueError`/`RuntimeError` nên `except ValueError` cũ vẫn bắt được. Thông điệp exception giờ bằng tiếng Anh.
+- Console script `luna = "luna.cli:main"` (trước: `luna.cli:app`); thêm phụ thuộc `click>=8.0.0,<9`. Mã gọi `luna.cli.app` trực tiếp không bị bọc điểm bắt lỗi chung.
+
+### Cho người dùng CLI
+
+- **Duyệt Type-1 cần chữ ký của người duyệt** (Đợt A): `luna approve`, `luna cr approve`, vòng `luna run -i` đòi credential (passphrase trên console hoặc `--approval-token`), thay cho kiểm TTY. Thêm nhóm lệnh `luna approver keygen|register|show|presign`. `--actor` và `--human-signoff` chỉ là trường tự khai. MCP không bao giờ duyệt được Type-1.
+- **Banner chỉ ở `doctor`, `run` và `version`**; cờ toàn cục `luna --quiet` (`-q`) bỏ banner (Đợt D, 25.1 đến 25.3). Lệnh `run` in banner sau khi chọn được nhà cung cấp model.
+- **Thông điệp lỗi trên terminal bằng tiếng Việt** (Đợt D, 25.4 đến 25.6): câu riêng cho các lỗi quen thuộc, còn lại là câu dẫn tiếng Việt theo mã rồi `Chi tiết:` kèm thông điệp tiếng Anh. Mã lỗi, log, thông điệp exception và khoá JSON giữ tiếng Anh.
+- **Lỗi "không tìm thấy" báo `NOT_FOUND` thay `VALIDATION_ERROR`** cho CR, BUG, task và phiên liên kết, ở cả CLI và MCP, kèm `details`. Phiên không tồn tại giữ `NOT_FOUND` và có thêm `details.kind = "session"` (BL-19).
+- `CR_SESSION_BLOCKED`, `CR_BLOCKED_BY_CRITICAL_BUG`, `SESSION_LINEAGE_VIOLATION` báo đúng mã (trước: `VALIDATION_ERROR` qua adapter).
+- `luna kb ...` lỗi: đối tượng lỗi có mã thay cho `{"error": "<chuỗi>"}`. MCP bỏ ba mã tự đặt `TOOL_EXECUTION_ERROR`, `KB_SEARCH_ERROR`, `WORKSPACE_CONFINEMENT_ERROR`; lỗi đi qua điểm bắt chung và dùng mã trong catalog.
+- `luna cr assess`: `--impact` tùy chọn với CR Type-2, bắt buộc với CR Type-1 (thiếu thì báo `IMPACT_REQUIRED` kèm lệnh đầy đủ). `luna cr create` in lệnh kế tiếp. `luna cr approve` trên CR chưa assess báo `details.reason = CR_NOT_ASSESSED` kèm lệnh `luna cr assess`.
+- Bảng intake: chiều bị cap điểm hiện cảnh báo trên dòng của nó; `--json` có `integrity_warnings` và `capped_from` trong đối tượng của chiều đó.
+- Lệnh mới: `luna init` (tạo `.luna/` và `.env` mẫu, không ghi đè).
+- Cấu hình: `LunaSettings` là nơi duy nhất đọc biến môi trường; một giá trị không hợp lệ dừng lệnh trước khi nó chạy.
+
+### Cho script, CI và agent
+
+- Phiên có `schema_version` và bảng migration; tệp phiên hỏng báo `SESSION_SCHEMA_INVALID`, không còn coi như phiên không tồn tại (trước đây `luna run --session-id <tệp hỏng>` ghi đè tệp cũ).
+- `luna verify-tests snapshot` ký Baseline bằng khoá người duyệt; `verify` chỉ nhận Baseline có chữ ký hợp lệ (`TAMPERED_BASELINE`).
+- Ghi phiên có số `revision`; hai tiến trình cùng ghi một phiên: một bên nhận `CONCURRENT_MODIFICATION`.
+- `.env.example` bỏ biến `LUNA_READINESS_THRESHOLD` vì Luna không đọc biến này.

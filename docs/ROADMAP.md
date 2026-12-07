@@ -109,6 +109,7 @@
 - `luna feedback`
 - `luna harvest`
 - `luna harvest-golden`
+- `luna init`
 - `luna intake`
 - `luna kb accept`
 - `luna kb add-decision`

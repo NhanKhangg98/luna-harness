@@ -31,6 +31,7 @@
     "feedback",
     "harvest",
     "harvest-golden",
+    "init",
     "intake",
     "kb accept",
     "kb add-decision",
@@ -80,7 +81,7 @@
     "ticket_created",
     "ticket_transitioned"
   ],
-  "facts_hash": "8100dd6fc9faf2a2a6f1da4f4b4805b7d04fb84ebff66ec84fbfedf4378b458b",
+  "facts_hash": "1a010f606b19ba8c4f761c22ef81ce82bce23a4b90a81c45189adac6f8f2f62e",
   "luna_version": "0.3.0",
   "mcp_tools": [
     "luna_evaluate_intake",

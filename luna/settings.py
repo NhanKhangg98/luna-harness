@@ -294,3 +294,51 @@ def reveal(secret: SecretStr | None) -> str:
 
 def parse_pinned_fingerprints(raw: str | None) -> frozenset[str]:
     return frozenset(part.strip() for part in (raw or "").split(",") if part.strip())
+
+#: Variables a live run cannot work without; an offline demo needs none. `luna init` lists the missing ones (27.2).
+REQUIRED_FOR_LIVE = ("GEMINI_API_KEY",)
+
+#: Not written to the `.env` template: refused by design (passphrase) or legacy without effect (strict TTY).
+_TEMPLATE_SKIPPED = frozenset({PASSPHRASE_VAR, STRICT_TTY_VAR})
+
+
+def missing_required(settings: LunaSettings) -> list[str]:
+    """Names from `REQUIRED_FOR_LIVE` that the settings do not have a value for."""
+    shown = {line.name: line.shown for line in settings.describe()}
+    return [name for name in REQUIRED_FOR_LIVE if shown.get(name, "(not set)") == "(not set)"]
+
+
+def render_env_template() -> str:
+    """The `.env` that `luna init` writes: every setting with its description, built from the declared fields.
+
+    Only declared defaults are written, never the current environment, so the text holds no secret. Required
+    variables are active lines with an empty value; the rest are commented out. The per-role variables
+    (`LUNA_<ROLE>_*`) are summarised in one comment.
+    """
+    role_prefixes = tuple(f"LUNA_{role.upper()}_" for role in ROLES)
+    lines = [
+        "# LUNA-HARNESS environment, written by `luna init`. Every variable is declared in luna/settings.py.",
+        "# An empty value counts as unset. Never commit this file.",
+        "",
+    ]
+    for name, field in LunaSettings.model_fields.items():
+        env_name = name.upper()
+        if env_name in _TEMPLATE_SKIPPED or env_name.startswith(role_prefixes):
+            continue
+        default = field.default
+        if default is None:
+            text = ""
+        elif isinstance(default, Path):
+            text = default.as_posix()
+        else:
+            text = str(default).lower() if isinstance(default, bool) else str(default)
+        lines.append(f"# {field.description or env_name}")
+        lines.append(f"{env_name}={text}" if env_name in REQUIRED_FOR_LIVE else f"# {env_name}={text}")
+    roles = ", ".join(ROLES)
+    lines += [
+        "",
+        f"# Per-role model overrides, ROLE one of: {roles}",
+        "# LUNA_<ROLE>_PROVIDER, LUNA_<ROLE>_MODEL, LUNA_<ROLE>_THINKING_LEVEL, LUNA_<ROLE>_BASE_URL, LUNA_<ROLE>_API_KEY",
+        "",
+    ]
+    return "\n".join(lines)
