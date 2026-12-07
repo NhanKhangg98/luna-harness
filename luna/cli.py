@@ -40,7 +40,11 @@ from luna.adapters.cli.governance_commands import bug_app, cr_app, task_app
 from luna.adapters.cli.init_flow import run_init
 from luna.adapters.cli.json_output import emit_model
 from luna.adapters.cli.kb_commands import kb_app
-from luna.adapters.cli.messages import REQUIRED_SETTING_HINTS
+from luna.adapters.cli.messages import (
+    DEFAULT_CANCEL_REASON,
+    DEFAULT_REJECT_REASON,
+    REQUIRED_SETTING_HINTS,
+)
 from luna.adapters.cli.output_models import (
     BreakOutput,
     CapabilityRegisterOutput,
@@ -931,7 +935,7 @@ async def _drive_interactive_hitl(
                 if reloaded is not None:
                     sess = reloaded
         elif choice in ("r", "reject"):
-            reason = typer.prompt("Lý do từ chối / hủy phiên", default="Hủy bởi Lead")
+            reason = typer.prompt("Lý do từ chối / hủy phiên", default=DEFAULT_CANCEL_REASON)
             sess = await manager.resolve_hitl(target_session_id, HITLAction.REJECT, reason=reason, resume=False)
         else:
             fb = typer.prompt("Nhập thông tin bổ sung / chỉ thị sửa cho Agent")
@@ -1135,7 +1139,7 @@ def feedback_command(
 @app.command("reject")
 def reject_command(
     session_id: str = typer.Argument(..., help="Session ID cần từ chối / hủy"),
-    reason: str = typer.Option("Từ chối bởi Lead", "--reason", "-r", help="Lý do từ chối"),
+    reason: str = typer.Option(DEFAULT_REJECT_REASON, "--reason", "-r", help="Lý do từ chối"),
     actor: str | None = typer.Option(
         None, "--actor", help="Tên tự khai của người quyết định (chỉ ghi vào trường tự khai)"
     ),
