@@ -26,6 +26,7 @@ from luna.core.errors import (
     CRBlockedByCriticalBugError,
     CRSessionBlockedError,
     HumanApprovalRequiredError,
+    InternalStateError,
     InvalidInputError,
     LinkedSessionNotFoundError,
     SessionLineageViolationError,
@@ -408,7 +409,11 @@ class TicketManager:
             return cr
 
         created = self.storage.allocate_and_save("CR", _build)
-        assert isinstance(created, ChangeRequest)
+        if not isinstance(created, ChangeRequest):
+            raise InternalStateError(
+                "Ticket storage returned a different ticket type than the one requested",
+                details={"requested": "CR", "returned": type(created).__name__},
+            )
         if clean_sid and self.session_storage is not None:
             linked_sess = self.session_storage.get(clean_sid)
             if linked_sess is not None and linked_sess.ticket_id != created.ticket_id:
@@ -891,7 +896,11 @@ class TicketManager:
             return bug
 
         created = self.storage.allocate_and_save("BUG", _build)
-        assert isinstance(created, BugTicket)
+        if not isinstance(created, BugTicket):
+            raise InternalStateError(
+                "Ticket storage returned a different ticket type than the one requested",
+                details={"requested": "BUG", "returned": type(created).__name__},
+            )
         self._emit(EventType.TICKET_CREATED, created, {"status": created.status.value, "severity": created.severity.value})
         return created
 
