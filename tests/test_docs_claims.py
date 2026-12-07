@@ -236,3 +236,26 @@ def test_changelog_states_library_behaviour_changes_that_the_code_shows() -> Non
         _ = manager.storage
     assert caught.value.code == "CONFIGURATION_ERROR" and caught.value.details.get("missing") == "storage"
     assert "CHANGELOG.md" in _read(README)
+
+def test_docs_state_ide_assets_are_samples_and_verification_status() -> None:
+    """28.6: the docs say the files are samples whose effect depends on the IDE, and state what was verified for
+    each IDE. The Kiro exit codes in the trial table are the ones the gate script uses."""
+    import importlib.util
+
+    assets = _read(REPO / "ide-assets" / "README.md")
+    readme = _read(README)
+    for text in (assets, readme):
+        assert "mẫu" in text and "phụ thuộc IDE" in text
+    assert "Chưa chạy thật" in assets or "chưa chạy thật" in assets
+    assert "chưa chạy thật trong Claude Code" in readme
+    assert "đã chạy thật trong Kiro IDE" in readme and "đã chạy thật trong Kiro IDE" in assets
+    assert "docs.grok.com" in assets and "mcpServers" in assets, "the Cursor source and format are stated"
+    spec = importlib.util.spec_from_file_location("luna_gate_docs", REPO / "ide-assets" / "hooks" / "luna_gate.py")
+    assert spec is not None and spec.loader is not None
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    section = assets[assets.index("## Hook Kiro: kết quả chạy thật") : assets.index("## Nguồn của")]
+    rows = dict(re.findall(r"^\| `(\w+)` \| `(\d)` \|", section, re.MULTILINE))
+    assert set(rows) == {"PreToolUse", "PostFileSave", "Stop"}
+    for event, code in rows.items():
+        assert gate.BLOCKING_EXIT[("kiro", event)] == int(code), event

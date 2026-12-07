@@ -16,7 +16,7 @@ Cả hai IDE có ba hook, mỗi hook gọi `hooks/luna_gate.py`:
 - Sau khi agent sửa hoặc lưu tệp trong thư mục `tests`: chạy lại lệnh trên để agent biết ngay.
 - Khi agent kết thúc lượt: `luna break <tệp>` cho từng tệp `.py` có trong `git diff --name-only HEAD`.
 
-Luna trả mã thoát 1 khi gate FAIL, trong khi Claude Code chỉ chặn ở mã 2. Vì vậy hook không gọi Luna trực tiếp mà đi qua `luna_gate.py`. Script đọc JSON của hook từ stdin, chạy lệnh Luna, rồi đổi mã khác 0 thành mã chặn của từng IDE và sự kiện (Claude Code: 2 ở mọi sự kiện; Kiro: 2 ở `PreToolUse` và `PostFileSave`, 1 ở `Stop`). Script chỉ dùng thư viện chuẩn, chạy được trên Windows, macOS và Linux; trên macOS và Linux đổi `python` thành `python3` nếu máy không có lệnh `python`.
+Luna trả mã thoát 1 khi gate FAIL, trong khi Claude Code chỉ chặn ở mã 2. Vì vậy hook không gọi Luna trực tiếp mà đi qua `luna_gate.py`. Script đọc JSON của hook từ stdin, chạy lệnh Luna, rồi đổi mã khác 0 thành mã của từng IDE và sự kiện (Claude Code: 2 ở mọi sự kiện; Kiro: xem bảng bên dưới). Script chỉ dùng thư viện chuẩn, chạy được trên Windows, macOS và Linux; trên macOS và Linux đổi `python` thành `python3` nếu máy không có lệnh `python`. Lệnh trong hook mẫu dùng đường dẫn tương đối `ide-assets/hooks/luna_gate.py`, nên IDE phải chạy hook với thư mục làm việc là gốc workspace (Kiro làm đúng như vậy), và `python` trong hook phải là Python có cài Luna, hoặc `luna` phải có trên PATH.
 
 Hai hành vi an toàn của script: nếu payload có `stop_hook_active` là `true` thì script thoát 0 (agent đã tiếp tục vì hook này, không lặp vô hạn); nếu không khởi động được Luna thì script chặn (fail-closed).
 
@@ -24,16 +24,26 @@ Hai hành vi an toàn của script: nếu payload có `stop_hook_active` là `tr
 
 | Thành phần | Đã kiểm | Chưa kiểm |
 |---|---|---|
-| `luna_gate.py` | Test tự động (`tests/test_ide_assets.py`): ánh xạ mã thoát theo IDE và sự kiện, đường dẫn kiểu Windows, `stop_hook_active`, chạy với Luna thật | Chạy trong IDE thật |
+| `luna_gate.py` | Test tự động (`tests/test_ide_assets.py`): ánh xạ mã thoát theo IDE và sự kiện, đường dẫn kiểu Windows, `stop_hook_active`, giải mã UTF-8, chạy với Luna thật | Chạy trong Claude Code |
 | Hook Claude Code | Cú pháp JSON, cấu trúc `hooks` theo tài liệu "Hooks reference" (truy cập 2026-12-04), lệnh Luna được gọi có tồn tại | **Chưa chạy thật**: không có Claude Code trong môi trường này |
-| Hook Kiro | Cú pháp JSON, cấu trúc `{version: "v1", hooks: [...]}` theo tài liệu Kiro (truy cập 2026-12-04) | Chưa chạy trong Kiro IDE; xem mục "Hook Kiro" bên dưới |
+| Hook Kiro | Cú pháp JSON, và **đã chạy thật trong Kiro IDE ngày 2026-12-07** (mục "Hook Kiro" bên dưới) | Chỉ một bản Kiro IDE; tác dụng của lý do ghi ra stderr ở `PostFileSave` lên agent chưa xác nhận |
 | `mcp.json` của Cursor | Định dạng đối chiếu tài liệu chính thức, xem mục "Nguồn" | Chưa khởi động Luna từ Cursor thật |
 
-## Hook Kiro
+## Hook Kiro: kết quả chạy thật (2026-12-07)
 
-Hai nguồn tài liệu của Kiro lệch nhau ở mã thoát 1: trang "Hook actions" nói mã khác 0 ở `PreToolUse` chặn lời gọi tool; mô tả công cụ tạo hook của Kiro IDE nói mã 2 chặn `PreToolUse` và mã 1 giữ agent làm tiếp ở `Stop`. Mẫu dùng mã 2 cho `PreToolUse` và `PostFileSave` (thoả cả hai nguồn) và mã 1 cho `Stop`.
+Chạy trong workspace thử có ba hook mẫu, `tests/` chưa có Baseline đã ký (nên `luna verify-tests verify tests` thoát 1) và `src/app.py` có `os.system(x)` (nên `luna break src/app.py` thoát 1). Chỉ đổi `python` thành Python của môi trường có Luna. Script ghi lại mỗi lần được gọi (đối số, thư mục chạy, mã thoát, đầu payload).
 
-**Chưa kiểm trong Kiro IDE.** Mục này được cập nhật sau khi chạy ba hook mẫu trong Kiro IDE (task 34.6); đến lúc đó, đừng coi bảng mã thoát của Kiro là đã xác nhận.
+| Sự kiện | Mã thoát của mẫu | Quan sát trong Kiro IDE |
+|---|---|---|
+| `PreToolUse` | `2` | Chặn lời gọi `fs_write` vào `tests/test_new.py`: tệp không được tạo, agent nhận lý do. Công cụ `str_replace` cũng thuộc nhóm `write`. Sửa `src/app.py` (ngoài `tests/`) thì mẫu thoát 0 và không bị chặn |
+| `PostFileSave` | `2` | Chỉ bắn khi **agent** tạo hoặc sửa tệp (payload có `file_path`); lưu tay trong editor không bắn. Tệp vẫn được tạo: hook này không chặn được |
+| `Stop` | `1` | Agent viết thêm phản hồi về kết quả `luna break` sau khi hook thoát 1 (thấy ở cả ba lượt thử) |
+
+Điểm cần biết khi dùng:
+
+- Tài liệu Kiro (`https://kiro.dev/docs/ide/whats-new-v1/hooks/`, đọc ngày 2026-12-07) ghi: mã thoát **2** chặn `PreToolUse`; mọi mã khác 0 là lỗi, không phải chặn. Mẫu dùng mã 2 cho `PreToolUse`. Mã 1 ở `PreToolUse` chưa được thử.
+- Cùng tài liệu ghi `Stop` và `PostFileSave` là không chặn được. Quan sát ở `Stop` khác chữ tài liệu: mã 1 làm agent phản hồi tiếp. Hành vi này là của bản Kiro đã thử; nếu bản của bạn khác, đổi mã `Stop` của Kiro trong `luna_gate.py` (bảng `BLOCKING_EXIT`) và test.
+- Lần chạy đầu bắt được một lỗi của chính script: đầu ra tiếng Việt của Luna bị giải mã bằng cp1252 trên Windows và gây `UnicodeDecodeError`. Đã sửa (script giải mã UTF-8) và có test.
 
 ## Nguồn của `cursor/mcp.json`
 

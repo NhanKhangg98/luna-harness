@@ -134,7 +134,7 @@ Thư mục [`ide-assets/`](ide-assets/README.md) có tệp **mẫu** để agent
 |---|---|
 | Script `hooks/luna_gate.py` (đổi mã thoát 1 của Luna thành mã chặn của từng IDE) | Test tự động và chạy với Luna thật |
 | Hook Claude Code | Chỉ kiểm cú pháp và lệnh Luna được gọi có tồn tại; **chưa chạy thật trong Claude Code** |
-| Hook Kiro | Cú pháp đã kiểm; **chưa chạy trong Kiro IDE** |
+| Hook Kiro | Cú pháp đã kiểm và **đã chạy thật trong Kiro IDE (2026-12-07)**: `PreToolUse` thoát 2 chặn được lời gọi ghi; `PostFileSave` chỉ bắn khi agent lưu tệp và không chặn được; `Stop` thoát 1 làm agent phản hồi tiếp |
 | `mcp.json` của Cursor | Định dạng đối chiếu tài liệu chính thức của Cursor (xem `ide-assets/README.md`) |
 
 ---
