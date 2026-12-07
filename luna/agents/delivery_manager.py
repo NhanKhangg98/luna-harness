@@ -264,7 +264,7 @@ class DeliveryManager(BaseAgent):
         if pack.revisit_alerts:
             lines.append("#### Revisit Alerts:")
             for a in pack.revisit_alerts:
-                lines.append(f"- {a['title']}: revisit when {a['revisit_when']}")
+                lines.append(f"- [trust={a.get('trust_level', 'unknown')}] {a['title']}: revisit when {a['revisit_when']}")
 
         if len(lines) <= 1:
             return ""
