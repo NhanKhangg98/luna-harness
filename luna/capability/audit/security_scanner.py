@@ -15,6 +15,10 @@ from luna.capability.models import LicenseClassification, SecurityAuditVerdict, 
 from luna.core.security.registry_audit import DependencyRegistryAudit
 from luna.phases.b5_breaker.sast import SASTScanner
 
+#: Thresholds of the registry audit; equal to the defaults of `SASTScanner.calculate_robustness_score` (`luna break`).
+REGISTRY_FAIL_BELOW = 3.5
+REGISTRY_WARN_BELOW = 4.2
+
 
 class SecurityScanner:
     """Performs static analysis on source code prior to admitting capability into Private Registry."""
@@ -117,10 +121,12 @@ class SecurityScanner:
                 )
 
         # 5. Deterministic Score Calculation (M-03 Single Source of Truth via SASTScanner)
+        # Same thresholds as `luna break` (FAIL below 3.5, WARN below 4.2): the registry keeps code for reuse, so it is
+        # never laxer than the single-file gate (Owner choice 4A, 2026-12-07). MEDIUM findings cost extra here only.
         score, verdict, critical_count, high_count, _ = SASTScanner.calculate_robustness_score(
             findings,
-            threshold=3.0,
-            warn_threshold=4.0,
+            threshold=REGISTRY_FAIL_BELOW,
+            warn_threshold=REGISTRY_WARN_BELOW,
             medium_penalty=0.4,
         )
         is_safe = verdict != "FAIL"

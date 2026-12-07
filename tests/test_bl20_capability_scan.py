@@ -34,6 +34,7 @@ SAMPLES: dict[str, str] = {
     "hardcoded credential": "password = \"hunter2-very-secret\"\n",
     "aws key": "KEY = \"AKIA" + "ABCDEFGHIJKLMNOP\"\n",
     "syntax error": "def broken(:\n",
+    "two high findings": "import subprocess\n\ndef a(x):\n    subprocess.run(x, shell=True)\n\ndef b(x):\n    subprocess.call(x, shell=True)\n",
     "clean": "def add(a, b):\n    return a + b\n",
 }
 
@@ -107,3 +108,25 @@ def test_opening_a_corrupt_kb_closes_its_connection(tmp_path: Path, monkeypatch:
     for conn in opened:
         with pytest.raises(sqlite3.ProgrammingError):  # a closed connection refuses any statement
             conn.execute("SELECT 1")
+
+@pytest.mark.parametrize("name", list(SAMPLES))
+def test_registry_is_never_laxer_than_break(name: str) -> None:
+    """4A (2026-12-07): whatever `luna break` fails (score below 3.5 or a CRITICAL finding), the registry audit refuses.
+    Two HIGH findings score 3.0: `break` fails it, and before 4A the registry (threshold 3.0) admitted it as WARN."""
+    code = SAMPLES[name]
+    _score, break_verdict, *_ = SASTScanner.calculate_robustness_score(SASTScanner.scan_source(code, "f.py"))
+    registry = SecurityScanner().scan_code(code, file_name="f.py")
+    if break_verdict == "FAIL":
+        assert registry.verdict == "FAIL" and registry.is_safe is False, (name, registry.score)
+    if name == "two high findings":
+        assert break_verdict == "FAIL" and registry.verdict == "FAIL"
+
+
+def test_registry_thresholds_equal_break_defaults() -> None:
+    import inspect
+
+    from luna.capability.audit import security_scanner
+
+    defaults = inspect.signature(SASTScanner.calculate_robustness_score).parameters
+    assert security_scanner.REGISTRY_FAIL_BELOW == defaults["threshold"].default
+    assert security_scanner.REGISTRY_WARN_BELOW == defaults["warn_threshold"].default
