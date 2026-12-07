@@ -104,7 +104,7 @@ class TaskTracker:
         session = self.session_storage.get(session_id)
         if session is None:
             raise LinkedSessionNotFoundError(
-                f"Fail-Closed: Session '{session_id}' does not exist.", details={"session_id": session_id}
+                f"Fail-Closed: Session '{session_id}' does not exist.", details={"session_id": session_id, "kind": "session"}
             )
         return session
 

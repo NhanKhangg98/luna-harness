@@ -213,6 +213,7 @@ class LunaMCPService:
                 f"Session '{session_id}' not found.",
                 hint="Call luna_list_sessions to inspect available session IDs.",
                 dlp=self.dlp,
+                fields={"session_id": session_id, "kind": "session"},
             )
 
         tracked = list(session.task_executions.values())

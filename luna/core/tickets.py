@@ -368,7 +368,7 @@ class TicketManager:
         clean_sid = validate_session_id(session_id)
         if self.session_storage is not None and self.session_storage.get(clean_sid) is None:
             raise LinkedSessionNotFoundError(
-                f"Fail-Closed: Session '{clean_sid}' does not exist.", details={"session_id": clean_sid}
+                f"Fail-Closed: Session '{clean_sid}' does not exist.", details={"session_id": clean_sid, "kind": "session"}
             )
         return clean_sid
 

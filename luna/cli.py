@@ -598,7 +598,10 @@ def sessions(  # noqa: PLR0912  # listed in complexity-baseline.json
         if existing is None:
             msg = f"Không tìm thấy phiên làm việc '{delete}'."
             if json_output:
-                emit_json({"ok": False, "error": {"code": "NOT_FOUND", "message": msg}}, indent=None)
+                emit_json(
+                    {"ok": False, "error": {"code": "NOT_FOUND", "message": msg, "details": {"session_id": delete, "kind": "session"}}},
+                    indent=None,
+                )
             else:
                 console.print(f"[red]❌ {msg}[/red]")
             raise typer.Exit(code=1)
@@ -709,7 +712,17 @@ def show(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
 
     if not session:
         if json_output:
-            emit_json({"ok": False, "error": {"code": "NOT_FOUND", "message": f"Session '{session_id}' not found."}}, indent=None)
+            emit_json(
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "NOT_FOUND",
+                        "message": f"Session '{session_id}' not found.",
+                        "details": {"session_id": session_id, "kind": "session"},
+                    },
+                },
+                indent=None,
+            )
         else:
             console.print(f"[red]❌ Không tìm thấy phiên làm việc với ID: [bold]{session_id}[/bold][/red]")
         raise typer.Exit(code=1)

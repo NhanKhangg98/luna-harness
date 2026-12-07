@@ -133,7 +133,9 @@ def test_missing_linked_session_and_task_report_not_found(tmp_path: Path) -> Non
     _, manager, tracker = _env(tmp_path)
     with pytest.raises(errors.LinkedSessionNotFoundError) as session_err:
         manager.create_bug("t", "d", session_id="ghost-1")
-    assert session_err.value.code == "NOT_FOUND" and session_err.value.details == {"session_id": "ghost-1"}
+    # cũ -> mới (BL-19, Owner 3A): the details also name what was not found, `kind = "session"`
+    assert session_err.value.code == "NOT_FOUND"
+    assert session_err.value.details == {"session_id": "ghost-1", "kind": "session"}
     with pytest.raises(errors.LinkedSessionNotFoundError):
         tracker.add_task("ghost-1", task_id="TASK-01", title="t")
     tracker.add_task("e-1", task_id="TASK-01", title="t")

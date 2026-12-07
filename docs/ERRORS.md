@@ -31,7 +31,7 @@ Cách một lỗi tới người dùng:
 | `INVALID_TARGET_TIER` | Đề xuất Knowledge Base được chấp nhận phải nhắm Tier 1 hoặc Tier 2. |
 | `KB_DB_CORRUPT` | Tệp SQLite của Knowledge Base không qua kiểm tra toàn vẹn hoặc không mở được. |
 | `LLM_PROVIDER_REQUIRED` | Một pha hoặc agent gọi model mà không được truyền LLM_Port nào. |
-| `NOT_FOUND` | Ticket, task, phiên liên kết hoặc đối tượng mà thao tác nêu tên không tồn tại. `details` có `ticket_id`, `task_id` hoặc `session_id`. |
+| `NOT_FOUND` | Ticket, task, phiên liên kết hoặc đối tượng mà thao tác nêu tên không tồn tại. `details` có `ticket_id`, `task_id` hoặc `session_id`; với phiên không tồn tại ở CLI/MCP có thêm `kind = "session"` (BL-19). |
 | `PATH_ESCAPE_BLOCKED` | Đường dẫn mà KB worker đọc nằm ngoài workspace sau khi giải symlink. |
 | `PROPOSAL_ALREADY_RESOLVED` | Đề xuất `kb_inbox` đã được chấp nhận hoặc từ chối trước đó. |
 | `PROPOSAL_NOT_FOUND` | Mã đề xuất `kb_inbox` không tồn tại. |

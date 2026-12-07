@@ -62,9 +62,14 @@ def parse_ttl(raw: str) -> int:
     return seconds
 
 
-def _fail(message: str, *, json_output: bool = False, code: str = "VALIDATION_ERROR") -> None:
+def _fail(
+    message: str, *, json_output: bool = False, code: str = "VALIDATION_ERROR", details: dict[str, Any] | None = None
+) -> None:
     if json_output:
-        typer.echo(json.dumps({"ok": False, "error": {"code": code, "message": message}}, ensure_ascii=False))
+        error: dict[str, Any] = {"code": code, "message": message}
+        if details:
+            error["details"] = details
+        typer.echo(json.dumps({"ok": False, "error": error}, ensure_ascii=False))
     else:
         console.print(f"[red]❌ {message}[/red]", markup=True, highlight=False)
     raise typer.Exit(code=1)
@@ -163,7 +168,11 @@ def approver_presign(
         except ValueError as err:
             _fail(str(err))
         if session is None:
-            _fail(f"Không tìm thấy phiên '{object_id}'.", code="NOT_FOUND")
+            _fail(
+                f"Không tìm thấy phiên '{object_id}'.",
+                code="NOT_FOUND",
+                details={"session_id": object_id, "kind": "session"},
+            )
         if not session_is_type1_pending(session):
             _fail(f"Phiên '{object_id}' không có checkpoint Type-1 đang chờ duyệt.")
         request = session_approval_request(session)

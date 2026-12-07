@@ -436,7 +436,7 @@ class GovernanceService:
         session = self.session_storage.get(session_id)
         if not session:
             raise LinkedSessionNotFoundError(
-                f"Session '{session_id}' was not found.", details={"session_id": session_id}
+                f"Session '{session_id}' was not found.", details={"session_id": session_id, "kind": "session"}
             )
         if session.status != PipelineStatus.HITL_PENDING or not session.pending_checkpoint:
             raise InvalidInputError(

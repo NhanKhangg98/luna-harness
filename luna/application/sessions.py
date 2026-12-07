@@ -19,7 +19,9 @@ def require_session(storage: SessionStorage, session_id: str) -> SessionState:
     """The stored session; a missing one raises NOT_FOUND (an operation never invents a session)."""
     session = find_session(storage, session_id)
     if session is None:
-        raise NotFoundError(f"Fail-Closed: Session '{session_id}' does not exist.", details={"session_id": session_id})
+        raise NotFoundError(
+            f"Fail-Closed: Session '{session_id}' does not exist.", details={"session_id": session_id, "kind": "session"}
+        )
     return session
 
 
