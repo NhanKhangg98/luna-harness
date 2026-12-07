@@ -20,7 +20,7 @@ review về v0.3.0 (chưa có trong repo).
 | Sửa thêm | `fix/bl20-capability-sast-rules`, `release/remediation-a-d` | 2 | BL-20 (lỗ hổng registry, gồm ngưỡng điểm), BL-22 (rò kết nối SQLite) | 2770 test |
 
 Lịch sử thẳng: mỗi nhánh tách từ nhánh trước, không có merge commit. `release/remediation-a-d` = toàn bộ chuỗi trên
-cộng tài liệu này, hơn `main` (`89bca49`) 104 commit. Xem toàn bộ thay đổi: `git diff 89bca49..release/remediation-a-d`
+cộng tài liệu này và bản chốt review, hơn `main` (`89bca49`) 109 commit. Xem toàn bộ thay đổi: `git diff 89bca49..release/remediation-a-d`
 (khoảng 240 tệp; `luna/` 86 tệp, `tests/` 91 tệp, phần lớn số dòng còn lại là `schemas/`).
 
 Kiểm ở đầu nhánh release (Windows, Python 3.14): `ruff check luna tests` 0 lỗi; `pytest` 2756 passed; coverage 87,7 %
@@ -198,7 +198,6 @@ Chưa kiểm được:
 - Hook Claude Code chạy thật; `mcp.json` trong Cursor thật (trang tài liệu Cursor chuyển hướng sang `docs.grok.com`).
 - Hook Kiro trên bản Kiro khác; mã 1 ở `PreToolUse` chưa thử.
 
-Còn mở, cần quyết trước hoặc sau khi vào `main`:
-- **OD-3 giấy phép (tiêu chí 17.4, BL-14):** README có badge "License: MIT" nhưng repo không có tệp `LICENSE` và
-  `pyproject.toml` không khai giấy phép. Không có tệp thì mặc định pháp lý là tác giả giữ toàn quyền; badge đang nói khác.
+Còn mở, theo dõi sau khi vào `main`:
+- **OD-3 giấy phép (tiêu chí 17.4, BL-14) — Đã chốt (2026-12-08):** Owner chọn Phương án B — gỡ badge `License: MIT` khỏi `README.md` (giữ toàn quyền mặc định, chưa gắn tệp `LICENSE`).
 - Backlog chưa làm: BL-02 đến BL-08, BL-13, BL-17, BL-18, BL-21.

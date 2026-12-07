@@ -3,7 +3,6 @@
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![Architecture: Hexagonal + Event-Driven](https://img.shields.io/badge/Architecture-Hexagonal%20%7C%20Event--Driven-purple.svg)]()
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)]()
 
 ---
 

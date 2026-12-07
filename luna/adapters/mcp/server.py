@@ -1,7 +1,7 @@
 """LUNA-HARNESS MCP Server Wrapper (`stdio` transport via official `mcp` FastMCP SDK).
 
 Design & Security Guarantees:
-- T-01: Minimal, focused surface of exactly 7 Governance/Verification tools.
+- T-01: Minimal, focused surface of exactly 8 Governance/Verification tools.
 - T-03: Strict `workspace_root` confinement via `WorkspaceGuard` (blocks traversal & symlink escape).
 - S-02: Static tool descriptions and DLP-sanitized structured JSON envelopes.
 - A-01: Type-1 CR approval is unconditionally blocked over MCP (`HUMAN_APPROVAL_REQUIRED`).
@@ -81,7 +81,7 @@ def _import_fastmcp() -> Any:
 
 
 class LunaMCPService:
-    """Headless implementation of Luna's 7 MCP Governance & Verification tools."""
+    """Headless implementation of Luna's 8 MCP Governance & Verification tools."""
 
     def __init__(
         self,
