@@ -21,11 +21,13 @@ Ghi các thay đổi hành vi mà người dùng CLI, MCP, script/CI và ngườ
 - `luna kb ...` lỗi: đối tượng lỗi có mã thay cho `{"error": "<chuỗi>"}`. MCP bỏ ba mã tự đặt `TOOL_EXECUTION_ERROR`, `KB_SEARCH_ERROR`, `WORKSPACE_CONFINEMENT_ERROR`; lỗi đi qua điểm bắt chung và dùng mã trong catalog.
 - `luna cr assess`: `--impact` tùy chọn với CR Type-2, bắt buộc với CR Type-1 (thiếu thì báo `IMPACT_REQUIRED` kèm lệnh đầy đủ). `luna cr create` in lệnh kế tiếp. `luna cr approve` trên CR chưa assess báo `details.reason = CR_NOT_ASSESSED` kèm lệnh `luna cr assess`.
 - Bảng intake: chiều bị cap điểm hiện cảnh báo trên dòng của nó; `--json` có `integrity_warnings` và `capped_from` trong đối tượng của chiều đó.
-- Lệnh mới: `luna init` (tạo `.luna/` và `.env` mẫu, không ghi đè).
+- Lệnh mới: `luna init` (tạo `.luna/` và `.env` mẫu, không ghi đè) và `luna schema [--out schemas] [--check]`.
+- `luna break --session-id <phiên không có> --json` và `luna approver show --json` (adapter không quản lý khoá) nay in đối tượng lỗi JSON thay cho một dòng chữ trên console.
 - Cấu hình: `LunaSettings` là nơi duy nhất đọc biến môi trường; một giá trị không hợp lệ dừng lệnh trước khi nó chạy.
 
 ### Cho script, CI và agent
 
+- **JSON Schema công bố** ở `schemas/` cho đầu ra `--json` của 37 lệnh, cho đối tượng lỗi và cho Session_State; mỗi tệp ghi `x-luna-schema-version` (đầu ra CLI: 1; Session_State: bằng `schema_version` của tệp phiên). Hình dạng đầu ra không đổi: model chỉ mô tả các khoá đã có. Lệnh `docs` giữ hình dạng riêng (`status`, `error_kind`, `detail`).
 - Phiên có `schema_version` và bảng migration; tệp phiên hỏng báo `SESSION_SCHEMA_INVALID`, không còn coi như phiên không tồn tại (trước đây `luna run --session-id <tệp hỏng>` ghi đè tệp cũ).
 - `luna verify-tests snapshot` ký Baseline bằng khoá người duyệt; `verify` chỉ nhận Baseline có chữ ký hợp lệ (`TAMPERED_BASELINE`).
 - Ghi phiên có số `revision`; hai tiến trình cùng ghi một phiên: một bên nhận `CONCURRENT_MODIFICATION`.

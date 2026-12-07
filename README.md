@@ -143,6 +143,8 @@ Thư mục [`ide-assets/`](ide-assets/README.md) có tệp **mẫu** để agent
 
 Cờ toàn cục: `luna --quiet <lệnh>` (hoặc `-q`) bỏ banner ở mọi lệnh. Banner chỉ in ở `doctor`, `run` và `version`.
 
+Hợp đồng cho máy: đầu ra `--json` của mọi lệnh, đối tượng lỗi và tệp phiên có JSON Schema công bố ở [`schemas/`](schemas/) (`schemas/index.json` liệt kê từng tệp). Mỗi schema ghi `x-luna-schema-version`. `luna schema` sinh lại thư mục này từ code; `luna schema --check` thoát mã 1 khi bản trong repo lệch với code.
+
 ```bash
 # Điều phối Intake -> Blind Review -> Planning -> HITL (cần GEMINI_API_KEY)
 python -m luna.cli run "Xây dựng cổng thanh toán VietQR có webhook HMAC-SHA256" --interactive
