@@ -6,6 +6,7 @@ from luna.core.ports.llm import BaseLLMProvider
 
 from .models import (
     DIMENSION_WEIGHTS,
+    DimensionScore,
     IntakeAnalysisResult,
     IntakeVerdict,
 )
@@ -83,6 +84,30 @@ class IntakeAnalyzer:
         self.event_bus = event_bus or EventBus()
         self.threshold = threshold
 
+    @staticmethod
+    def _cap_claimed_score(dim: DimensionScore, key: str, captured: list[str], gaps: list[str]) -> str | None:
+        """Lowers `dim.score` when its evidence does not back it (the Intake_Scaffold caps).
+
+        Returns the integrity note, also kept on `dim.integrity_warnings` with the claimed score in
+        `dim.capped_from`; returns None when nothing was capped.
+        """
+        claimed = dim.score
+        if claimed >= 3.5 and not captured:
+            capped = 2.0
+            note = f"Dimension '{key}' claimed score >= 3.5 with empty captured evidence; capped to 2.0."
+        elif claimed >= 4.0 and len(gaps) >= 3:
+            capped = 3.0
+            note = f"Dimension '{key}' claimed score >= 4.0 despite {len(gaps)} unresolved gaps; capped to 3.0."
+        elif claimed >= 4.5 and gaps:
+            capped = 3.5
+            note = f"Dimension '{key}' claimed score >= 4.5 despite unresolved gaps; capped to 3.5."
+        else:
+            return None
+        dim.capped_from = claimed
+        dim.score = capped
+        dim.integrity_warnings.append(note)
+        return note
+
     def _compute_deterministic_gate(
         self,
         result: IntakeAnalysisResult,
@@ -109,30 +134,14 @@ class IntakeAnalyzer:
                 integrity_warnings.append(f"Duplicate dimension_key '{key}' ignored.")
                 continue
             seen_keys.add(key)
-
-            effective_score = dim.score
+            dim.integrity_warnings = []  # written by this gate only; whatever the model sent is dropped
+            dim.capped_from = None
             non_empty_captured = [c for c in dim.captured if str(c).strip()]
             non_empty_gaps = [g for g in dim.gaps if str(g).strip()]
-            if effective_score >= 3.5 and not non_empty_captured:
-                effective_score = 2.0
-                dim.score = 2.0
-                integrity_warnings.append(
-                    f"Dimension '{key}' claimed score >= 3.5 with empty captured evidence; capped to 2.0."
-                )
-            elif effective_score >= 4.0 and len(non_empty_gaps) >= 3:
-                effective_score = 3.0
-                dim.score = 3.0
-                integrity_warnings.append(
-                    f"Dimension '{key}' claimed score >= 4.0 despite {len(non_empty_gaps)} unresolved gaps; capped to 3.0."
-                )
-            elif effective_score >= 4.5 and non_empty_gaps:
-                effective_score = 3.5
-                dim.score = 3.5
-                integrity_warnings.append(
-                    f"Dimension '{key}' claimed score >= 4.5 despite unresolved gaps; capped to 3.5."
-                )
-
-            valid_dims_by_key[key] = (effective_score, non_empty_captured)
+            cap_note = self._cap_claimed_score(dim, key, non_empty_captured, non_empty_gaps)
+            if cap_note:
+                integrity_warnings.append(cap_note)
+            valid_dims_by_key[key] = (dim.score, non_empty_captured)
 
         missing_keys = [k for k in DIMENSION_WEIGHTS if k not in valid_dims_by_key]
         if missing_keys:

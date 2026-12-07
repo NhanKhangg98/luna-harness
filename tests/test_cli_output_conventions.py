@@ -128,6 +128,7 @@ from luna.application.governance import GovernanceService  # noqa: E402
 from luna.core.errors import (  # noqa: E402
     REASON_OUTSIDE_WORKSPACE,
     HumanApprovalRequiredError,
+    InvalidInputError,
     WorkspaceAccessDeniedError,
 )
 from luna.core.persistence import SessionStorage  # noqa: E402
@@ -187,7 +188,13 @@ def test_four_known_messages_are_vietnamese_and_keep_codes(
     assert "must be in HITL_PENDING" not in shown
     code, out = _invoke(["cr", "approve", "CR-001", "--reason", "ok", "--json"])
     error = json.loads(out[out.index("{") :])["error"]
-    assert error["code"] == "VALIDATION_ERROR" and error["details"]["reason"] == "CR_NOT_HITL_PENDING"
+    # cũ -> mới (task 32.1): an unassessed CR (OPEN) now reports CR_NOT_ASSESSED with the full assess command;
+    # CR_NOT_HITL_PENDING stays for a Type-1 CR in any other status (checked on the renderer below).
+    assert error["code"] == "VALIDATION_ERROR" and error["details"]["reason"] == "CR_NOT_ASSESSED"
+    pending = InvalidInputError(
+        "Type-1 CR 'CR-009' must be in HITL_PENDING", details={"reason": "CR_NOT_HITL_PENDING", "ticket_id": "CR-009", "status": "REJECTED"}
+    )
+    assert "phải ở trạng thái HITL_PENDING" in display_message(pending) and "must be in" not in display_message(pending)
 
     # 3. HUMAN_APPROVAL_REQUIRED: nobody can sign, so the Type-1 CR stays pending
     service.assess_cr("CR-001", "toan he thong")

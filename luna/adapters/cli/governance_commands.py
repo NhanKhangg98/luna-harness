@@ -28,7 +28,7 @@ from luna.adapters.cli.console import (
     display_tickets_table,
 )
 from luna.adapters.cli.json_output import emit_json
-from luna.adapters.cli.messages import display_message
+from luna.adapters.cli.messages import assess_command, display_message
 from luna.application.error_codes import error_code
 from luna.application.governance import GovernanceService
 from luna.core.errors import HumanApprovalRequiredError, LunaError
@@ -263,6 +263,9 @@ def cr_create(
             f"[green]✅ Đã tạo Change Request [bold cyan]{cr.ticket_id}[/bold cyan] "
             f"({cr.door_type.value.upper()}) — Trạng thái: {cr.status.value}[/green]"
         )
+        console.print(
+            f"  Bước kế tiếp: [bold]{assess_command(cr.ticket_id, cr.door_type.value)}[/bold]", highlight=False
+        )
 
 
 @cr_app.command("list")
@@ -320,7 +323,9 @@ def cr_show(
 @cr_app.command("assess")
 def cr_assess(
     ticket_id: str = typer.Argument(..., help="Mã CR (ví dụ: CR-001)"),
-    impact: str = typer.Option(..., "--impact", help="Đánh giá tác động lên kiến trúc/tiến độ/rủi ro"),
+    impact: str = typer.Option(
+        "", "--impact", help="Đánh giá tác động lên kiến trúc/tiến độ/rủi ro (bắt buộc với CR Type-1, tùy chọn với Type-2)"
+    ),
     door: str | None = typer.Option(None, "--door", help="Cập nhật Door: type_1 hoặc type_2"),
     affects: list[str] = typer.Option([], "--affects", help="Cập nhật danh sách task chịu ảnh hưởng"),
     actor: str | None = typer.Option(None, "--actor", help="Tên tự khai của người đánh giá (chỉ ghi vào trường tự khai)"),

@@ -26,6 +26,13 @@ class DimensionScore(BaseModel):
     score: float = Field(ge=1.0, le=5.0, description="Score from 1.0 (empty) to 5.0 (complete)")
     captured: list[str] = Field(description="Concrete details identified in input")
     gaps: list[str] = Field(description="Missing details or ambiguities")
+    # Set by the deterministic gate (Intake_Scaffold), never by the model: a value the model sends is reset.
+    integrity_warnings: list[str] = Field(
+        default_factory=list, description="Scaffold notes about this dimension; written by Python, not the model"
+    )
+    capped_from: float | None = Field(
+        default=None, description="The score the model claimed when the scaffold capped it; None if not capped"
+    )
 
 
 class FollowUpQuestion(BaseModel):

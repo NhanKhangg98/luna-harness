@@ -20,7 +20,9 @@ from filelock import FileLock
 from pydantic import BaseModel, Field, ValidationError
 
 from luna.core.errors import (
+    REASON_CR_NOT_ASSESSED,
     REASON_CR_NOT_HITL_PENDING,
+    REASON_IMPACT_REQUIRED,
     CRBlockedByCriticalBugError,
     CRSessionBlockedError,
     HumanApprovalRequiredError,
@@ -556,7 +558,7 @@ class TicketManager:
     def assess_cr(
         self,
         ticket_id: str,
-        impact_summary: str,
+        impact_summary: str = "",
         *,
         door_type: DoorType | None = None,
         affected_task_ids: list[str] | None = None,
@@ -572,8 +574,12 @@ class TicketManager:
         clean_claimed = self._clean(claimed_name) if claimed_name else ""
 
         clean_impact = self._clean(impact_summary)
-        if not clean_impact:
-            raise InvalidInputError("Impact summary cannot be empty when assessing a CR.")
+        effective_door = door_type if door_type is not None else cr.door_type
+        if not clean_impact and effective_door == DoorType.TYPE_1:
+            raise InvalidInputError(
+                "Impact summary cannot be empty when assessing a Type-1 CR (--impact is required).",
+                details={"reason": REASON_IMPACT_REQUIRED, "ticket_id": ticket_id, "option": "--impact"},
+            )
 
         if CRStatus.IMPACT_ASSESSED not in CR_ALLOWED_TRANSITIONS[cr.status]:
             raise InvalidInputError(
@@ -662,14 +668,21 @@ class TicketManager:
                 raise InvalidInputError(
                     f"Type-1 CR '{ticket_id}' must be in HITL_PENDING (run assess first), current status: '{cr.status.value}'.",
                     details={
-                        "reason": REASON_CR_NOT_HITL_PENDING,
+                        "reason": REASON_CR_NOT_ASSESSED if cr.status == CRStatus.OPEN else REASON_CR_NOT_HITL_PENDING,
                         "ticket_id": ticket_id,
                         "status": cr.status.value,
+                        "door_type": cr.door_type.value,
                     },
                 )
         elif CRStatus.APPROVED not in CR_ALLOWED_TRANSITIONS[cr.status]:
             raise InvalidInputError(
-                f"Cannot approve CR '{ticket_id}' from status '{cr.status.value}'. Run assess first."
+                f"Cannot approve CR '{ticket_id}' from status '{cr.status.value}'. Run assess first.",
+                details={
+                    "reason": REASON_CR_NOT_ASSESSED if cr.status == CRStatus.OPEN else "CR_BAD_STATUS",
+                    "ticket_id": ticket_id,
+                    "status": cr.status.value,
+                    "door_type": cr.door_type.value,
+                },
             )
 
         self._enforce_cr_cross_locks(cr, action="approve")

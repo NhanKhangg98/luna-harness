@@ -8,7 +8,7 @@ from rich.table import Table
 from rich.text import Text
 
 from luna.core.events import BaseEvent, GateEvaluatedEvent
-from luna.phases.b0_intake.models import IntakeAnalysisResult, IntakeVerdict
+from luna.phases.b0_intake.models import DimensionScore, IntakeAnalysisResult, IntakeVerdict
 
 console = Console()
 _banner_enabled = True
@@ -40,6 +40,17 @@ def console_event_listener(event: BaseEvent) -> None:
         )
 
 
+def _cap_note(dim: DimensionScore) -> str:
+    """Why the Intake_Scaffold lowered the claimed score of `dim` (the rule is in `_compute_deterministic_gate`)."""
+    if not any(item.strip() for item in dim.captured):
+        why = "chưa có bằng chứng ở mục Đã xác định"
+    elif sum(1 for item in dim.gaps if item.strip()) >= 3 and (dim.capped_from or 0) >= 4.0:
+        why = "còn từ 3 khoảng trống chưa giải quyết trở lên"
+    else:
+        why = "còn khoảng trống chưa giải quyết"
+    return f"⚠ {dim.dimension_name}: điểm khai {dim.capped_from:.1f} bị cap xuống {dim.score:.1f} ({why})."
+
+
 def display_intake_result(result: IntakeAnalysisResult) -> None:
     """Renders 6-dimension table, score, and follow-ups."""
     table = Table(title=f"📊 KẾT QUẢ INTAKE READINESS — {result.topic}", border_style="cyan")
@@ -48,18 +59,25 @@ def display_intake_result(result: IntakeAnalysisResult) -> None:
     table.add_column("Đã Xác Định (Captured)", style="green", width=35)
     table.add_column("Còn Thiếu / Gaps", style="yellow", width=35)
 
+    cap_notes: list[str] = []
     for dim in result.dimensions:
         score_color = "green" if dim.score >= 4.0 else ("yellow" if dim.score >= 3.0 else "red")
         cap_text = "\n".join([f"• {c}" for c in dim.captured]) if dim.captured else "-"
         gap_text = "\n".join([f"• {g}" for g in dim.gaps]) if dim.gaps else "-"
+        name_cell = dim.dimension_name
+        if dim.capped_from is not None:  # the scaffold lowered this score: say so on the row itself (26.4)
+            name_cell += f"\n[yellow]⚠ bị cap {dim.capped_from:.1f}→{dim.score:.1f}[/yellow]"
+            cap_notes.append(_cap_note(dim))
         table.add_row(
-            dim.dimension_name,
+            name_cell,
             f"[{score_color}]{dim.score:.1f}/5.0[/{score_color}]",
             cap_text,
             gap_text,
         )
 
     console.print(table)
+    for note in cap_notes:
+        console.print(f"[yellow]{note}[/yellow]", highlight=False)
 
     # Verdict panel
     if result.verdict == IntakeVerdict.PASS:
