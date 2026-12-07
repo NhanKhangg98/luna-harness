@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "luna": {
+      "type": "stdio",
+      "command": "luna",
+      "args": [
+        "mcp",
+        "serve",
+        "--workspace",
+        "."
+      ]
+    }
+  }
+}

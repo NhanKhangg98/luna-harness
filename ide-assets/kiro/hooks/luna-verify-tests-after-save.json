@@ -1,0 +1,14 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Luna: verify-tests after saving a test file",
+      "trigger": "PostFileSave",
+      "matcher": "(^|[\\\\/])tests?[\\\\/]",
+      "action": {
+        "type": "command",
+        "command": "python ide-assets/hooks/luna_gate.py --ide kiro --event PostFileSave --check tests --test-dir tests"
+      }
+    }
+  ]
+}
