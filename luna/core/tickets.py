@@ -33,7 +33,7 @@ from luna.core.errors import (
     TicketNotFoundError,
     require_dependency,
 )
-from luna.core.events import BaseEvent, EventBus, EventType, HITLRequestedEvent
+from luna.core.events import HITL_REQUIRED_ROLE, BaseEvent, EventBus, EventType, HITLRequestedEvent
 from luna.core.persistence import SessionStorage, atomic_write_text, validate_session_id
 from luna.core.ports.approver import ApprovalCredential
 from luna.core.security.approval_audit import (
@@ -612,6 +612,7 @@ class TicketManager:
                 checkpoint_id=f"cr-{cr.ticket_id.lower()}",
                 title=f"Type-1 CR Approval Required: {cr.ticket_id} — {cr.title}",
                 description=clean_impact,
+                required_role=HITL_REQUIRED_ROLE,
             )
             self.event_bus.publish_sync(hitl_ev)
 

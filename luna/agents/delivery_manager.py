@@ -17,6 +17,7 @@ from luna.core.errors import (
     require_dependency,
 )
 from luna.core.events import (
+    HITL_REQUIRED_ROLE,
     BaseEvent,
     EventBus,
     EventType,
@@ -220,6 +221,7 @@ class DeliveryManager(BaseAgent):
             title=checkpoint.title,
             description=checkpoint.description,
             options=checkpoint.options,
+            required_role=HITL_REQUIRED_ROLE,
         )
         await self.event_bus.publish(hitl_event)
         self.storage.save(session)
