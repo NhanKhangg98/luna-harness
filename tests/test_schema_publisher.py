@@ -458,3 +458,144 @@ def test_json_output_of_every_command_validates_against_published_schema(
         assert exit_code != 0, args
     elif command != "break":  # `break` reports a FAIL verdict as a success shape with exit 1 (CI gate)
         assert exit_code == 0, (args, payload)
+
+# ---- 29.3: every session file Session_Store writes is valid by the published Session_State schema ------------
+
+from luna.adapters.mcp.server import LunaMCPService  # noqa: E402
+from luna.core.session_migrations import SCHEMA_VERSION_KEY as SESSION_VERSION_KEY  # noqa: E402
+from tests.cli_fakes import patch_verify_tests_signer  # noqa: E402
+
+FIXTURES_V030 = REPO / "tests" / "fixtures" / "sessions_v030"
+_DIMENSIONS = ("scope_context", "business_flow", "data_validation", "integration_api", "security_nfr", "ui_behavior")
+
+
+def _intake_payload(score: float = 4.0) -> str:
+    dims = [
+        {"dimension_key": key, "dimension_name": key, "score": score, "captured": ["x"], "gaps": []} for key in _DIMENSIONS
+    ]
+    return json.dumps({"topic": "VietQR", "dimensions": dims})
+
+
+def _flow_run(w: World) -> None:
+    w.cli(["run", "Demo VietQR", "--offline-demo", "--session-id", "flow"])
+
+
+def _flow_reject(w: World) -> None:
+    _flow_run(w)
+    w.cli(["reject", "flow", "--reason", "huy"])
+
+
+def _flow_evaluate(w: World) -> None:
+    (w.root / "payload.json").write_text(_intake_payload(), encoding="utf-8")
+    w.cli(["evaluate", str(w.root / "payload.json"), "--session-id", "flow"])
+
+
+def _flow_task(w: World) -> None:
+    w.session("flow")
+    for args in (["task", "init", "flow"], ["task", "start", "flow", "TASK-01"],
+                 ["task", "done", "flow", "TASK-01", "--evidence", "pytest ok"],
+                 ["task", "block", "flow", "TASK-02", "--reason", "cho"]):
+        w.cli([*args, "--json"])
+
+
+def _flow_cr(w: World) -> None:
+    w.session("flow")
+    w.cli(["task", "init", "flow", "--json"])
+    for args in (["cr", "create", "--title", "t", "--desc", "d", "--session-id", "flow", "--door", "type_2",
+                  "--affects", "TASK-02"],
+                 ["cr", "assess", "CR-001", "--impact", "api"], ["cr", "approve", "CR-001", "--reason", "ok"],
+                 ["cr", "apply", "CR-001"],
+                 ["bug", "create", "--title", "b", "--desc", "d", "--session-id", "flow", "--severity", "HIGH"]):
+        w.cli([*args, "--json"])
+
+
+def _flow_break(w: World) -> None:
+    w.session("flow")
+    w.cli(["break", w.code_file(), "--session-id", "flow", "--json"])
+
+
+def _flow_verify_tests(w: World) -> None:
+    w.session("flow")
+    patch_verify_tests_signer(w.monkeypatch, w.root / "keyhome")
+    (w.root / "suite").mkdir()
+    (w.root / "suite" / "test_a.py").write_text("def test_a():\n    assert True\n", encoding="utf-8")
+    w.cli(["verify-tests", "snapshot", "suite", "--session-id", "flow"])
+    w.cli(["verify-tests", "verify", "suite", "--session-id", "flow"])
+
+
+def _mcp(w: World) -> LunaMCPService:
+    return LunaMCPService(workspace_root=w.root, sessions_dir=w.root / "sessions", tickets_dir=w.root / "tickets")
+
+
+def _flow_mcp(w: World) -> None:
+    service = _mcp(w)
+    service.evaluate_intake(_intake_payload(3.0), session_id="flow")
+    w.session("flow-2")
+    service.task_update("flow-2", "init")
+    service.task_update("flow-2", "start", task_id="TASK-01")
+    service.ticket_manage("cr", "create", title="t", description="d", session_id="flow-2", door_type="type_2")
+
+
+SESSION_FLOWS: dict[str, Callable[[World], None]] = {
+    "run --offline-demo": _flow_run,
+    "reject": _flow_reject,
+    "evaluate": _flow_evaluate,
+    "task": _flow_task,
+    "cr and bug": _flow_cr,
+    "break --session-id": _flow_break,
+    "verify-tests --session-id": _flow_verify_tests,
+    "mcp tools": _flow_mcp,
+}
+
+
+#: What each flow must have written, so a command that failed silently cannot pass on a seeded file.
+FLOW_WROTE: dict[str, Callable[[dict[str, dict]], bool]] = {
+    "run --offline-demo": lambda s: s["flow"]["status"] == "hitl_pending",
+    "reject": lambda s: s["flow"]["status"] == "cancelled",
+    "evaluate": lambda s: "intake_analysis" in s["flow"]["artifacts"],
+    "task": lambda s: s["flow"]["task_executions"]["TASK-01"]["status"] == "DONE",
+    "cr and bug": lambda s: s["flow"].get("ticket_id") == "CR-001" and s["flow"]["spec_version"] != "1.0",
+    "break --session-id": lambda s: "breaker_report" in s["flow"]["artifacts"],
+    "verify-tests --session-id": lambda s: "baseline_test_signature" in s["flow"]["artifacts"],
+    "mcp tools": lambda s: "intake_analysis" in s["flow"]["artifacts"] and "TASK-01" in s["flow-2"]["task_executions"],
+}
+
+
+def _assert_valid_session_file(path: Path) -> None:
+    """A session file is valid by the published schema: it parses with the model that generated the schema,
+    dumps back to the same document, carries the current schema version and has no key the schema lacks."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    published = build_schema_documents()[SESSION_FILE]
+    assert set(raw) <= set(published["properties"]), sorted(set(raw) - set(published["properties"]))
+    assert set(published.get("required", [])) <= set(raw)
+    assert raw[SESSION_VERSION_KEY] == published[SCHEMA_VERSION_KEY] == CURRENT_SCHEMA_VERSION
+    parsed = SessionState.model_validate(raw)
+    assert parsed.model_dump(mode="json") == raw, path.name
+
+
+@pytest.mark.parametrize("flow", list(SESSION_FLOWS), ids=list(SESSION_FLOWS))
+def test_session_files_written_by_store_validate_against_session_schema(world: World, flow: str) -> None:
+    """29.3: every flow that writes a session leaves files that are valid by the Session_State schema."""
+    SESSION_FLOWS[flow](world)
+    files = sorted((world.root / "sessions").glob("*.json"))
+    assert files, f"{flow} wrote no session file"
+    for path in files:
+        _assert_valid_session_file(path)
+    written = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in files}
+    assert set(FLOW_WROTE) == set(SESSION_FLOWS)
+    assert FLOW_WROTE[flow](written), f"{flow} did not write what it should: {sorted(written)}"
+
+
+@pytest.mark.parametrize("path", sorted(FIXTURES_V030.glob("*.json")), ids=lambda p: p.stem)
+def test_v030_session_files_after_migration_validate_against_session_schema(world: World, path: Path) -> None:
+    """29.3: a session file written by Luna v0.3.0, loaded (migrated) and saved again, is valid by the schema."""
+    sessions = world.root / "sessions"
+    sessions.mkdir(parents=True, exist_ok=True)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert SESSION_VERSION_KEY not in raw, "the fixture is a v0.3.0 file"
+    stored = sessions / f"{raw['session_id']}.json"  # Session_Store names a file after its session id
+    stored.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    storage = SessionStorage(sessions)
+    session = storage.load(raw["session_id"])
+    storage.save(session)
+    _assert_valid_session_file(stored)
