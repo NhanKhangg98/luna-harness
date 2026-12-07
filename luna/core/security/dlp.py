@@ -46,7 +46,16 @@ class ZeroTrustDLP:
         "AWS_KEY_ID": re.compile(r"\b(?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}\b"),
         "BEARER_TOKEN": re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*"),
         "URL_SECRET_PARAM": re.compile(r"(?i)([?&](?:key|api_key|apikey|token|access_token)=)([^&\s'\"]+)"),
-        "PRIVATE_KEY": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |)PRIVATE KEY-----"),
+        # BL-13: unbounded `[\s\S]*?` made the time quadratic on text that repeats the BEGIN header without an
+        # END (80k chars: 1.1 s, 160k: 4.0 s). The lazy body now stops at the END marker or, without consuming
+        # it, right before the next `-----BEGIN `, so a header costs only the distance to the next header. A key
+        # cut off before its END is still redacted when another block follows it. The body is also bounded at
+        # 16384 characters (a 16384-bit PEM RSA key is about 12.9k); trade-off: a longer body is not matched.
+        "PRIVATE_KEY": re.compile(
+            r"-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----"
+            r"[\s\S]{0,16384}?"
+            r"(?:-----END (?:RSA |EC |OPENSSH |)PRIVATE KEY-----|(?=-----BEGIN ))"
+        ),
 
         # PII (Personally Identifiable Information)
         # Each part is bounded by its RFC 5321 / DNS limit (local 64, domain 253, label 63). Unbounded
