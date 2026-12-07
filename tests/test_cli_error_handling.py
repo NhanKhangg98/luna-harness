@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 import luna.cli
 from luna.adapters.cli.errors import run_with_error_boundary, wrap_luna_errors
+from luna.adapters.cli.messages import specific_message
 from luna.core.errors import InternalError, LunaError, SessionSchemaInvalidError
 from tests.test_errors import CLASSES
 
@@ -47,11 +48,19 @@ def _app_raising(exc: BaseException, *, flag: str = "json_output") -> typer.Type
 @pytest.mark.parametrize("cls", CLASSES, ids=[c.__name__ for c in CLASSES])
 def test_domain_error_prints_code_and_follows_exit_contract(cls: type[LunaError]) -> None:
     """Every catalog error exits 1 and prints its own code, once, in text mode."""
-    result = CliRunner().invoke(_app_raising(cls(f"{cls.code}: text of the error")), ["boom"])
+    # cũ -> mới (task 31.2): cũ the console printed the English message; mới it prints a Vietnamese lead for the code
+    # followed by the English message as "Chi tiết" (or a dedicated Vietnamese sentence), wrapped by Rich at 80 columns.
+    err = cls(f"{cls.code}: text of the error")
+    result = CliRunner().invoke(_app_raising(err), ["boom"])
     assert result.exit_code == 1, result.stdout
     assert cls.code in result.stdout
     assert result.stdout.count(cls.code) == 1, "the code is printed once, not as prefix and again as code"
-    assert "text of the error" in result.stdout
+    shown = " ".join(result.stdout.split())
+    dedicated = specific_message(err)
+    if dedicated is None:
+        assert "text of the error" in shown
+    else:
+        assert " ".join(dedicated.split()) in shown
 
 
 def test_exit_code_contract_success_is_zero_and_typer_exits_pass_through() -> None:

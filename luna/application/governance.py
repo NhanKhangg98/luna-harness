@@ -436,11 +436,11 @@ class GovernanceService:
         session = self.session_storage.get(session_id)
         if not session:
             raise LinkedSessionNotFoundError(
-                f"Không tìm thấy phiên '{session_id}'.", details={"session_id": session_id}
+                f"Session '{session_id}' was not found.", details={"session_id": session_id}
             )
         if session.status != PipelineStatus.HITL_PENDING or not session.pending_checkpoint:
             raise InvalidInputError(
-                f"Phiên '{session_id}' không ở trạng thái HITL_PENDING (hiện tại: {session.status.value})."
+                f"Session '{session_id}' is not in HITL_PENDING (current: {session.status.value})."
             )
         return session, session.pending_checkpoint.model_dump(mode="json")
 

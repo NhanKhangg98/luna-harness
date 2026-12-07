@@ -16,6 +16,13 @@ import typer
 from luna.adapters.approval import wiring
 from luna.adapters.cli.approval_flow import print_approval_request
 from luna.adapters.cli.console import console
+from luna.adapters.cli.messages import (
+    REASON_TTL_ABOVE_MAX,
+    REASON_TTL_INVALID,
+    REASON_TTL_NOT_POSITIVE,
+    display_message,
+)
+from luna.core.errors import InvalidInputError, LunaError
 from luna.core.ports.approver import ApproverUnavailableError, encode_token
 from luna.core.security.approval_requests import (
     cr_approval_request,
@@ -41,12 +48,17 @@ def parse_ttl(raw: str) -> int:
     """`24h`, `90m`, `3600s`, `2d` or a bare number of seconds."""
     match = _TTL_PATTERN.match(raw or "")
     if not match:
-        raise ValueError(f"TTL không hợp lệ: '{raw}'. Ví dụ hợp lệ: 24h, 90m, 3600s, 2d.")
+        raise InvalidInputError(
+            f"Invalid TTL: '{raw}'. Valid examples: 24h, 90m, 3600s, 2d.",
+            details={"reason": REASON_TTL_INVALID, "value": raw},
+        )
     seconds = int(match.group(1)) * _TTL_UNITS[match.group(2).lower()]
     if seconds <= 0:
-        raise ValueError("TTL phải lớn hơn 0.")
+        raise InvalidInputError("TTL must be greater than 0.", details={"reason": REASON_TTL_NOT_POSITIVE})
     if seconds > MAX_PRESIGN_TTL_SECONDS:
-        raise ValueError("TTL vượt trần 168 giờ (7 ngày).")
+        raise InvalidInputError(
+            "TTL exceeds the 168 hour (7 day) ceiling.", details={"reason": REASON_TTL_ABOVE_MAX}
+        )
     return seconds
 
 
@@ -133,7 +145,7 @@ def approver_presign(
     try:
         ttl_seconds = parse_ttl(ttl)
     except ValueError as err:
-        _fail(str(err))
+        _fail(display_message(err) if isinstance(err, LunaError) else str(err))
     kind_clean = kind.strip().lower()
     if kind_clean == "cr":
         try:

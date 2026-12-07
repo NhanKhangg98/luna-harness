@@ -216,7 +216,7 @@ def doctor() -> None:  # listed in complexity-baseline.json
     tier_profile = settings.luna_tier_profile
     active_tiers = ModelTierRegistry.get_active_tiers(profile=tier_profile)
     tier_summary = ", ".join(f"{r}={cfg['model']}" for r, cfg in active_tiers.items())
-    console.print(f"  ℹ️ [cyan]Model Tier Profile ({tier_profile}):[/cyan] {tier_summary}")
+    console.print(f"  ℹ️ [cyan]Hồ sơ tầng model ({tier_profile}):[/cyan] {tier_summary}")
 
     # 3. Check Antigravity Bridge file realistically (no hardcoded green check!)
     bridge_path = settings.luna_bridge_file
@@ -249,17 +249,17 @@ def doctor() -> None:  # listed in complexity-baseline.json
     try:
         runtime = resolve_sandbox_runtime(sandbox_mode, settings=settings)
         if runtime.mode_name == "docker-sandbox" and not docker_ok:
-            console.print("  ❌ [red]Execution Sandbox:[/red] LUNA_SANDBOX_MODE=docker nhưng Docker daemon không khả dụng (fail-closed)")
+            console.print("  ❌ [red]Sandbox thực thi:[/red] LUNA_SANDBOX_MODE=docker nhưng Docker daemon không khả dụng (fail-closed)")
             critical_failures.append("Docker unavailable for docker sandbox mode")
         else:
             docker_note = "Docker sẵn sàng" if docker_ok else "Docker chưa bật (dùng local-hardened cho nội bộ)"
-            console.print(f"  ✅ [green]Execution Sandbox:[/green] mode={runtime.mode_name} ({docker_note})")
+            console.print(f"  ✅ [green]Sandbox thực thi:[/green] chế độ={runtime.mode_name} ({docker_note})")
     except ValueError as err:
-        console.print(f"  ❌ [red]Execution Sandbox:[/red] {err}")
+        console.print(f"  ❌ [red]Sandbox thực thi:[/red] {err}")
         critical_failures.append(str(err))
 
     # 7. Check Python Runtime
-    console.print(f"  ✅ [green]Python Runtime:[/green] {sys.version.split()[0]}")
+    console.print(f"  ✅ [green]Môi trường Python:[/green] {sys.version.split()[0]}")
 
     _print_settings(settings)
 
@@ -762,7 +762,7 @@ def show(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
     console.print(f"  • Cập nhật: [dim]{session.updated_at.isoformat()}[/dim]")
 
     if session.gate_results:
-        console.print("\n[bold]Quality Gates:[/bold]")
+        console.print("\n[bold]Cổng chất lượng:[/bold]")
         for gate_name, gate_info in session.gate_results.items():
             console.print(f"  • {gate_name}: {gate_info.model_dump(mode='json')}")
 
@@ -788,9 +788,9 @@ def show(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
         console.print(ReworkCircuitBreaker.summarize_debate(rounds))
 
     if tel_summary:
-        console.print("\n[bold cyan]📊 Telemetry (Token Usage & Estimated Cost):[/bold cyan]")
+        console.print("\n[bold cyan]📊 Telemetry (token đã dùng và chi phí ước tính):[/bold cyan]")
         console.print(f"  • {_format_telemetry_line(tel_summary)}")
-        console.print(f"  • Models: {', '.join(tel_summary['models']) or '-'} | Avg latency: {tel_summary['avg_latency_ms']}ms")
+        console.print(f"  • Model: {', '.join(tel_summary['models']) or '-'} | Độ trễ trung bình: {tel_summary['avg_latency_ms']}ms")
 
     if events:
         console.print(f"\n[bold]Sự kiện đã ghi ({len(events)} events):[/bold]")

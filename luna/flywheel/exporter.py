@@ -28,7 +28,7 @@ class DatasetExporter:
     ) -> DatasetManifest:
         """Splits samples into train/eval sets and exports into JSONL format."""
         if not samples:
-            raise ValueError("Không có golden sample nào để export. Hãy chạy harvest trước.")
+            raise ValueError("There is no golden sample to export. Run harvest first.")
 
         # Deterministic shuffle for reproducible split
         shuffled = list(samples)

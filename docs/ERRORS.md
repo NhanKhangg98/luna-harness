@@ -7,7 +7,7 @@ không theo chuỗi thông điệp. Nguồn duy nhất là các lớp con của 
 
 Cách một lỗi tới người dùng:
 
-- CLI in `❌ <MÃ>: <thông điệp>` và thoát với mã 1. Với `--json`, in `{"ok": false, "error": {"code", "message", "details"}}`.
+- CLI in `❌ <MÃ>: <thông điệp tiếng Việt>` và thoát với mã 1 (`luna/adapters/cli/messages.py`: một câu riêng cho lỗi có câu riêng, còn lại là câu dẫn tiếng Việt theo mã kèm `Chi tiết:` và thông điệp tiếng Anh của exception). Với `--json`, in `{"ok": false, "error": {"code", "message", "details"}}`.
 - MCP trả `{"ok": false, "error": {"code", "message", ...details}}`.
 - Một lớp lỗi có thể kế thừa `ValueError` hoặc `RuntimeError` để mã cũ bắt `except ValueError` vẫn chạy. Thông điệp giữ tiền tố `MÃ: ` như cũ.
 - `details` chỉ chứa định danh (id phiên, id ticket, tên trường). Nội dung tệp phiên và nội dung ticket không bao giờ được chép vào lỗi.

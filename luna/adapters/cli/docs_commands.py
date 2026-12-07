@@ -113,7 +113,7 @@ def _print_error(kind: str, detail: str, *, json_output: bool) -> None:
             )
         )
     else:
-        console.print(f"[bold red]🛑 Doc-Sync Error [{kind}]:[/bold red] {detail}")
+        console.print(f"[bold red]🛑 Lỗi Doc-Sync [{kind}]:[/bold red] {detail}")
 
 
 def _print_drifts_table(drifts: list[dict[str, Any]]) -> None:

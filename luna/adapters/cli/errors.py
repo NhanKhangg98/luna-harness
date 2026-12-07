@@ -27,6 +27,7 @@ import click
 import typer
 from rich.markup import escape
 
+from luna.adapters.cli.messages import display_message
 from luna.application.error_codes import to_domain_error
 from luna.core.errors import LunaError
 
@@ -48,9 +49,8 @@ def as_luna_error(exc: BaseException) -> LunaError:
 
 
 def _display_message(err: LunaError) -> str:
-    """The message without a leading `CODE: ` (many messages carry it as a prefix; the code is printed once)."""
-    prefix = f"{err.code}:"
-    return err.message[len(prefix):].lstrip() if err.message.startswith(prefix) else err.message
+    """The Vietnamese text a person reads (`messages.display_message`); the code is printed once next to it."""
+    return display_message(err)
 
 
 def report_luna_error(err: LunaError, *, json_output: bool = False) -> NoReturn:

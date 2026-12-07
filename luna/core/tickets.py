@@ -20,6 +20,7 @@ from filelock import FileLock
 from pydantic import BaseModel, Field, ValidationError
 
 from luna.core.errors import (
+    REASON_CR_NOT_HITL_PENDING,
     CRBlockedByCriticalBugError,
     CRSessionBlockedError,
     HumanApprovalRequiredError,
@@ -659,7 +660,12 @@ class TicketManager:
         if cr.door_type == DoorType.TYPE_1:
             if cr.status != CRStatus.HITL_PENDING:
                 raise InvalidInputError(
-                    f"Type-1 CR '{ticket_id}' must be in HITL_PENDING (run assess first), current status: '{cr.status.value}'."
+                    f"Type-1 CR '{ticket_id}' must be in HITL_PENDING (run assess first), current status: '{cr.status.value}'.",
+                    details={
+                        "reason": REASON_CR_NOT_HITL_PENDING,
+                        "ticket_id": ticket_id,
+                        "status": cr.status.value,
+                    },
                 )
         elif CRStatus.APPROVED not in CR_ALLOWED_TRANSITIONS[cr.status]:
             raise InvalidInputError(

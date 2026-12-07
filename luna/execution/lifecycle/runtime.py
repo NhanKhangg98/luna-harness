@@ -368,8 +368,8 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
     def start(self, config: ServiceConfig) -> ServiceInstance:
         if not self.is_docker_available():
             raise RuntimeError(
-                "DockerSandboxRuntime (fail-closed): LUNA_SANDBOX_MODE=docker được yêu cầu nhưng Docker daemon "
-                "không khả dụng. Từ chối tự động hạ xuống chạy trực tiếp trên host."
+                "DockerSandboxRuntime (fail-closed): LUNA_SANDBOX_MODE=docker was requested but the Docker daemon "
+                "is unavailable. Refusing to silently fall back to running directly on the host."
             )
 
         if not config.port:

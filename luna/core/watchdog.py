@@ -51,8 +51,8 @@ class WatchdogTimer:
     ) -> None:
         if default_timeout_seconds <= 0 and not allow_disable:
             raise ValueError(
-                f"WatchdogTimer fail-closed: timeout phải > 0 (nhận {default_timeout_seconds}). "
-                "Chỉ được tắt bằng allow_disable=True trong unit test."
+                f"WatchdogTimer fail-closed: timeout must be > 0 (got {default_timeout_seconds}). "
+                "It can only be disabled with allow_disable=True in a unit test."
             )
         self.default_timeout_seconds = default_timeout_seconds
         self.allow_disable = allow_disable
@@ -61,8 +61,8 @@ class WatchdogTimer:
         timeout = timeout_seconds if timeout_seconds is not None else self.default_timeout_seconds
         if timeout <= 0 and not self.allow_disable:
             raise ValueError(
-                f"WatchdogTimer fail-closed: timeout phải > 0 (nhận {timeout}). "
-                "Không được âm thầm tắt bảo vệ Watchdog ở production."
+                f"WatchdogTimer fail-closed: timeout must be > 0 (got {timeout}). "
+                "The Watchdog protection must not be silently disabled in production."
             )
         return timeout
 

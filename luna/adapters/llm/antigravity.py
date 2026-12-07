@@ -72,9 +72,9 @@ class AntigravityNativeProvider(BaseLLMProvider):
                 return env_payload
 
             raise RuntimeError(
-                "AntigravityNativeProvider (fail-closed): Không tìm thấy dữ liệu từ bridge "
-                f"({self.bridge_file}) hoặc biến LUNA_NATIVE_RESPONSE.\n"
-                "Hãy thiết lập GEMINI_API_KEY, cung cấp file bridge thật, hoặc truyền cờ --offline-demo để chạy thử."
+                "AntigravityNativeProvider (fail-closed): no data found from the bridge "
+                f"({self.bridge_file}) or the LUNA_NATIVE_RESPONSE variable.\n"
+                "Set GEMINI_API_KEY, provide a real bridge file, or pass --offline-demo for a trial run."
             )
 
         return (
@@ -117,9 +117,9 @@ class AntigravityNativeProvider(BaseLLMProvider):
                     raise RuntimeError(f"Failed to parse LUNA_NATIVE_PAYLOAD against {schema.__name__}: {err}") from err
 
             raise RuntimeError(
-                f"AntigravityNativeProvider (fail-closed): Không có payload cho schema {schema.__name__}.\n"
-                f"Không tự động trả dữ liệu giả. Hãy cung cấp GEMINI_API_KEY, {self.bridge_file}, "
-                "LUNA_NATIVE_PAYLOAD, hoặc chạy tường minh với --offline-demo."
+                f"AntigravityNativeProvider (fail-closed): no payload for schema {schema.__name__}.\n"
+                f"Fake data is never returned automatically. Provide GEMINI_API_KEY, {self.bridge_file}, "
+                "LUNA_NATIVE_PAYLOAD, or run explicitly with --offline-demo."
             )
 
         # The sample payload is chosen by schema class NAME so this adapter imports nothing from
@@ -188,5 +188,5 @@ class AntigravityNativeProvider(BaseLLMProvider):
             )
 
         raise RuntimeError(
-            f"AntigravityNativeProvider: Không tìm thấy demo fixture cho schema {schema.__name__}."
+            f"AntigravityNativeProvider: no demo fixture found for schema {schema.__name__}."
         )

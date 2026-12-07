@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from luna.core.errors import InvalidInputError, WorkspaceAccessDeniedError
+from luna.core.errors import REASON_OUTSIDE_WORKSPACE, InvalidInputError, WorkspaceAccessDeniedError
 from luna.core.security.dlp import ZeroTrustDLP, sanitize_data
 
 URI_SCHEME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
@@ -54,7 +54,12 @@ class WorkspaceGuard:
         resolved = candidate.resolve()
         if not resolved.is_relative_to(self.workspace_root):
             raise WorkspaceAccessDeniedError(
-                f"Access denied (T-03): Path '{user_path}' resolves outside workspace_root '{self.workspace_root}'."
+                f"Access denied (T-03): Path '{user_path}' resolves outside workspace_root '{self.workspace_root}'.",
+                details={
+                    "reason": REASON_OUTSIDE_WORKSPACE,
+                    "path": user_path,
+                    "workspace_root": str(self.workspace_root),
+                },
             )
 
         if must_exist and not resolved.exists():

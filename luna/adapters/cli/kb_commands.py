@@ -117,11 +117,11 @@ def kb_search_command(
 
     console.print(table)
     if pack.revisit_alerts:
-        console.print("[bold yellow]🔔 Revisit Alerts:[/bold yellow]")
+        console.print("[bold yellow]🔔 Cảnh báo cần xem lại:[/bold yellow]")
         for a in pack.revisit_alerts:
             console.print(f"  • {a['title']}: {a['revisit_when']}")
     if pack.stale_warnings:
-        console.print("[bold red]⚠️ Stale Warnings:[/bold red]")
+        console.print("[bold red]⚠️ Cảnh báo dữ liệu cũ:[/bold red]")
         for w in pack.stale_warnings:
             console.print(f"  • {w['title']} ({w['source_uri']}): {w['warning']}")
 
@@ -258,7 +258,7 @@ def kb_add_ref_command(
     if json_out:
         _emit_json({"ok": True, "write_result": res.model_dump(mode="json")})
         return
-    console.print(f"[bold green]✅ External Ref [{res.decision.value}]: {res.unit.id} (Tier 4)[/bold green]")
+    console.print(f"[bold green]✅ Tham chiếu ngoài [{res.decision.value}]: {res.unit.id} (Tier 4)[/bold green]")
 
 
 @kb_app.command("compact")
@@ -297,8 +297,8 @@ def kb_status_command(
         return
 
     console.print(
-        f"[bold cyan]🧠 LUNA KB STATUS[/bold cyan] ({st.db_path}, mode={st.journal_mode})\n"
-        f"  Active: {st.total_active} {st.by_tier}\n"
-        f"  Stale: {st.stale_count} | Superseded: {st.superseded_count} | "
-        f"Archived: {st.archived_count} | Inbox Pending: {st.pending_proposals}"
+        f"[bold cyan]🧠 TRẠNG THÁI LUNA KB[/bold cyan] ({st.db_path}, chế độ={st.journal_mode})\n"
+        f"  Đang hoạt động: {st.total_active} {st.by_tier}\n"
+        f"  Cũ: {st.stale_count} | Bị thay thế: {st.superseded_count} | "
+        f"Lưu trữ: {st.archived_count} | Đề xuất chờ duyệt: {st.pending_proposals}"
     )

@@ -21,6 +21,12 @@ from typing import Any, ClassVar, TypeVar
 
 _T = TypeVar("_T")
 
+# `details["reason"]` values that name one specific failure inside a generic code. The CLI builds its
+# Vietnamese text from them (`luna/adapters/cli/messages.py`); the English message stays the exception text.
+REASON_TASK_DEPENDENCIES_NOT_DONE = "TASK_DEPENDENCIES_NOT_DONE"
+REASON_CR_NOT_HITL_PENDING = "CR_NOT_HITL_PENDING"
+REASON_OUTSIDE_WORKSPACE = "OUTSIDE_WORKSPACE"
+
 
 class LunaError(Exception):
     """Root of Luna domain errors. Carries a stable `code`, a `message` and `details`."""

@@ -28,9 +28,10 @@ from luna.adapters.cli.console import (
     display_tickets_table,
 )
 from luna.adapters.cli.json_output import emit_json
+from luna.adapters.cli.messages import display_message
 from luna.application.error_codes import error_code
 from luna.application.governance import GovernanceService
-from luna.core.errors import HumanApprovalRequiredError, InvalidInputError, LunaError, NotFoundError
+from luna.core.errors import HumanApprovalRequiredError, LunaError
 from luna.core.security.approval_guard import ApprovalGuard
 from luna.core.security.approval_requests import cr_approval_request, cr_is_type1
 from luna.core.tickets import CRStatus
@@ -75,13 +76,8 @@ def _fail(
 
 
 def _message(err: BaseException) -> str:
-    """Vietnamese text for the console; the code is the same in both channels."""
-    if isinstance(err, InvalidInputError) and "allowed" in err.details:
-        allowed = ", ".join(err.details["allowed"])
-        return f"Giá trị {err.details.get('field', '')} không hợp lệ: '{err.details.get('value', '')}'. Hợp lệ: {allowed}."
-    if isinstance(err, NotFoundError) and "ticket_id" in err.details:
-        return f"Không tìm thấy ticket '{err.details['ticket_id']}'."
-    return str(err)
+    """Vietnamese text for the console, built by `messages.display_message`; the code is the same in both channels."""
+    return display_message(err) if isinstance(err, LunaError) else str(err)
 
 
 def _fail_with(err: BaseException, *, json_output: bool) -> NoReturn:
@@ -304,7 +300,7 @@ def cr_show(
     console.print(f"[bold cyan]🔀 {cr.ticket_id}: {cr.title}[/bold cyan]")
     console.print(f"  • Trạng thái: [bold]{cr.status.value}[/bold] | Door: {cr.door_type.value.upper()} | Session: {cr.session_id or '-'}")
     if cr.session_history:
-        console.print(f"  • Session Lineage: [cyan]{' -> '.join(cr.session_history)}[/cyan]")
+        console.print(f"  • Dòng dõi phiên: [cyan]{' -> '.join(cr.session_history)}[/cyan]")
     console.print(f"  • Mô tả: {cr.description}")
     if cr.impact_summary:
         console.print(f"  • Đánh giá tác động: {cr.impact_summary}")

@@ -16,6 +16,7 @@ from typing import Any
 from pydantic import JsonValue
 
 from luna.core.errors import (
+    REASON_TASK_DEPENDENCIES_NOT_DONE,
     InvalidInputError,
     LinkedSessionNotFoundError,
     TaskNotFoundError,
@@ -382,7 +383,12 @@ class TaskTracker:
         if unsatisfied:
             raise InvalidInputError(
                 f"Fail-Closed: Cannot complete task '{clean_tid}' while dependencies "
-                f"[{', '.join(unsatisfied)}] are not DONE."
+                f"[{', '.join(unsatisfied)}] are not DONE.",
+                details={
+                    "reason": REASON_TASK_DEPENDENCIES_NOT_DONE,
+                    "task_id": clean_tid,
+                    "unsatisfied": list(unsatisfied),
+                },
             )
 
         now = datetime.now(UTC)
