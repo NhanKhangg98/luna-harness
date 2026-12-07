@@ -129,3 +129,13 @@ def test_docs_state_break_rule_count_matching_catalog() -> None:
         text = _read(path)
         assert f"bộ {count} rule so khớp mẫu" in text, path.name
         assert "regex" in text and "RULE_CATALOG" in text, path.name
+
+def test_docs_state_language_convention() -> None:
+    """25.7: README states the language convention of criteria 25.4 and 25.6."""
+    text = _read(README)
+    start = text.index("## 🗣️ Quy Ước Ngôn Ngữ")
+    section = text[start : text.index("\n---", start)]
+    assert "Tiếng Việt" in section and "thông điệp hiển thị cho người dùng" in section
+    assert "Tiếng Anh" in section
+    for item in ("log", "thông điệp exception", "mã lỗi", "khoá JSON"):
+        assert item in section, item

@@ -17,6 +17,14 @@
 
 ---
 
+## 🗣️ Quy Ước Ngôn Ngữ
+
+- **Tiếng Việt:** mọi thông điệp hiển thị cho người dùng, kể cả lỗi (đầu ra của `luna ...` trên terminal).
+- **Tiếng Anh:** log, thông điệp exception, mã lỗi (ví dụ `HUMAN_APPROVAL_REQUIRED`) và khoá JSON. Script, CI và agent xử lý theo mã và khoá, không theo câu chữ.
+- Câu tiếng Việt trên terminal được dựng từ mã lỗi và `details` (`luna/adapters/cli/messages.py`). Lỗi chưa có câu riêng in một câu dẫn tiếng Việt theo mã, rồi `Chi tiết:` kèm thông điệp tiếng Anh của exception.
+
+---
+
 ## 🧭 Trạng Thái Thực Tế (`v0.3.0`) — Minh Bạch Mã Nguồn vs Lộ Trình
 
 | Nhóm Năng Lực | Trạng Thái Thực Tế | Ghi Chú |
