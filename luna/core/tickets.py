@@ -857,7 +857,12 @@ class TicketManager:
         self._emit(
             EventType.TICKET_TRANSITIONED,
             cr,
-            {"from_status": prev_status.value, "to_status": cr.status.value, "spec_version": cr.spec_version},
+            {
+                "from_status": prev_status.value,
+                "to_status": cr.status.value,
+                "spec_version": cr.spec_version,
+                "approval_channel": cr.approval_channel,
+            },
         )
         return cr
 
