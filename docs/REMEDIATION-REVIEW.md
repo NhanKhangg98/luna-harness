@@ -200,4 +200,4 @@ Chưa kiểm được:
 
 Còn mở, theo dõi sau khi vào `main`:
 - **OD-3 giấy phép (tiêu chí 17.4, BL-14) — Đã chốt (2026-12-08):** Owner chọn Phương án B — gỡ badge `License: MIT` khỏi `README.md` (giữ toàn quyền mặc định, chưa gắn tệp `LICENSE`).
-- Backlog chưa làm: BL-02 đến BL-08, BL-13, BL-17, BL-18, BL-21.
+- Backlog chưa làm: BL-02 đến BL-06, BL-08, BL-13, BL-17, BL-18, BL-21 (BL-07 đã sửa ở task 18.3).
