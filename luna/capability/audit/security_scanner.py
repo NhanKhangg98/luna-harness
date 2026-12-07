@@ -31,7 +31,7 @@ class SecurityScanner:
     def __init__(self) -> None:
         self.dependency_audit = DependencyRegistryAudit()
 
-    def scan_code(  # noqa: PLR0912  # listed in complexity-baseline.json
+    def scan_code(  # listed in complexity-baseline.json
         self,
         code_str: str,
         license_spdx: str = "MIT",
@@ -61,23 +61,23 @@ class SecurityScanner:
                 )
             )
 
-        # 2. Secret & Token Scanner
-        lines = code_str.splitlines()
-        for idx, line in enumerate(lines, start=1):
-            for pattern, rule_id, desc in self.SECRET_PATTERNS:
-                if pattern.search(line):
-                    findings.append(
-                        SecurityFinding(
-                            rule_id=rule_id,
-                            severity="CRITICAL",
-                            description=desc,
-                            file_path=file_name,
-                            line_number=idx,
-                            snippet=line[:60].strip(),
-                        )
-                    )
+        # 2. Every SASTScanner rule (secrets, credentials, SQL/command injection, deserialization, weak hash):
+        # the same rules and severities as `luna break` (M-03, BL-20). Before, this scanner kept its own copy and
+        # rated `os.system(x)` HIGH, so code that `luna break` fails as CRITICAL was admitted to the registry.
+        sast_findings = SASTScanner.scan_source(code_str, file_name)
+        findings.extend(
+            SecurityFinding(
+                rule_id=f.rule_id,
+                severity=f.severity,
+                description=f.description,
+                file_path=f.file_path,
+                line_number=f.line_number,
+                snippet=f.snippet,
+            )
+            for f in sast_findings
+        )
 
-        # 3. AST Dangerous Call Scanner
+        # 3. Calls only this scanner checks (eval/exec). A syntax error is already a SAST finding.
         try:
             tree = ast.parse(code_str)
             for node in ast.walk(tree):
@@ -99,32 +99,8 @@ class SecurityScanner:
                                 line_number=getattr(node, "lineno", 0),
                             )
                         )
-
-                    # Check os.system(...) or subprocess with shell=True
-                    if (
-                        isinstance(node.func, ast.Attribute)
-                        and node.func.attr == "system"
-                        and isinstance(node.func.value, ast.Name)
-                        and node.func.value.id == "os"
-                    ):
-                        findings.append(
-                            SecurityFinding(
-                                rule_id="SEC-03",
-                                severity="HIGH",
-                                description="Gọi os.system() trực tiếp thay vì bọc sandbox hoặc an toàn",
-                                file_path=file_name,
-                                line_number=getattr(node, "lineno", 0),
-                            )
-                        )
         except SyntaxError:
-            findings.append(
-                SecurityFinding(
-                    rule_id="PARSE-ERR",
-                    severity="HIGH",
-                    description="Mã nguồn không thể phân tích cú pháp Python (Syntax Error)",
-                    file_path=file_name,
-                )
-            )
+            pass  # reported by SASTScanner as LUNA-SAST-SYNTAX-ERROR
 
         # 4. Dependency & Slopsquatting Audit (Q-04)
         imports = self.dependency_audit.extract_imports_from_code(code_str)

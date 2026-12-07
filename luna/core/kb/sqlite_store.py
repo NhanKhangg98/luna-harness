@@ -138,6 +138,7 @@ class SQLiteKBStore(BaseKBStore):
         self._conn = self._open_and_verify()
 
     def _open_and_verify(self) -> sqlite3.Connection:
+        conn: sqlite3.Connection | None = None
         try:
             conn = sqlite3.connect(
                 str(self.db_path),
@@ -156,6 +157,8 @@ class SQLiteKBStore(BaseKBStore):
             conn.commit()
             return conn
         except sqlite3.DatabaseError as exc:
+            if conn is not None:
+                conn.close()  # BL-22: a file that is not a database left the connection open until GC
             raise KBDatabaseCorruptError(f"KB_DB_CORRUPT: Failed to open SQLite KB at {self.db_path}: {exc}") from exc
 
     def __enter__(self) -> SQLiteKBStore:

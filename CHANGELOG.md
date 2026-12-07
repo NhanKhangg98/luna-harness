@@ -13,6 +13,7 @@ Ghi các thay đổi hành vi mà người dùng CLI, MCP, script/CI và ngườ
 
 ### Cho người dùng CLI
 
+- **Sửa lỗ hổng kiểm soát (BL-20):** `luna register-capability` chạy đủ luật của `luna break` (SASTScanner) với cùng mức nghiêm trọng. Trước đây nó có bộ luật riêng, chấm `os.system(x)` là HIGH (WARN) nên đăng ký mã mà `luna break` báo CRITICAL/FAIL; nay mã đó bị từ chối (`SECURITY_AUDIT_FAILED`). Mã quy tắc trong `findings` đổi theo SASTScanner (`LUNA-SAST-*`, thay cho `SEC-03` và `PARSE-ERR`); `SEC-02` (eval/exec) giữ nguyên. Điểm có thể thấp hơn vì SASTScanner thêm luật (ví dụ băm yếu MEDIUM). Capability đã đăng ký trước không bị kiểm lại.
 - **Duyệt Type-1 cần chữ ký của người duyệt** (Đợt A): `luna approve`, `luna cr approve`, vòng `luna run -i` đòi credential (passphrase trên console hoặc `--approval-token`), thay cho kiểm TTY. Thêm nhóm lệnh `luna approver keygen|register|show|presign`. `--actor` và `--human-signoff` chỉ là trường tự khai. MCP không bao giờ duyệt được Type-1.
 - **Banner chỉ ở `doctor`, `run` và `version`**; cờ toàn cục `luna --quiet` (`-q`) bỏ banner (Đợt D, 25.1 đến 25.3). Lệnh `run` in banner sau khi chọn được nhà cung cấp model.
 - **Thông điệp lỗi trên terminal bằng tiếng Việt** (Đợt D, 25.4 đến 25.6): câu riêng cho các lỗi quen thuộc, còn lại là câu dẫn tiếng Việt theo mã rồi `Chi tiết:` kèm thông điệp tiếng Anh. Mã lỗi, log, thông điệp exception và khoá JSON giữ tiếng Anh.
