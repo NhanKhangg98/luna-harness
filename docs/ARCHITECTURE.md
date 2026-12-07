@@ -1,11 +1,11 @@
 # 🏛️ LUNA-HARNESS — Tài Liệu Kiến Trúc Tổng Thể
 
-> **Mã Kiến Trúc:** `LUNA-ARCH-V3` (Đồng bộ thực tế mã nguồn `v0.3.0`)  
+> **Mã Kiến Trúc:** `LUNA-ARCH-V3` (Đồng bộ thực tế mã nguồn `v0.4.0`)  
 > **Nguyên Tắc Cốt Lõi:** Hexagonal Architecture (Ports & Adapters) · Event-Driven · Computational Determinism · Fail-Closed Infrastructure
 
 ---
 
-## 1. Bức Tranh Tổng Thể 4 Tầng (Thực Tế Mã Nguồn `v0.3.0`)
+## 1. Bức Tranh Tổng Thể 4 Tầng (`v0.3.0`; thành phần thêm ở `v0.4.0` xem mục 2.6)
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -58,7 +58,7 @@
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-> **Ghi chú minh bạch về các pha chưa xây trong `v0.3.0`:**
+> **Ghi chú minh bạch về các pha chưa xây (vẫn đúng ở `v0.4.0`):**
 > Các pha `b3_design`, `b5_build` (Builder Agent sinh code tự động), `b6_verify`, `b7_release` hiện mới là trạng thái enum định hướng trong `PhaseName`. Định vị `v0.3.0` tập trung làm **lớp Governance + Verification + Bounded Rework + Ticket/Task Control Plane** cắm vào Antigravity / Claude Code / Cursor / AWS AI-DLC qua CLI (`--json`) và MCP (`stdio`).
 
 ---
@@ -83,10 +83,22 @@ Mọi hành động trong Harness đều phát sự kiện kiểu mạnh (Pydant
 - Tương lai chuyển sang server nội bộ (vLLM / Ollama on-premise) chỉ bằng đổi biến môi trường sang `OpenAICompatibleProvider` mà không sửa code nghiệp vụ.
 
 
+### 2.6. Thành Phần Thêm Ở `v0.4.0` (Remediation Đợt A–D)
+Sơ đồ ở mục 1 vẽ `v0.3.0`. Các thành phần dưới đây được thêm hoặc đổi ở `v0.4.0`; lý do và bằng chứng từng mục ở [REMEDIATION-REVIEW.md](REMEDIATION-REVIEW.md).
+- **Duyệt Type-1:** `ApprovalGuard` (`luna/core/security/approval_guard.py`) là cổng duy nhất cho mọi đường duyệt Type-1 (CLI `approve`, `cr approve`, `run -i`; MCP luôn bị từ chối). Guard chỉ kiểm chữ ký qua `Approver` port (`luna/core/ports/approver.py`); adapter mặc định `SigningKeyApprover` (`luna/adapters/approval/signing_key.py`): khoá Ed25519 bọc bằng passphrase gõ trên console, hoặc Presigned_Approval_Token cho CI. Baseline của `luna verify-tests` được ký bằng cùng cơ chế.
+- **Tầng ứng dụng:** `luna/application/` (`GovernanceService`, `IntakeService`, `VerificationService`, `container.py` dựng kho một lần). CLI và MCP gọi cùng lớp này, nên một thao tác cho cùng kết quả ở hai kênh.
+- **Cấu hình:** `LunaSettings` (`luna/settings.py`) khai báo mọi biến môi trường, nạp một lần ở điểm khởi tạo và truyền xuống; `luna/core` không đọc env.
+- **Port model:** `BaseLLMProvider` ở `luna/core/ports/llm.py`. Ba import contract (import-linter, chạy trong CI): `luna.core` không import package luna nào; `phases`/`agents` không import `adapters`; `adapters` không import `agents`.
+- **Session_State:** model có kiểu (`luna/core/session_models.py`), `schema_version` + bảng migration (`luna/core/session_migrations.py`), `revision` cho so-rồi-ghi (`CONCURRENT_MODIFICATION`). Mỗi lần `SessionStorage.save` ghi event `SESSION_STATE_CHANGED` vào Event_Log (sink bắt buộc).
+- **Lỗi:** mọi lỗi miền là lớp con của `LunaError` (`luna/core/errors.py`) với mã ổn định ([ERRORS.md](ERRORS.md)); CLI có một điểm bắt lỗi chung (`luna/adapters/cli/errors.py`), MCP dùng cùng quy tắc.
+- **Đầu ra cho máy:** mọi lệnh có `--json` in từ một model (`luna/adapters/cli/output_models.py`); `luna schema` công bố JSON Schema ở `schemas/` (kể cả Session_State).
+- **Đầu ra cho người:** chữ trên terminal tiếng Việt dựng từ mã lỗi và `details` (`luna/adapters/cli/messages.py`); log, exception, mã lỗi, khoá JSON tiếng Anh.
+- **Registry capability:** `SecurityScanner` chạy đủ luật và ngưỡng của `SASTScanner` (`luna break`), cộng kiểm eval/exec và giấy phép.
+- **Tích hợp IDE:** `ide-assets/` (hook Claude Code/Kiro qua `hooks/luna_gate.py`, `mcp.json` cho Claude Code/Kiro/Cursor).
 ### 2.4. Sự Thật Mã Nguồn Đồng Bộ Tự Động (Doc-Sync)
 - **Phiên bản:**
 <!-- LUNA:SYNC:START id=version -->
-`v0.3.0`
+`v0.4.0`
 <!-- LUNA:SYNC:END id=version -->
 - **Danh sách `EventType` (`luna/core/events.py`):**
 <!-- LUNA:SYNC:START id=event-types -->

@@ -2,7 +2,9 @@
 
 Ghi các thay đổi hành vi mà người dùng CLI, MCP, script/CI và người dùng Luna như thư viện cần biết khi cập nhật. Trạng thái hiện tại của sản phẩm nằm ở [README.md](README.md); mã lỗi ở [docs/ERRORS.md](docs/ERRORS.md).
 
-## Chưa phát hành (loạt sửa theo spec `luna-harness-remediation`, Đợt A đến D)
+## 0.4.0 — 2026-12-07 (loạt sửa theo spec `luna-harness-remediation`, Đợt A đến D)
+
+Ngày là ngày cắt nhánh `release/remediation-a-d`; sửa lại nếu ngày merge vào `main` khác. Hồ sơ review: [docs/REMEDIATION-REVIEW.md](docs/REMEDIATION-REVIEW.md); spec và quyết định: [docs/remediation/](docs/remediation/).
 
 ### Cho người dùng thư viện (import Luna trong mã của bạn)
 

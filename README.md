@@ -1,4 +1,4 @@
-# 🌙 LUNA-HARNESS (`v0.3.0`)
+# 🌙 LUNA-HARNESS (`v0.4.0`)
 > **Lukas Native AI Harness** — Lớp Điều Phối & Kiểm Soát Chất Lượng Tất Định (*Headless Deterministic Governance, Verification & Bounded Rework Control Plane*) cho quy trình phát triển phần mềm AI-Native.
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
@@ -25,7 +25,7 @@
 
 ---
 
-## 🧭 Trạng Thái Thực Tế (`v0.3.0`) — Minh Bạch Mã Nguồn vs Lộ Trình
+## 🧭 Trạng Thái Thực Tế (`v0.4.0`) — Minh Bạch Mã Nguồn vs Lộ Trình
 
 | Nhóm Năng Lực | Trạng Thái Thực Tế | Ghi Chú |
 |---|---|---|
@@ -37,7 +37,7 @@
 | **Golden Data Flywheel & LoRA Fine-Tuning (`harvest-golden`, `export-dataset`, `benchmark`)** | ❄️ **Tạm đóng băng (Experimental)** | Tránh Model Collapse cho tới khi đủ phiên chạy thật có bằng chứng thực thi (`breaker_report`/`live_execution_report`). |
 | **Benchmark ngoài repo (P0 A/B), `TaskProfileRouter` auto-wiring, chạy song song QA/RedTeam/SAST, `b5_build` Agent** | 🚧 **Backlog `v0.3.1 / v0.4`** | Chưa nằm trong pipeline hiện tại (xem [docs/ROADMAP.md](docs/ROADMAP.md)). |
 
-Mỗi lỗi miền có một mã ổn định để script, CI và agent xử lý theo mã: xem [docs/ERRORS.md](docs/ERRORS.md). Thay đổi hành vi giữa các bản (kể cả cho người dùng Luna như thư viện): [CHANGELOG.md](CHANGELOG.md).
+Mỗi lỗi miền có một mã ổn định để script, CI và agent xử lý theo mã: xem [docs/ERRORS.md](docs/ERRORS.md). Thay đổi hành vi giữa các bản (kể cả cho người dùng Luna như thư viện): [CHANGELOG.md](CHANGELOG.md). Bản `v0.4.0` là loạt sửa Đợt A đến D: từng yêu cầu đã sửa gì, đạt được gì, còn gì ở [docs/REMEDIATION-REVIEW.md](docs/REMEDIATION-REVIEW.md).
 
 ### 🔏 Cơ chế duyệt Type-1 và giới hạn của nó
 
@@ -185,7 +185,7 @@ python -m pytest --cov=luna
 
 - **Phiên bản hiện tại:**
 <!-- LUNA:SYNC:START id=version -->
-`v0.3.0`
+`v0.4.0`
 <!-- LUNA:SYNC:END id=version -->
 - **MCP Tools (`luna mcp serve`):**
 <!-- LUNA:SYNC:START id=mcp-tools -->

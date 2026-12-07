@@ -11,7 +11,7 @@
 
 ---
 
-## 🚀 Trạng Thái Thực Tế & Lộ Trình Kỹ Thuật (Cập Nhật v0.3.0)
+## 🚀 Trạng Thái Thực Tế & Lộ Trình Kỹ Thuật (Cập Nhật v0.4.0)
 
 > **Định vị chiến lược (Option C → B):** Tập trung đưa `luna-harness` trở thành **Headless Deterministic Governance, Verification & Bounded Rework Control Plane** có thể cắm trực tiếp vào Antigravity, Claude Code, Cursor hoặc AWS AI-DLC.
 
@@ -57,9 +57,17 @@
 * [x] **CR / Bug Ticket Lifecycle (`luna/core/tickets.py`, `luna cr`, `luna bug`):** Tách `.luna/tickets/` ghi nguyên tử (`filelock`), máy trạng thái tất định, Type-1 CR bắt buộc `HITL_PENDING`, đóng BUG bắt buộc có `--evidence` (`R-03`, `R-05`, `L-04`).
 * [x] **`PlanTask` Execution Tracker (`luna/core/tasks.py`, `luna task`):** Cưỡng chế DAG (phát hiện chu trình & dependency thiếu) + bắt buộc `--evidence` trước khi `DONE` (`Q-06`, `Q-09`), tích hợp `luna show` & `--json` (`T-05`).
 * [x] **M-06 Nhẹ:** Gia cố `CapabilityRegistry` chống path traversal `capability_id`, thêm `luna register-capability` (bắt buộc `LicenseAuditor` + `SecurityScanner`) và `luna sessions --delete [--force]` (`A-01`).
-* [x] **MCP Server Wrapper (`luna mcp serve`, extra `[mcp]`):** Giao thức `stdio` local qua SDK `mcp` (`FastMCP`), 7 tool tối giản (`T-01`), khóa cứng `workspace_root` (`T-03`), cấm AI tự duyệt Type-1 CR (`A-01`), zero stdout pollution.
+* [x] **MCP Server Wrapper (`luna mcp serve`, extra `[mcp]`):** Giao thức `stdio` local qua SDK `mcp` (`FastMCP`), 8 tool tối giản (`T-01`), khóa cứng `workspace_root` (`T-03`), cấm AI tự duyệt Type-1 CR (`A-01`), zero stdout pollution.
 
-### 📌 Hạng Mục Xác Minh Thực Tế & Backlog `v0.3.1 / v0.4`
+### 📌 Giai Đoạn 7 (`v0.4.0`, 2026-12-07): Remediation Đợt A–D `[ĐÃ HOÀN THÀNH ✅]`
+* [x] **Đợt A (yêu cầu 1–11):** cổng duyệt Type-1 bằng chữ ký người duyệt, audit đúng mức xác minh, MCP không vượt cổng, KB tách khỏi dữ liệu được chấm, chống ghi đè phiên, Baseline test có chữ ký, DLP ở ranh giới vào, lọc `extra_env`, SAST nói đúng phạm vi, Event_Log đầy đủ.
+* [x] **Đợt B (12–17):** CI trên bản cài sạch, mypy 0 lỗi, ruff mở rộng + ratchet độ phức tạp, Event_Bus giữ task async, property test, dependency có trần.
+* [x] **Đợt C (18–23):** LLM_Port trong core + import contract, `LunaSettings`, Application_Service dùng chung CLI/MCP, Session_State có kiểu + migration, mã lỗi ổn định.
+* [x] **Đợt D (24–29):** tài liệu đúng code, quy ước đầu ra CLI, bước kế tiếp, `luna init`, IDE_Assets, JSON Schema.
+* [x] **Sửa thêm:** registry capability chạy đủ luật và ngưỡng của `luna break` (BL-20).
+* Chi tiết từng yêu cầu: [REMEDIATION-REVIEW.md](REMEDIATION-REVIEW.md); spec: [remediation/](remediation/).
+
+### 📌 Hạng Mục Xác Minh Thực Tế & Backlog sau `v0.4.0`
 * [ ] **`DOCKER-LIVE-01`:** Chạy thực tế `luna test-live examples/vietqr_service.py --sandbox docker` khi bật Docker Desktop / CI Linux.
 * [ ] **`GEMINI4-PAID-LIVE-01`:** Chạy kiểm chứng live `gemini-4-neon`, `argon`, `carbon` khi Google Cloud Project bật Paid Billing Tier 1.
 * [x] **`BUG-001` (Đã đóng):** Đã bổ sung `stdin=subprocess.DEVNULL` trong `HardenedLocalRuntime.start()` và `DockerSandboxRuntime.start()` (`runtime.py`) kèm regression test (`137/137` test PASS ngay trong sandbox).
@@ -74,7 +82,7 @@
 ### 📄 Chỉ Mục Lệnh CLI Đồng Bộ Tự Động (Doc-Sync)
 - **Phiên bản:**
 <!-- LUNA:SYNC:START id=version -->
-`v0.3.0`
+`v0.4.0`
 <!-- LUNA:SYNC:END id=version -->
 
 <!-- LUNA:SYNC:START id=cli-commands -->
