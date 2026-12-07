@@ -13,6 +13,7 @@ Bất kỳ AI nào làm việc trong repo này BẮT BUỘC phải tuân thủ 5
 1. **Kiểm Soát Bằng Tính Toán Tất Định (Computational Scaffold):**
    - Không bao giờ để LLM tự tính nhẩm điểm số Quality Gate (tránh ảo giác và gian lận).
    - LLM chỉ sinh trích xuất thông tin; **toàn bộ phép tính trọng số, ngưỡng PASS/WARN/FAIL đều do code Python thuần thực thi**.
+   - Hiện trạng: ở B0 Intake, LLM tạo điểm thô cho từng chiều; Python cap điểm, nhân trọng số và suy ra verdict (`luna/phases/b0_intake/analyzer.py`).
 2. **Hạ Tầng Cưỡng Chế, Không Phải Prompt (Infrastructure > Prompt):**
    - Mọi tiến trình chạy ngầm, gọi tool, gọi subagent đều PHẢI bọc trong `WatchdogTimer` (mặc định 300s) để triệt tiêu deadlock treo máy.
    - Không dùng prompt để "khuyên" agent dừng lại; dùng hạ tầng ngắt process (Kill Switch).
@@ -57,6 +58,6 @@ luna-harness/
 - [x] **Wave 2 (`2af4511` — Strict Gate, Gemini 4 Tiering & Sandbox Port):** Intake Gate 6 chiều nghiêm ngặt (C3), Gemini 4 Elemental Tiers (`paid`/`free` profile + `thinkingConfig` + retry `5xx`), `BaseSandboxRuntime` (`HardenedLocalRuntime` + `DockerSandboxRuntime` fail-closed).
 - [x] **Wave 3 (`8dbc1e9` — Bounded Rework, HITL Resume & CLI DX):** `luna/core/rework.py` (`max_rework_rounds=2`, Reflexion, Circuit Breaker), Blind Review đối chiếu `raw_requirement` gốc, chặn Slopsquatting tại Planning, `luna approve/feedback/reject/resume`, `show --debate`, `run -i`, `doctor` kiểm tra thật, exit codes CI (`0/1/2`).
 - [x] **Wave 4 (`7d4085d` + `488a24f` + `646542b`):** Gia cố Watchdog subprocess kill, thống nhất SAST, `verify-tests`, telemetry + retry 429 cho Gemini & OpenAI-compatible, PEP 517 packaging.
-- [x] **Wave 5 (`v0.3.0` — CR/Bug Tickets, PlanTask Tracker, M-06 & MCP Server):** `luna/core/tickets.py` (`.luna/tickets/`), `luna/core/tasks.py` (DAG + `--evidence` hard gate), `atomic_write_text` (`filelock`), `luna cr/bug/task` (`--json` + `luna show`), `luna sessions --delete`, `luna register-capability` (bắt buộc audit + chống traversal), và `luna mcp serve` (`stdio`, 7 tools, khóa `workspace_root`, cấm AI tự duyệt Type-1 CR).
+- [x] **Wave 5 (`v0.3.0` — CR/Bug Tickets, PlanTask Tracker, M-06 & MCP Server):** `luna/core/tickets.py` (`.luna/tickets/`), `luna/core/tasks.py` (DAG + `--evidence` hard gate), `atomic_write_text` (`filelock`), `luna cr/bug/task` (`--json` + `luna show`), `luna sessions --delete`, `luna register-capability` (bắt buộc audit + chống traversal), và `luna mcp serve` (`stdio`, 8 tools, khóa `workspace_root`, cấm AI tự duyệt Type-1 CR).
 - [ ] **Tạm đóng băng (Experimental):** Golden Data Flywheel & LoRA fine-tuning (tránh Model Collapse cho đến khi đủ phiên có bằng chứng thực thi thật).
 - [ ] **Backlog `v0.3.1 / v0.4`:** Benchmark thực thi ngoài repo (P0 A/B), `TaskProfileRouter` auto-wiring, chạy song song QA/RedTeam/SAST, MCP HTTP/SSE, và xác minh thực tế `DOCKER-LIVE-01` & `GEMINI4-PAID-LIVE-01`.

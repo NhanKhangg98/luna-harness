@@ -50,3 +50,82 @@ def test_readme_says_test_live_targets_need_their_own_dependencies() -> None:
     assert "python -m uvicorn" in text
     assert "phải được cài cùng môi trường với Luna" in text
     assert "`fastapi`" in text
+
+# --- Requirement 24 (remaining criteria), task 30 ---------------------------------------------
+
+import asyncio  # noqa: E402
+import re  # noqa: E402
+
+ARCHITECTURE = REPO / "docs" / "ARCHITECTURE.md"
+AGENTS = REPO / "AGENTS.md"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def test_docs_describe_intake_as_llm_raw_scores_then_python_scaffold() -> None:
+    """24.1: README, ARCHITECTURE and AGENTS say the LLM gives raw per-dimension scores and Python caps,
+    weights and derives the verdict. README and ARCHITECTURE no longer carry the bare "LLM chi trich xuat"
+    sentence. AGENTS keeps the wording of principle 1 and only gains a status line."""
+    for path in (README, ARCHITECTURE, AGENTS):
+        text = _read(path)
+        for needle in ("điểm thô", "cap điểm", "nhân trọng số", "verdict"):
+            assert needle in text, f"{path.name}: {needle}"
+    for path in (README, ARCHITECTURE):
+        assert "LLM chỉ trích xuất" not in _read(path), path.name
+    agents = _read(AGENTS)
+    assert "LLM chỉ sinh trích xuất thông tin; **toàn bộ phép tính trọng số" in agents
+    assert "Hiện trạng: ở B0 Intake" in agents
+
+
+def _registered_mcp_tool_count(tmp_path: Path) -> int:
+    from luna.adapters.mcp.server import create_mcp_server
+
+    server = create_mcp_server(workspace_root=tmp_path, sessions_dir=tmp_path / "sessions", tickets_dir=tmp_path / "tickets")
+    return len(asyncio.run(server.list_tools()))
+
+
+_TOOL_COUNT_RE = re.compile(r"(\d+)\s+tools?\b")
+
+
+def _tool_count_mismatches(texts: dict[str, str], registered: int) -> list[str]:
+    bad: list[str] = []
+    for name, text in texts.items():
+        for match in _TOOL_COUNT_RE.finditer(text):
+            if int(match.group(1)) != registered:
+                bad.append(f"{name}: '{match.group(0)}' != {registered}")
+    return bad
+
+
+def test_mcp_tool_count_in_prose_matches_registered_tools(tmp_path: Path) -> None:
+    """24.2, 24.3: every "<n> tool" in README, ARCHITECTURE and AGENTS equals the number of tools
+    create_mcp_server registers; the checker is shown to catch a changed number in a temporary copy."""
+    registered = _registered_mcp_tool_count(tmp_path)
+    texts = {p.name: _read(p) for p in (README, ARCHITECTURE, AGENTS)}
+    assert any(_TOOL_COUNT_RE.search(t) for t in texts.values())
+    assert _tool_count_mismatches(texts, registered) == []
+    mutated = {name: text.replace(f"{registered} tool", f"{registered - 1} tool") for name, text in texts.items()}
+    assert _tool_count_mismatches(mutated, registered), "checker must flag a wrong number"
+
+
+def test_docs_state_local_runtime_scope_and_docker_unverified() -> None:
+    """24.6, 24.7: HardenedLocalRuntime is process-level isolation with env filtering and no filesystem
+    or network limit; DockerSandboxRuntime is stated as not yet verified running."""
+    for path in (README, ARCHITECTURE):
+        text = _read(path)
+        assert "cô lập mức tiến trình" in text, path.name
+        assert "không giới hạn filesystem và mạng" in text, path.name
+        assert "chưa được kiểm chứng chạy thật" in text, path.name
+
+
+def test_docs_state_break_rule_count_matching_catalog() -> None:
+    """24.8: docs describe `luna break` as a pattern-matching rule set and quote the number of rules in
+    SASTScanner.RULE_CATALOG."""
+    from luna.phases.b5_breaker.sast import SASTScanner
+
+    count = len(SASTScanner.RULE_CATALOG)
+    for path in (README, ARCHITECTURE):
+        text = _read(path)
+        assert f"bộ {count} rule so khớp mẫu" in text, path.name
+        assert "regex" in text and "RULE_CATALOG" in text, path.name

@@ -17,7 +17,7 @@
 │  • Bounded Rework & Circuit Breaker (`luna/core/rework.py`, max=2)     │
 │  • Typed Event Bus (`luna/core/events.py`, bounded history, fault-iso) │
 │  • Atomic Persistence (`filelock` + `os.replace`, chống traversal)     │
-│  • Adapters: Typer CLI (`--json` + Rich) & MCP Server (`stdio`, 7 tool)│
+│  • Adapters: Typer CLI (`--json` + Rich) & MCP Server (`stdio`, 8 tool)│
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │
 ┌───────────────────────────────────▼────────────────────────────────────┐
@@ -96,3 +96,8 @@ Mọi hành động trong Harness đều phát sự kiện kiểu mạnh (Pydant
 <!-- LUNA:SYNC:START id=modules -->
 `luna/adapters`, `luna/agents`, `luna/application`, `luna/capability`, `luna/core`, `luna/execution`, `luna/flywheel`, `luna/phases`
 <!-- LUNA:SYNC:END id=modules -->
+
+### 2.5. Ranh Giới Của Phần Tất Định (Nói Đúng Hiện Trạng)
+- **B0 Intake:** LLM tạo điểm thô cho từng chiều cùng `captured` và `gaps`. Python (`_compute_deterministic_gate` trong `luna/phases/b0_intake/analyzer.py`) cap điểm khai khống, nhân trọng số của 6 chiều và suy ra verdict `PASS / WARN / FAIL`. LLM không tính điểm tổng và không quyết verdict.
+- **Sandbox:** `HardenedLocalRuntime` cô lập mức tiến trình: lọc biến môi trường theo allowlist và kill tree; không giới hạn filesystem và mạng. `DockerSandboxRuntime` chưa được kiểm chứng chạy thật (xem `DOCKER-LIVE-01` ở Backlog).
+- **`luna break`:** bộ 11 rule so khớp mẫu (regex và duyệt AST) lấy từ `SASTScanner.RULE_CATALOG`; không phải trình phân tích luồng dữ liệu.
