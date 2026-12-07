@@ -179,3 +179,282 @@ def test_luna_schema_command_writes_and_checks(tmp_path: Path, monkeypatch: pyte
     rewritten = runner.invoke(app, ["schema", "--out", str(out)])
     assert rewritten.exit_code == 0 and not stale.exists(), "a schema that no longer exists is removed"
     assert schema_drift(out) == []
+
+# ---- 29.2: the output of every command validates against its published schema -------------------------------
+
+from collections.abc import Callable  # noqa: E402
+from dataclasses import dataclass  # noqa: E402
+
+from luna.adapters.approval import wiring  # noqa: E402
+from luna.adapters.cli.output_models import (  # noqa: E402
+    CapabilityRejectEnvelope,
+    DocsErrorOutput,
+    ErrorEnvelope,
+)
+from luna.adapters.cli.schema_publisher import validate_output  # noqa: E402
+from luna.application.governance import GovernanceService  # noqa: E402
+from luna.core.persistence import SessionStorage  # noqa: E402
+from luna.core.state import SessionState  # noqa: E402
+from luna.core.tickets import TicketStorage  # noqa: E402
+from tests.approval_fakes import HmacFakeApprover  # noqa: E402
+
+_ERROR_SHAPES = (ErrorEnvelope, DocsErrorOutput, CapabilityRejectEnvelope)
+_PLAN = {
+    "feature_name": "F",
+    "architecture_overview": "A",
+    "tasks_breakdown": [
+        {"task_id": "TASK-01", "title": "Core", "layer": "core", "dependencies": [], "acceptance_criteria": ["ok"]},
+        {"task_id": "TASK-02", "title": "API", "layer": "api", "dependencies": ["TASK-01"], "acceptance_criteria": []},
+    ],
+}
+_SAFE = "def add(a, b):\n    return a + b\n"
+
+
+@dataclass
+class World:
+    root: Path
+    monkeypatch: pytest.MonkeyPatch
+
+    @property
+    def service(self) -> GovernanceService:
+        return GovernanceService(
+            session_storage=SessionStorage(self.root / "sessions"), ticket_storage=TicketStorage(self.root / "tickets")
+        )
+
+    def session(self, session_id: str = "s-1") -> str:
+        state = SessionState(session_id=session_id, title="t")
+        state.artifacts.planning_spec = _PLAN
+        SessionStorage(self.root / "sessions").save(state)
+        return session_id
+
+    def cli(self, args: list[str]) -> tuple[int, str]:
+        result = CliRunner().invoke(app, args)
+        return result.exit_code, result.stdout
+
+    def kb_workspace(self) -> str:
+        (self.root / "AGENTS.md").write_text(
+            "# AGENTS\n\n1. **Computational Scaffold**: Never trust LLM self-computed scores.\n"
+            "2. **Infrastructure Over Prompt**: Enforce safety with WatchdogTimer.\n",
+            encoding="utf-8",
+        )
+        (self.root / "docs").mkdir(exist_ok=True)
+        (self.root / "docs" / "ARCHITECTURE.md").write_text("# Architecture\n\n## Storage\nSQLite WAL.\n", encoding="utf-8")
+        return str(self.root)
+
+    def kb_proposal(self) -> str:
+        workspace = self.kb_workspace()
+        self.cli(["kb", "sync", "--workspace", workspace, "--bootstrap", "--json"])
+        _, out = self.cli(["kb", "inbox", "--workspace", workspace, "--json"])
+        return json.loads(out)["proposals"][0]["proposal_id"]
+
+    def corrupt_kb(self) -> str:
+        db = self.root / ".luna" / "kb" / "kb.sqlite"
+        db.parent.mkdir(parents=True, exist_ok=True)
+        db.write_bytes(b"this is not a sqlite database" * 10)
+        return str(self.root)
+
+    def code_file(self, name: str = "safe.py", text: str = _SAFE) -> str:
+        (self.root / name).write_text(text, encoding="utf-8")
+        return str(self.root / name)
+
+    def luna_copy(self) -> str:
+        workspace = self.root / "ws"
+        shutil.copytree(REPO / "luna", workspace / "luna", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy2(REPO / "pyproject.toml", workspace / "pyproject.toml")  # Doc-Sync reads facts from it
+        return str(workspace)
+
+
+Case = Callable[[World], list[str]]
+
+
+def _cr(world: World, door: str = "type_2", *steps: str) -> None:
+    service = world.service
+    service.create_cr("Rate limit", "60 req/min", door_type=door)
+    if "assess" in steps:
+        service.assess_cr("CR-001", "gateway")
+    if "approve" in steps:
+        service.approve_cr("CR-001", "ok")
+
+
+def _bug(world: World, *steps: str) -> None:
+    service = world.service
+    service.create_bug("Crash", "NPE on login")
+    for step in steps:
+        if step == "triage":
+            service.triage_bug("BUG-001", severity="high")
+        elif step == "start":
+            service.start_bug("BUG-001")
+        elif step == "verify":
+            service.verify_bug("BUG-001", "pytest: 3 passed")
+
+
+def _tasks(world: World, *started: str) -> str:
+    sid = world.session()
+    world.service.init_tasks(sid)
+    for task_id in started:
+        world.service.start_task(sid, task_id)
+    return sid
+
+
+def _show_case(world: World) -> list[str]:
+    world.cli(["run", "Demo VietQR", "--offline-demo", "--session-id", "demo-1"])
+    world.service.create_cr("Doi kien truc", "event sourcing", session_id="demo-1", door_type="type_2")
+    return ["show", "demo-1"]
+
+
+def _no_key_management(world: World) -> list[str]:
+    world.monkeypatch.setattr(wiring, "make_approver", lambda workspace=None: HmacFakeApprover())
+    return ["approver", "show"]
+
+
+OK_CASES: dict[str, Case] = {
+    "approver show": lambda w: ["approver", "show"],
+    "break": lambda w: ["break", w.code_file()],
+    "bug close": lambda w: (_bug(w, "triage", "start", "verify"), ["bug", "close", "BUG-001"])[1],
+    "bug create": lambda w: ["bug", "create", "--title", "Crash", "--desc", "NPE", "--severity", "HIGH"],
+    "bug list": lambda w: (_bug(w), ["bug", "list"])[1],
+    "bug show": lambda w: (_bug(w), ["bug", "show", "BUG-001"])[1],
+    "bug start": lambda w: (_bug(w, "triage"), ["bug", "start", "BUG-001"])[1],
+    "bug triage": lambda w: (_bug(w), ["bug", "triage", "BUG-001", "--severity", "high"])[1],
+    "bug verify": lambda w: (_bug(w, "triage", "start"), ["bug", "verify", "BUG-001", "--evidence", "pytest ok"])[1],
+    "cr apply": lambda w: (_cr(w, "type_2", "assess", "approve"), ["cr", "apply", "CR-001"])[1],
+    "cr approve": lambda w: (_cr(w, "type_2", "assess"), ["cr", "approve", "CR-001", "--reason", "ok"])[1],
+    "cr assess": lambda w: (_cr(w), ["cr", "assess", "CR-001", "--impact", "gateway"])[1],
+    "cr create": lambda w: ["cr", "create", "--title", "Rate limit", "--desc", "60 req/min", "--door", "type_2"],
+    "cr list": lambda w: (_cr(w), ["cr", "list"])[1],
+    "cr reject": lambda w: (_cr(w), ["cr", "reject", "CR-001", "--reason", "not now"])[1],
+    "cr show": lambda w: (_cr(w), ["cr", "show", "CR-001"])[1],
+    "docs check": lambda w: ["docs", "check", "--workspace", str(REPO)],
+    "docs manifest": lambda w: ["docs", "manifest", "--workspace", w.luna_copy(), "--out", "docs/manifest.json"],
+    "docs sync": lambda w: ["docs", "sync", "--workspace", str(REPO)],
+    "kb accept": lambda w: ["kb", "accept", w.kb_proposal(), "--workspace", str(w.root)],
+    "kb add-decision": lambda w: [
+        "kb", "add-decision", "--title", "WAL", "--problem", "concurrency", "--chosen", "SQLite WAL",
+        "--workspace", w.kb_workspace(),
+    ],
+    "kb add-ref": lambda w: [
+        "kb", "add-ref", "--title", "Ref", "--content", "Tom tat", "--source", "https://example.com",
+        "--workspace", w.kb_workspace(),
+    ],
+    "kb compact": lambda w: ["kb", "compact", "--workspace", w.kb_workspace()],
+    "kb dismiss": lambda w: ["kb", "dismiss", w.kb_proposal(), "--workspace", str(w.root), "--reason", "dup"],
+    "kb inbox": lambda w: (w.kb_proposal(), ["kb", "inbox", "--workspace", str(w.root)])[1],
+    "kb search": lambda w: (w.kb_proposal(), ["kb", "search", "SQLite WAL", "--workspace", str(w.root)])[1],
+    "kb status": lambda w: ["kb", "status", "--workspace", w.kb_workspace()],
+    "kb sync": lambda w: ["kb", "sync", "--workspace", w.kb_workspace(), "--bootstrap"],
+    "register-capability": lambda w: [
+        "register-capability", w.code_file(), "--id", "adder", "--name", "Adder", "--desc", "Cong hai so",
+    ],
+    "sessions": lambda w: (w.session(), ["sessions"])[1],
+    "show": _show_case,
+    "task add": lambda w: ["task", "add", w.session(), "--id", "TASK-09", "--title", "Extra"],
+    "task block": lambda w: ["task", "block", _tasks(w), "TASK-01", "--reason", "waiting"],
+    "task done": lambda w: ["task", "done", _tasks(w, "TASK-01"), "TASK-01", "--evidence", "pytest ok"],
+    "task init": lambda w: ["task", "init", w.session()],
+    "task list": lambda w: ["task", "list", _tasks(w)],
+    "task start": lambda w: ["task", "start", _tasks(w), "TASK-01"],
+}
+
+ERROR_CASES: dict[str, Case] = {
+    "approver show": _no_key_management,
+    "break": lambda w: ["break", str(w.root / "missing.py")],
+    "bug close": lambda w: ["bug", "close", "BUG-404"],
+    "bug create": lambda w: ["bug", "create", "--title", "Crash", "--desc", "NPE", "--severity", "WORST"],
+    "bug list": lambda w: ["bug", "list", "--status", "NOPE"],
+    "bug show": lambda w: ["bug", "show", "BUG-404"],
+    "bug start": lambda w: ["bug", "start", "BUG-404"],
+    "bug triage": lambda w: ["bug", "triage", "BUG-404", "--severity", "high"],
+    "bug verify": lambda w: ["bug", "verify", "BUG-404", "--evidence", "x"],
+    "cr apply": lambda w: ["cr", "apply", "CR-404"],
+    "cr approve": lambda w: ["cr", "approve", "CR-404", "--reason", "x"],
+    "cr assess": lambda w: ["cr", "assess", "CR-404", "--impact", "x"],
+    "cr create": lambda w: ["cr", "create", "--title", "t", "--desc", "d", "--door", "type_9"],
+    "cr list": lambda w: ["cr", "list", "--status", "NOPE"],
+    "cr reject": lambda w: ["cr", "reject", "CR-404", "--reason", "x"],
+    "cr show": lambda w: ["cr", "show", "CR-404"],
+    "docs check": lambda w: ["docs", "check", "--workspace", str(w.root / "nope")],
+    "docs manifest": lambda w: ["docs", "manifest", "--workspace", str(w.root / "nope")],
+    "docs sync": lambda w: ["docs", "sync", "--workspace", str(w.root / "nope")],
+    "kb accept": lambda w: ["kb", "accept", "PROP-404", "--workspace", w.kb_workspace()],
+    "kb add-decision": lambda w: [
+        "kb", "add-decision", "--title", "t", "--problem", "p", "--chosen", "c", "--workspace", w.corrupt_kb(),
+    ],
+    "kb add-ref": lambda w: [
+        "kb", "add-ref", "--title", "t", "--content", "c", "--source", "s", "--workspace", w.corrupt_kb(),
+    ],
+    "kb compact": lambda w: ["kb", "compact", "--workspace", w.corrupt_kb()],
+    "kb dismiss": lambda w: ["kb", "dismiss", "PROP-404", "--workspace", w.kb_workspace()],
+    "kb inbox": lambda w: ["kb", "inbox", "--workspace", w.corrupt_kb()],
+    "kb search": lambda w: ["kb", "search", "x", "--workspace", w.corrupt_kb()],
+    "kb status": lambda w: ["kb", "status", "--workspace", w.corrupt_kb()],
+    "kb sync": lambda w: ["kb", "sync", "--workspace", w.corrupt_kb()],
+    "register-capability": lambda w: [
+        "register-capability", w.code_file(), "--id", "adder", "--name", "A", "--desc", "B", "--license", "GPL-3.0",
+    ],
+    "sessions": lambda w: ["sessions", "--delete", "nope"],
+    "show": lambda w: ["show", "nope"],
+    "task add": lambda w: ["task", "add", "nope", "--id", "TASK-09", "--title", "Extra"],
+    "task block": lambda w: ["task", "block", "nope", "TASK-01", "--reason", "x"],
+    "task done": lambda w: ["task", "done", _tasks(w), "TASK-02", "--evidence", "x"],
+    "task init": lambda w: ["task", "init", "nope"],
+    "task list": lambda w: ["task", "list", "nope"],
+    "task start": lambda w: ["task", "start", "nope", "TASK-01"],
+}
+
+#: Shapes a command prints only in some states, each driven once more.
+EXTRA_CASES: list[tuple[str, str, Case]] = [
+    ("sessions", "ok", lambda w: ["sessions", "--delete", w.session()]),
+    ("break", "error", lambda w: ["break", w.code_file(), "--session-id", "nope"]),
+    ("break", "ok", lambda w: ["break", w.code_file("vuln.py", "import os\n\ndef run(x):\n    os.system(x)\n")]),
+    ("cr approve", "error", lambda w: (_cr(w, "type_1"), ["cr", "approve", "CR-001", "--reason", "ok"])[1]),
+    ("register-capability", "error", lambda w: [
+        "register-capability", w.code_file(), "--id", "Bad ID!", "--name", "Bad", "--desc", "x",
+    ]),
+]
+
+_ALL_CASES = (
+    [(c, "ok", f) for c, f in OK_CASES.items()]
+    + [(c, "error", f) for c, f in ERROR_CASES.items()]
+    + EXTRA_CASES
+)
+
+
+@pytest.fixture
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    monkeypatch.chdir(tmp_path)
+    for name in ("GEMINI_API_KEY", "LUNA_APPROVAL_TOKEN", "LUNA_KB_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setenv("LUNA_TICKETS_DIR", str(tmp_path / "tickets"))
+    monkeypatch.setenv("LUNA_REGISTRY_DIR", str(tmp_path / "registry"))
+    monkeypatch.setenv("LUNA_APPROVERS_FILE", str(tmp_path / "luna-approvers.json"))
+    monkeypatch.setenv("LUNA_APPROVER_KEY_FILE", str(tmp_path / "approver.key.json"))
+    return World(tmp_path, monkeypatch)
+
+
+def test_cases_cover_every_json_command_in_success_and_error() -> None:
+    """29.2: the table below drives every command with `--json` at least once to success and once to an error."""
+    assert set(OK_CASES) == set(COMMAND_OUTPUTS) == set(ERROR_CASES)
+    for command, _kind, _case in EXTRA_CASES:
+        assert command in COMMAND_OUTPUTS
+
+
+@pytest.mark.parametrize(
+    ("command", "kind", "case"), _ALL_CASES, ids=[f"{c}-{k}-{i}" for i, (c, k, _) in enumerate(_ALL_CASES)]
+)
+def test_json_output_of_every_command_validates_against_published_schema(
+    world: World, command: str, kind: str, case: Case
+) -> None:
+    """29.2: stdout of `luna <command> --json` is exactly one JSON document, it parses with the model that generated
+    the command's published schema, and dumping the parsed model gives the same document back (no key was ignored)."""
+    args = [*case(world), "--json"]
+    exit_code, stdout = world.cli(args)
+    payload = json.loads(stdout)  # the whole of stdout, nothing printed before or after
+    parsed = validate_output(command, payload)
+    assert parsed.model_dump(mode="json") == payload
+    is_error = isinstance(parsed, _ERROR_SHAPES)
+    assert is_error == (kind == "error"), (args, type(parsed).__name__, payload)
+    if is_error:
+        assert exit_code != 0, args
+    elif command != "break":  # `break` reports a FAIL verdict as a success shape with exit 1 (CI gate)
+        assert exit_code == 0, (args, payload)
