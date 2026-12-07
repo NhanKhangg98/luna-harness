@@ -72,7 +72,7 @@ Property 5 (`tests/test_approval_audit.py`).
 
 **R5. Knowledge Base tách khỏi dữ liệu được chấm.** Ngữ cảnh KB nằm trong khối `REFERENCE CONTEXT` riêng, prompt dặn
 model không lấy nó để nâng điểm; pack KB mang nhãn mức tin cậy; truy vấn KB lỗi phát event `KB_QUERY_FAILED`;
-`luna kb sync` tạo proposal thay cho ghi thẳng Tier 1 (Property 6, 7). Còn lại: BL-05 (dòng Revisit Alert chưa có nhãn).
+`luna kb sync` tạo proposal thay cho ghi thẳng Tier 1 (Property 6, 7). Còn lại: BL-05 (dòng Revisit Alert chưa có nhãn); đã sửa ở nhánh `fix/backlog-post-0.4.0`, chưa vào nhánh release.
 
 **R8. DLP ở ranh giới vào.** `sanitize_data`/`sanitize_model` dùng chung; đầu ra có cấu trúc của LLM được lọc trước khi
 vào Session_State; mọi `--json` có dữ liệu phiên đi qua DLP lúc in (từ Đợt D qua `emit_model`). Test chứng minh body
@@ -200,4 +200,4 @@ Chưa kiểm được:
 
 Còn mở, theo dõi sau khi vào `main`:
 - **OD-3 giấy phép (tiêu chí 17.4, BL-14) — Đã chốt (2026-12-08):** Owner chọn Phương án B — gỡ badge `License: MIT` khỏi `README.md` (giữ toàn quyền mặc định, chưa gắn tệp `LICENSE`).
-- Backlog chưa làm: BL-02 đến BL-06, BL-08, BL-13, BL-17, BL-18, BL-21 (BL-07 đã sửa ở task 18.3).
+- Backlog: BL-07 đã sửa ở task 18.3. Đợt 1 sau 0.4.0 (BL-02, BL-03, BL-04 một phần, BL-05, BL-08, BL-13, BL-21 một phần, N2 và N3 của BL-06) đã sửa ở nhánh `fix/backlog-post-0.4.0`, chưa vào nhánh release (chi tiết và mã commit: [remediation/backlog.md](remediation/backlog.md)). Còn mở: BL-04 phần b, N1 của BL-06, BL-17, BL-18, BL-21 phương án a, BL-23 (mới).
