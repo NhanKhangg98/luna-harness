@@ -81,7 +81,7 @@ from luna.core.ports.approver import ApproverUnavailableError
 from luna.core.ports.llm import BaseLLMProvider
 from luna.core.rework import HITLAction, ReworkCircuitBreaker
 from luna.core.security.approval_requests import session_approval_request, session_is_type1_pending
-from luna.core.security.dlp import ZeroTrustDLP, sanitize_data
+from luna.core.security.dlp import ZeroTrustDLP, sanitize_data, sanitize_model
 from luna.core.security.test_integrity import (
     APPROVER_KEY_NOT_REGISTERED,
     BASELINE_OK,
@@ -1762,12 +1762,17 @@ def test_live_command(  # noqa: PLR0915  # listed in complexity-baseline.json
         dispatcher = LiveHTTPDispatcher(timeout_seconds=timeout)
         dlp = ZeroTrustDLP()
         safe_logs = [dlp.sanitize(line).clean_text for line in runner.server_logs]
-        report = dispatcher.dispatch_suite(
-            base_url=instance.base_url,
-            scenarios=all_scenarios,
-            target_name=entrypoint,
-            server_logs=safe_logs,
-            threshold=threshold,
+        # N2: the target's response bodies and failure reasons are filtered once, here, so the console table, the
+        # `--save-report` markdown and the session artifact all show the same filtered report.
+        report = sanitize_model(
+            dispatcher.dispatch_suite(
+                base_url=instance.base_url,
+                scenarios=all_scenarios,
+                target_name=entrypoint,
+                server_logs=safe_logs,
+                threshold=threshold,
+            ),
+            dlp,
         )
 
         # 4. Display Results

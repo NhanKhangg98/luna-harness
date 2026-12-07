@@ -8,7 +8,7 @@ Architectural Layer:
 
 import re
 from re import Pattern
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypeVar
 
 from pydantic import BaseModel, Field
 
@@ -185,7 +185,10 @@ def sanitize_data(value: Any, dlp: ZeroTrustDLP | None = None) -> Any:
     return value
 
 
-def sanitize_model(model: BaseModel, dlp: ZeroTrustDLP | None = None) -> BaseModel:
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
+
+
+def sanitize_model(model: _ModelT, dlp: ZeroTrustDLP | None = None) -> _ModelT:
     """Returns a copy of a Pydantic model with every string field DLP-filtered (D14)."""
     cleaned = sanitize_data(model.model_dump(mode="python"), dlp)
     return type(model).model_validate(cleaned)
