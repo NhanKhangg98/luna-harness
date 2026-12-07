@@ -4,8 +4,9 @@ Tài liệu này dành cho người review nhánh `release/remediation-a-d` trư
 vấn đề ban đầu, đã sửa gì và sửa ở đâu, mục đích đạt được tới đâu kèm bằng chứng, và điều còn lại. Thay đổi hành vi mà
 người dùng thấy được ghi riêng ở [CHANGELOG.md](../CHANGELOG.md); mã lỗi ở [ERRORS.md](ERRORS.md).
 
-Nguồn của yêu cầu: spec `luna-harness-remediation` (29 yêu cầu, quyết định thiết kế D1 đến D29) trong workspace
-`ai-native-client`, lập từ các báo cáo đánh giá 01 đến 05 về v0.3.0.
+Phiên bản: `0.4.0` (2026-12-07). Nguồn của yêu cầu: spec `luna-harness-remediation` (29 yêu cầu, quyết định thiết kế
+D1 đến D29), chép ở [docs/remediation/](remediation/) cùng backlog và các quyết định của Owner; spec lập từ năm bản
+review về v0.3.0 (chưa có trong repo).
 
 ## 1. Phạm vi và cách xem
 
@@ -16,7 +17,7 @@ Nguồn của yêu cầu: spec `luna-harness-remediation` (29 yêu cầu, quyế
 | B | `feat/remediation-wave-b` | 18 | 12 đến 17: CI, mypy, ruff + ratchet độ phức tạp, Event_Bus, property test, dependency | 2041 test; CI run 47481600261 xanh |
 | C | `feat/remediation-wave-c` | 27 | 18 đến 23: LLM_Port, Luna_Settings, Application_Service, Session_State có kiểu, mã lỗi | 2536 test; CI run 47762414463 xanh |
 | D | `feat/remediation-wave-d` | 15 | 24 đến 29: tài liệu, đầu ra CLI, `luna init`, IDE_Assets, JSON Schema | 2733 test; CI run 47798931593 xanh |
-| Sửa thêm | `fix/bl20-capability-sast-rules` | 1 | BL-20 (lỗ hổng registry), BL-22 (rò kết nối SQLite) | 2756 test |
+| Sửa thêm | `fix/bl20-capability-sast-rules`, `release/remediation-a-d` | 2 | BL-20 (lỗ hổng registry, gồm ngưỡng điểm), BL-22 (rò kết nối SQLite) | 2770 test |
 
 Lịch sử thẳng: mỗi nhánh tách từ nhánh trước, không có merge commit. `release/remediation-a-d` = toàn bộ chuỗi trên
 cộng tài liệu này, hơn `main` (`89bca49`) 104 commit. Xem toàn bộ thay đổi: `git diff 89bca49..release/remediation-a-d`
@@ -92,8 +93,9 @@ biến bị loại.
   với `luna break`), giữ riêng kiểm eval/exec (`SEC-02`).
 - Đạt được: `tests/test_bl20_capability_scan.py`: mọi finding của `break` có trong audit với cùng mức; mã có finding
   CRITICAL bị từ chối; chạy CLI thật thì tệp `os.system(x)` không còn được đăng ký.
-- Còn lại: ngưỡng điểm vẫn khác nhau (registry FAIL dưới 3.0, `break` dưới 3.5), nên hai finding HIGH cho WARN ở registry
-  mà FAIL ở `break`. Giữ như trước; chờ quyết định nếu muốn thống nhất. Capability đã đăng ký trước không bị kiểm lại.
+- Ngưỡng điểm (Owner chọn 4A): registry dùng cùng ngưỡng với `break` (FAIL dưới 3.5, WARN dưới 4.2; trước là 3.0 và
+  4.0), nên mọi mã `break` báo FAIL đều bị registry từ chối (`test_registry_is_never_laxer_than_break`).
+- Còn lại: capability đã đăng ký trước không bị kiểm lại.
 
 ## 4. Trạng thái phiên (Đợt A, C)
 
@@ -186,7 +188,8 @@ luồng ghi và 10 fixture v0.3.0 sau migration hợp lệ; bản trong repo b�
 
 BL-01 (MCP `assess` đổi door), BL-09/BL-10 (key kết thúc bằng `-` lọt DLP/SAST), BL-12 (EMAIL bậc hai), BL-19 (phiên
 không tồn tại: `NOT_FOUND` + `details.kind = "session"`), BL-20 (registry nhận mã command injection), BL-22 (rò kết nối
-SQLite khi KB hỏng). Bảng đầy đủ kèm cả mục chưa sửa: `backlog.md` của spec.
+SQLite khi KB hỏng), và ngưỡng điểm registry bằng `luna break` (cùng BL-20). Bảng đầy đủ kèm cả mục chưa sửa:
+[remediation/backlog.md](remediation/backlog.md); các lựa chọn của Owner: [remediation/decisions.md](remediation/decisions.md).
 
 ## 9. Điều chưa kiểm và quyết định còn mở
 
@@ -198,5 +201,4 @@ Chưa kiểm được:
 Còn mở, cần quyết trước hoặc sau khi vào `main`:
 - **OD-3 giấy phép (tiêu chí 17.4, BL-14):** README có badge "License: MIT" nhưng repo không có tệp `LICENSE` và
   `pyproject.toml` không khai giấy phép. Không có tệp thì mặc định pháp lý là tác giả giữ toàn quyền; badge đang nói khác.
-- Ngưỡng điểm registry (3.0) khác `luna break` (3.5): xem BL-20.
 - Backlog chưa làm: BL-02 đến BL-08, BL-13, BL-17, BL-18, BL-21.
