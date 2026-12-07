@@ -48,6 +48,7 @@
     "reject",
     "resume",
     "run",
+    "schema",
     "sessions",
     "show",
     "task add",
@@ -81,7 +82,7 @@
     "ticket_created",
     "ticket_transitioned"
   ],
-  "facts_hash": "1a010f606b19ba8c4f761c22ef81ce82bce23a4b90a81c45189adac6f8f2f62e",
+  "facts_hash": "490759acd18e78d66995cc16c66fe66514e02c925efc43ffbfc296ccb1deb35c",
   "luna_version": "0.3.0",
   "mcp_tools": [
     "luna_evaluate_intake",

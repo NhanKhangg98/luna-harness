@@ -38,9 +38,24 @@ from luna.adapters.cli.docs_commands import docs_app
 from luna.adapters.cli.errors import run_with_error_boundary, wrap_luna_errors
 from luna.adapters.cli.governance_commands import bug_app, cr_app, task_app
 from luna.adapters.cli.init_flow import run_init
-from luna.adapters.cli.json_output import emit_json
+from luna.adapters.cli.json_output import emit_model
 from luna.adapters.cli.kb_commands import kb_app
 from luna.adapters.cli.messages import REQUIRED_SETTING_HINTS
+from luna.adapters.cli.output_models import (
+    BreakOutput,
+    CapabilityRegisterOutput,
+    CapabilityRejectEnvelope,
+    CapabilityRejectError,
+    ErrorEnvelope,
+    ErrorObject,
+    SessionDeleteOutput,
+    SessionListOutput,
+    SessionSummary,
+    ShowOutput,
+    TaskCounts,
+    TelemetrySummary,
+)
+from luna.adapters.cli.schema_publisher import schema_drift, write_schema_documents
 from luna.adapters.llm.antigravity import AntigravityNativeProvider
 from luna.adapters.llm.gemini import GeminiProvider
 from luna.adapters.llm.tiering import ModelTierRegistry
@@ -186,6 +201,28 @@ def mcp_serve_command(
     except (RuntimeError, ValueError) as err:
         typer.echo(f"ERROR: {err}", err=True)
         raise typer.Exit(code=1) from None
+
+
+@app.command("schema")
+def schema_command(
+    out: Path = typer.Option(Path("schemas"), "--out", "-o", help="Thư mục ghi JSON Schema (mặc định: schemas/)."),
+    check: bool = typer.Option(
+        False, "--check", help="Chỉ so thư mục với schema sinh từ code, không ghi; lệch thì thoát mã 1."
+    ),
+) -> None:
+    """Xuất JSON Schema của đầu ra `--json` từng lệnh, của đối tượng lỗi và của Session_State (Yêu cầu 29)."""
+    if check:
+        drift = schema_drift(out)
+        if drift:
+            console.print(f"[bold red]❌ Schema trong {out} lệch với code ({len(drift)} mục):[/bold red]", highlight=False)
+            for item in drift:
+                console.print(f"  • {item}", highlight=False, markup=False)
+            console.print("Chạy `luna schema` để sinh lại rồi commit.")
+            raise typer.Exit(code=1)
+        console.print(f"[green]✅ Schema trong {out} khớp với code.[/green]", highlight=False)
+        return
+    written = write_schema_documents(out)
+    console.print(f"[green]✅ Đã ghi {len(written)} tệp schema vào {out}.[/green]", highlight=False)
 
 
 @app.command("init")
@@ -613,7 +650,7 @@ def sessions(  # noqa: PLR0912  # listed in complexity-baseline.json
             existing = storage.get(delete)
         except ValueError as err:
             if json_output:
-                emit_json({"ok": False, "error": {"code": "INVALID_SESSION_ID", "message": str(err)}}, indent=None)
+                _emit_error("INVALID_SESSION_ID", str(err))
             else:
                 console.print(f"[red]❌ {err}[/red]")
             raise typer.Exit(code=1) from err
@@ -621,10 +658,7 @@ def sessions(  # noqa: PLR0912  # listed in complexity-baseline.json
         if existing is None:
             msg = f"Không tìm thấy phiên làm việc '{delete}'."
             if json_output:
-                emit_json(
-                    {"ok": False, "error": {"code": "NOT_FOUND", "message": msg, "details": {"session_id": delete, "kind": "session"}}},
-                    indent=None,
-                )
+                _emit_error("NOT_FOUND", msg, details={"session_id": delete, "kind": "session"})
             else:
                 console.print(f"[red]❌ {msg}[/red]")
             raise typer.Exit(code=1)
@@ -643,23 +677,29 @@ def sessions(  # noqa: PLR0912  # listed in complexity-baseline.json
                 f"{'; '.join(blockers)}. Truyền `--force` nếu bạn chắc chắn muốn xóa."
             )
             if json_output:
-                emit_json({"ok": False, "error": {"code": "DELETE_BLOCKED", "message": msg}}, indent=None)
+                _emit_error("DELETE_BLOCKED", msg)
             else:
                 console.print(f"[bold red]🛑 {msg}[/bold red]")
             raise typer.Exit(code=1)
 
         storage.delete(existing.session_id)
         if json_output:
-            emit_json({"ok": True, "deleted": existing.session_id, "forced": force}, indent=None)
+            emit_model(SessionDeleteOutput(ok=True, deleted=existing.session_id, forced=force), indent=None)
         else:
             console.print(f"[green]🗑️ Đã xóa phiên làm việc [bold]{existing.session_id}[/bold].[/green]")
         return
 
     all_sessions = storage.list_sessions()
     if json_output:
-        emit_json({"ok": True, "count": len(all_sessions), "sessions": all_sessions}, indent=2)
+        summaries = [SessionSummary(**{key: str(value) for key, value in item.items()}) for item in all_sessions]
+        emit_model(SessionListOutput(ok=True, count=len(summaries), sessions=summaries), indent=2)
     else:
         display_sessions_list(all_sessions)
+
+
+def _emit_error(code: str, message: str, *, details: dict[str, Any] | None = None) -> None:
+    """`{"ok": false, "error": {...}}` on one line, the shape these commands always printed (29.2)."""
+    emit_model(ErrorEnvelope(ok=False, error=ErrorObject(code=code, message=message, details=details)), indent=None)
 
 
 def _write_text_creating_parents(path: Path, text: str) -> Path:
@@ -728,24 +768,14 @@ def show(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
         session = storage.get(session_id)
     except ValueError as err:
         if json_output:
-            emit_json({"ok": False, "error": {"code": "INVALID_SESSION_ID", "message": str(err)}}, indent=None)
+            _emit_error("INVALID_SESSION_ID", str(err))
         else:
             console.print(f"[red]❌ {err}[/red]")
         raise typer.Exit(code=1) from err
 
     if not session:
         if json_output:
-            emit_json(
-                {
-                    "ok": False,
-                    "error": {
-                        "code": "NOT_FOUND",
-                        "message": f"Session '{session_id}' not found.",
-                        "details": {"session_id": session_id, "kind": "session"},
-                    },
-                },
-                indent=None,
-            )
+            _emit_error("NOT_FOUND", f"Session '{session_id}' not found.", details={"session_id": session_id, "kind": "session"})
         else:
             console.print(f"[red]❌ Không tìm thấy phiên làm việc với ID: [bold]{session_id}[/bold][/red]")
         raise typer.Exit(code=1)
@@ -756,22 +786,24 @@ def show(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
     open_tickets = ticket_storage().list_open_for_session(session.session_id)
 
     if json_output:
-        done_count = sum(1 for t in tracked_tasks if t.status.value == "DONE")
-        payload = {
-            "ok": True,
-            "session": session.model_dump(mode="json"),
-            "task_summary": {
-                "total": len(tracked_tasks),
-                "done": done_count,
-                "in_progress": sum(1 for t in tracked_tasks if t.status.value == "IN_PROGRESS"),
-                "blocked": sum(1 for t in tracked_tasks if t.status.value == "BLOCKED"),
-                "pending": sum(1 for t in tracked_tasks if t.status.value == "PENDING"),
-            },
-            "open_tickets": [t.model_dump(mode="json") for t in open_tickets],
-            "telemetry": tel_summary,
-            "event_count": len(events),
-        }
-        emit_json(payload, indent=2)
+        def _count(status: str) -> int:
+            return sum(1 for t in tracked_tasks if t.status.value == status)
+
+        output = ShowOutput(
+            ok=True,
+            session=session,
+            task_summary=TaskCounts(
+                total=len(tracked_tasks),
+                done=_count("DONE"),
+                in_progress=_count("IN_PROGRESS"),
+                blocked=_count("BLOCKED"),
+                pending=_count("PENDING"),
+            ),
+            open_tickets=open_tickets,
+            telemetry=TelemetrySummary.model_validate(tel_summary) if tel_summary else None,
+            event_count=len(events),
+        )
+        emit_model(output, indent=2)  # Session_State passes the DLP_Filter on the way out (8.4)
         return
 
     console.print(f"[bold cyan]🔍 Chi tiết phiên: {session.session_id}[/bold cyan]")
@@ -1296,10 +1328,8 @@ def register_capability_command(
 
     def _reject(code: str, msg: str, extra: dict | None = None) -> None:
         if json_output:
-            err_body: dict = {"code": code, "message": msg}
-            if extra:
-                err_body.update(extra)
-            emit_json({"ok": False, "error": err_body}, indent=2)
+            error = CapabilityRejectError(code=code, message=msg, **(extra or {}))
+            emit_model(CapabilityRejectEnvelope(ok=False, error=error), indent=2)
         else:
             console.print(f"[bold red]❌ {msg}[/bold red]")
         raise typer.Exit(code=1)
@@ -1332,7 +1362,7 @@ def register_capability_command(
             {
                 "score": verdict.score,
                 "verdict": verdict.verdict,
-                "findings": [f.model_dump() for f in verdict.findings],
+                "findings": verdict.findings,
             },
         )
 
@@ -1361,13 +1391,7 @@ def register_capability_command(
     saved_dir = registry.register(manifest)
 
     if json_output:
-        emit_json(
-            {
-                "ok": True,
-                "capability": manifest.model_dump(mode="json"),
-                "path": str(saved_dir),
-            }
-        )
+        emit_model(CapabilityRegisterOutput(ok=True, capability=manifest, path=str(saved_dir)))
     else:
         console.print(
             f"[bold green]✅ Đã kiểm toán & đăng ký capability [cyan]{manifest.capability_id}[/cyan] "
@@ -1376,16 +1400,29 @@ def register_capability_command(
         )
 
 
-def _load_existing_session_or_exit(session_id: str) -> tuple[SessionStorage, SessionState]:
-    """Fail-closed helper: validates session_id and requires an existing persisted session."""
+def _load_existing_session_or_exit(
+    session_id: str, *, json_output: bool = False
+) -> tuple[SessionStorage, SessionState]:
+    """Fail-closed helper: validates session_id and requires an existing persisted session.
+
+    With `json_output` the refusal is the JSON error object (29.2), not a console line.
+    """
     storage = session_storage()
     try:
         existing = storage.get(session_id)
     except ValueError as err:
-        console.print(f"[red]❌ Session ID không hợp lệ: {err}[/red]")
+        if json_output:
+            _emit_error("INVALID_SESSION_ID", str(err), details={"session_id": session_id})
+        else:
+            console.print(f"[red]❌ Session ID không hợp lệ: {err}[/red]")
         raise typer.Exit(code=1) from None
     if existing is None:
-        console.print(f"[red]❌ Fail-closed: Không tìm thấy phiên '{session_id}' trong {storage.storage_dir}.[/red]")
+        if json_output:
+            _emit_error(
+                "NOT_FOUND", f"Session '{session_id}' not found.", details={"session_id": session_id, "kind": "session"}
+            )
+        else:
+            console.print(f"[red]❌ Fail-closed: Không tìm thấy phiên '{session_id}' trong {storage.storage_dir}.[/red]")
         raise typer.Exit(code=1)
     return storage, existing
 
@@ -1405,13 +1442,13 @@ def break_command(
     """QA Breaker độc lập: Quét SAST Security Gate theo nguồn tính điểm thống nhất (Phase 3)."""
     if not file_path.is_file():
         if json_output:
-            emit_json({"ok": False, "error": {"code": "NOT_FOUND", "message": f"File not found: {file_path}"}})
+            emit_model(ErrorEnvelope(ok=False, error=ErrorObject(code="NOT_FOUND", message=f"File not found: {file_path}")))
         else:
             console.print(f"[red]❌ File không tồn tại: {file_path}[/red]")
         raise typer.Exit(code=1)
 
     if session_id:
-        _load_existing_session_or_exit(session_id)  # fail closed with a clear message before scanning
+        _load_existing_session_or_exit(session_id, json_output=json_output)  # fail closed before scanning
 
     if not json_output:
         console.print(f"[bold cyan]🔨 Đang khởi chạy QA Lead Breaker để phân tích SAST file: [white]{file_path.name}[/white]...[/bold cyan]")
@@ -1439,19 +1476,19 @@ def break_command(
             console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_report.resolve()}[/bold][/green]")
 
     if json_output:
-        emit_json(
-            {
-                "ok": True,
-                "file": file_path.as_posix(),
-                "robustness_score": report.robustness_score,
-                "verdict": report.verdict,
-                "threshold": threshold,
-                "rules_checked": rules_checked,
-                "rule_groups": rule_groups,
-                "critical_count": critical_count,
-                "high_count": high_count,
-                "findings": [f.model_dump(mode="json") for f in sast_findings],
-            }
+        emit_model(
+            BreakOutput(
+                ok=True,
+                file=file_path.as_posix(),
+                robustness_score=report.robustness_score,
+                verdict=report.verdict,
+                threshold=threshold,
+                rules_checked=rules_checked,
+                rule_groups=rule_groups,
+                critical_count=critical_count,
+                high_count=high_count,
+                findings=sast_findings,
+            )
         )
 
     if report.verdict == "FAIL":

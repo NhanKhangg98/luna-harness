@@ -1,0 +1,218 @@
+{
+  "$defs": {
+    "ErrorEnvelope": {
+      "additionalProperties": false,
+      "description": "`{\"ok\": false, \"error\": {...}}`: every failed command with `--json`, including the shared error boundary.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorObject"
+        },
+        "ok": {
+          "const": false,
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "error"
+      ],
+      "title": "ErrorEnvelope",
+      "type": "object"
+    },
+    "ErrorObject": {
+      "additionalProperties": false,
+      "description": "The error of a failed command: a stable code (docs/ERRORS.md), a message and optional details.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorObject",
+      "type": "object"
+    },
+    "KBProposal": {
+      "description": "Passive proposal queued in kb_inbox awaiting 1-click Owner approval.",
+      "properties": {
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "dedup_hash": {
+          "default": "",
+          "title": "Dedup Hash",
+          "type": "string"
+        },
+        "doc_type": {
+          "$ref": "#/$defs/KnowledgeDocType",
+          "default": "principle"
+        },
+        "domain": {
+          "default": "general",
+          "title": "Domain",
+          "type": "string"
+        },
+        "problem": {
+          "default": "",
+          "title": "Problem",
+          "type": "string"
+        },
+        "proposal_id": {
+          "title": "Proposal Id",
+          "type": "string"
+        },
+        "proposed_tier": {
+          "$ref": "#/$defs/KnowledgeTier",
+          "default": 1
+        },
+        "rationale": {
+          "default": "",
+          "title": "Rationale",
+          "type": "string"
+        },
+        "resolved_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resolved At"
+        },
+        "source_event": {
+          "title": "Source Event",
+          "type": "string"
+        },
+        "source_ref": {
+          "title": "Source Ref",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ProposalStatus",
+          "default": "pending"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "content",
+        "source_event",
+        "source_ref"
+      ],
+      "title": "KBProposal",
+      "type": "object"
+    },
+    "KbDismissOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": true,
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "proposal": {
+          "$ref": "#/$defs/KBProposal"
+        }
+      },
+      "required": [
+        "ok",
+        "proposal"
+      ],
+      "title": "KbDismissOutput",
+      "type": "object"
+    },
+    "KnowledgeDocType": {
+      "description": "Canonical types of Knowledge Units.",
+      "enum": [
+        "principle",
+        "decision_adr",
+        "system_fact",
+        "doc",
+        "bug_lesson",
+        "inferred_note",
+        "external_ref"
+      ],
+      "title": "KnowledgeDocType",
+      "type": "string"
+    },
+    "KnowledgeTier": {
+      "description": "4-Tier Authority Hierarchy for System Judgment KB.",
+      "enum": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "title": "KnowledgeTier",
+      "type": "integer"
+    },
+    "ProposalStatus": {
+      "description": "Lifecycle status for passive KB inbox proposals.",
+      "enum": [
+        "pending",
+        "accepted",
+        "dismissed"
+      ],
+      "title": "ProposalStatus",
+      "type": "string"
+    }
+  },
+  "$id": "luna/cli/kb-dismiss.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/KbDismissOutput"
+    },
+    {
+      "$ref": "#/$defs/ErrorEnvelope"
+    }
+  ],
+  "title": "luna kb dismiss --json",
+  "x-luna-schema-version": 1
+}

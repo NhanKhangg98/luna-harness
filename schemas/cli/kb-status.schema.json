@@ -1,0 +1,151 @@
+{
+  "$defs": {
+    "ErrorEnvelope": {
+      "additionalProperties": false,
+      "description": "`{\"ok\": false, \"error\": {...}}`: every failed command with `--json`, including the shared error boundary.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorObject"
+        },
+        "ok": {
+          "const": false,
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "error"
+      ],
+      "title": "ErrorEnvelope",
+      "type": "object"
+    },
+    "ErrorObject": {
+      "additionalProperties": false,
+      "description": "The error of a failed command: a stable code (docs/ERRORS.md), a message and optional details.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorObject",
+      "type": "object"
+    },
+    "KBStatusReport": {
+      "description": "Health and inventory summary of the KB store.",
+      "properties": {
+        "archived_count": {
+          "default": 0,
+          "title": "Archived Count",
+          "type": "integer"
+        },
+        "by_tier": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "By Tier",
+          "type": "object"
+        },
+        "db_path": {
+          "title": "Db Path",
+          "type": "string"
+        },
+        "journal_mode": {
+          "default": "",
+          "title": "Journal Mode",
+          "type": "string"
+        },
+        "pending_proposals": {
+          "default": 0,
+          "title": "Pending Proposals",
+          "type": "integer"
+        },
+        "stale_count": {
+          "default": 0,
+          "title": "Stale Count",
+          "type": "integer"
+        },
+        "superseded_count": {
+          "default": 0,
+          "title": "Superseded Count",
+          "type": "integer"
+        },
+        "total_active": {
+          "default": 0,
+          "title": "Total Active",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "db_path"
+      ],
+      "title": "KBStatusReport",
+      "type": "object"
+    },
+    "KbStatusOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": true,
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/KBStatusReport"
+        }
+      },
+      "required": [
+        "ok",
+        "status"
+      ],
+      "title": "KbStatusOutput",
+      "type": "object"
+    }
+  },
+  "$id": "luna/cli/kb-status.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/KbStatusOutput"
+    },
+    {
+      "$ref": "#/$defs/ErrorEnvelope"
+    }
+  ],
+  "title": "luna kb status --json",
+  "x-luna-schema-version": 1
+}

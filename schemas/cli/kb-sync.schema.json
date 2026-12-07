@@ -1,0 +1,174 @@
+{
+  "$defs": {
+    "ErrorEnvelope": {
+      "additionalProperties": false,
+      "description": "`{\"ok\": false, \"error\": {...}}`: every failed command with `--json`, including the shared error boundary.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorObject"
+        },
+        "ok": {
+          "const": false,
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "error"
+      ],
+      "title": "ErrorEnvelope",
+      "type": "object"
+    },
+    "ErrorObject": {
+      "additionalProperties": false,
+      "description": "The error of a failed command: a stable code (docs/ERRORS.md), a message and optional details.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorObject",
+      "type": "object"
+    },
+    "KbSyncOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "db_path": {
+          "title": "Db Path",
+          "type": "string"
+        },
+        "ok": {
+          "const": true,
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "report": {
+          "$ref": "#/$defs/SyncReport"
+        }
+      },
+      "required": [
+        "ok",
+        "db_path",
+        "report"
+      ],
+      "title": "KbSyncOutput",
+      "type": "object"
+    },
+    "SyncReport": {
+      "description": "Structured audit summary returned by `KBWorker.sync()`.",
+      "properties": {
+        "added": {
+          "default": 0,
+          "title": "Added",
+          "type": "integer"
+        },
+        "drifted": {
+          "default": 0,
+          "title": "Drifted",
+          "type": "integer"
+        },
+        "files_scanned": {
+          "default": 0,
+          "title": "Files Scanned",
+          "type": "integer"
+        },
+        "legacy_tier1_staled": {
+          "default": 0,
+          "title": "Legacy Tier1 Staled",
+          "type": "integer"
+        },
+        "noop": {
+          "default": 0,
+          "title": "Noop",
+          "type": "integer"
+        },
+        "proposals_created": {
+          "default": 0,
+          "title": "Proposals Created",
+          "type": "integer"
+        },
+        "proposals_pending": {
+          "default": 0,
+          "title": "Proposals Pending",
+          "type": "integer"
+        },
+        "redacted_count": {
+          "default": 0,
+          "title": "Redacted Count",
+          "type": "integer"
+        },
+        "skipped_unverified": {
+          "default": 0,
+          "title": "Skipped Unverified",
+          "type": "integer"
+        },
+        "superseded": {
+          "default": 0,
+          "title": "Superseded",
+          "type": "integer"
+        },
+        "updated": {
+          "default": 0,
+          "title": "Updated",
+          "type": "integer"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "title": "SyncReport",
+      "type": "object"
+    }
+  },
+  "$id": "luna/cli/kb-sync.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/KbSyncOutput"
+    },
+    {
+      "$ref": "#/$defs/ErrorEnvelope"
+    }
+  ],
+  "title": "luna kb sync --json",
+  "x-luna-schema-version": 1
+}

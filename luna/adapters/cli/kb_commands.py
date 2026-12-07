@@ -6,13 +6,24 @@ All commands support `--json` for CI/Agent consumption with zero stdout pollutio
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import typer
+from pydantic import BaseModel
 from rich.table import Table
 
 from luna.adapters.cli.console import console
+from luna.adapters.cli.json_output import emit_model
+from luna.adapters.cli.output_models import (
+    KbAcceptOutput,
+    KbCompactOutput,
+    KbDismissOutput,
+    KbInboxOutput,
+    KbSearchOutput,
+    KbStatusOutput,
+    KbSyncOutput,
+    KbWriteOutput,
+)
 from luna.application.parsing import parse_enum
 from luna.core.kb import (
     KBSearchRequest,
@@ -37,8 +48,9 @@ def _resolve_kb_path(workspace: Path) -> Path:
     return workspace.resolve() / ".luna" / "kb" / "kb.sqlite"
 
 
-def _emit_json(payload: dict) -> None:
-    typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+def _emit(model: BaseModel) -> None:
+    # KB records were DLP-filtered when stored and packed (S-05); printed as before, without a second pass.
+    emit_model(model, indent=2, dlp=False)
 
 
 @kb_app.command("sync")
@@ -54,7 +66,7 @@ def kb_sync_command(
         report = worker.sync(bootstrap=bootstrap)
 
     if json_out:
-        _emit_json({"ok": True, "db_path": str(db_path), "report": report.model_dump()})
+        _emit(KbSyncOutput(ok=True, db_path=str(db_path), report=report))
         return
 
     console.print(
@@ -100,7 +112,7 @@ def kb_search_command(
         pack = build_context_pack(store, req)
 
     if json_out:
-        _emit_json({"ok": True, "pack": pack.model_dump()})
+        _emit(KbSearchOutput(ok=True, pack=pack))
         return
 
     table = Table(title=f"🧠 KB Decision Context Pack — '{pack.query}' (~{pack.estimated_tokens} tokens)")
@@ -139,7 +151,7 @@ def kb_inbox_command(
         proposals = store.list_proposals(status=st_enum)
 
     if json_out:
-        _emit_json({"ok": True, "count": len(proposals), "proposals": [p.model_dump(mode="json") for p in proposals]})
+        _emit(KbInboxOutput(ok=True, count=len(proposals), proposals=proposals))
         return
 
     table = Table(title=f"📥 KB Inbox ({st_enum.value}: {len(proposals)})")
@@ -170,13 +182,7 @@ def kb_accept_command(
         )
 
     if json_out:
-        _emit_json(
-            {
-                "ok": True,
-                "proposal": prop.model_dump(mode="json"),
-                "write_result": write_res.model_dump(mode="json") if write_res else None,
-            }
-        )
+        _emit(KbAcceptOutput(ok=True, proposal=prop, write_result=write_res))
         return
 
     uid = write_res.unit.id if write_res else ""
@@ -196,7 +202,7 @@ def kb_dismiss_command(
         prop, _ = store.resolve_proposal(proposal_id, accept=False, actor="human", reason=reason)
 
     if json_out:
-        _emit_json({"ok": True, "proposal": prop.model_dump(mode="json")})
+        _emit(KbDismissOutput(ok=True, proposal=prop))
         return
     console.print(f"[yellow]🗑️ Đã bỏ qua proposal {proposal_id}.[/yellow]")
 
@@ -228,7 +234,7 @@ def kb_add_decision_command(
         )
 
     if json_out:
-        _emit_json({"ok": True, "write_result": res.model_dump(mode="json")})
+        _emit(KbWriteOutput(ok=True, write_result=res))
         return
     console.print(f"[bold green]✅ ADR [{res.decision.value}]: {res.unit.id} — {res.unit.title}[/bold green]")
 
@@ -256,7 +262,7 @@ def kb_add_ref_command(
         )
 
     if json_out:
-        _emit_json({"ok": True, "write_result": res.model_dump(mode="json")})
+        _emit(KbWriteOutput(ok=True, write_result=res))
         return
     console.print(f"[bold green]✅ Tham chiếu ngoài [{res.decision.value}]: {res.unit.id} (Tier 4)[/bold green]")
 
@@ -273,7 +279,7 @@ def kb_compact_command(
         report = worker.compact()
 
     if json_out:
-        _emit_json({"ok": True, "report": report.model_dump()})
+        _emit(KbCompactOutput(ok=True, report=report))
         return
     console.print(
         f"[bold green]✅ KB Compact hoàn tất[/bold green]\n"
@@ -293,7 +299,7 @@ def kb_status_command(
         st = store.status()
 
     if json_out:
-        _emit_json({"ok": True, "status": st.model_dump()})
+        _emit(KbStatusOutput(ok=True, status=st))
         return
 
     console.print(

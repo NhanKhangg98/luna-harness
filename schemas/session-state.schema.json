@@ -1,0 +1,1345 @@
+{
+  "$defs": {
+    "AuditLogEntry": {
+      "additionalProperties": false,
+      "description": "One line of `SessionState.audit_log`.",
+      "properties": {
+        "action": {
+          "title": "Action",
+          "type": "string"
+        },
+        "actor": {
+          "title": "Actor",
+          "type": "string"
+        },
+        "details": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Details",
+          "type": "object"
+        },
+        "timestamp": {
+          "title": "Timestamp",
+          "type": "string"
+        }
+      },
+      "required": [
+        "timestamp",
+        "actor",
+        "action"
+      ],
+      "title": "AuditLogEntry",
+      "type": "object"
+    },
+    "CritiqueItem": {
+      "description": "Structured finding emitted by an adversarial reviewer for targeted producer rework.",
+      "properties": {
+        "finding": {
+          "title": "Finding",
+          "type": "string"
+        },
+        "item_id": {
+          "title": "Item Id",
+          "type": "string"
+        },
+        "required_fix": {
+          "default": "",
+          "title": "Required Fix",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/CritiqueSeverity",
+          "default": "blocker"
+        },
+        "target": {
+          "default": "general",
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item_id",
+        "finding"
+      ],
+      "title": "CritiqueItem",
+      "type": "object"
+    },
+    "CritiqueSeverity": {
+      "enum": [
+        "blocker",
+        "major",
+        "minor"
+      ],
+      "title": "CritiqueSeverity",
+      "type": "string"
+    },
+    "DoorClassification": {
+      "additionalProperties": false,
+      "description": "Bezos door classification of a plan (`door_type` is the enum value, e.g. `type_1_one_way`).",
+      "properties": {
+        "door_type": {
+          "title": "Door Type",
+          "type": "string"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reasons",
+          "type": "array"
+        }
+      },
+      "required": [
+        "door_type"
+      ],
+      "title": "DoorClassification",
+      "type": "object"
+    },
+    "GateResult": {
+      "additionalProperties": false,
+      "description": "Outcome of one quality gate in `SessionState.gate_results`.\n\nThe union of the keys the gates write (Intake, Planning, Readiness 6-dim, Adversarial Breaker,\nLive Execution, Test Integrity). A gate sets the keys it has; the rest stay absent.",
+      "properties": {
+        "actual_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Actual Hash"
+        },
+        "approved": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approved"
+        },
+        "baseline_status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Baseline Status"
+        },
+        "denial_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Denial Reason"
+        },
+        "expected_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Hash"
+        },
+        "key_fingerprint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key Fingerprint"
+        },
+        "network_errors": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Network Errors"
+        },
+        "passed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Passed"
+        },
+        "round": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Round"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        },
+        "tampered_files": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tampered Files"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target"
+        },
+        "threshold": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Threshold"
+        },
+        "trust_level": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trust Level"
+        },
+        "unhandled_500_errors": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unhandled 500 Errors"
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verdict"
+        },
+        "verified": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verified"
+        }
+      },
+      "title": "GateResult",
+      "type": "object"
+    },
+    "HITLAction": {
+      "description": "Four standardized Human-in-the-Loop resolution actions.",
+      "enum": [
+        "approve",
+        "edit",
+        "feedback",
+        "reject"
+      ],
+      "title": "HITLAction",
+      "type": "string"
+    },
+    "HITLCheckpoint": {
+      "description": "Serializable pause-and-resume checkpoint saved into SessionState.",
+      "properties": {
+        "checkpoint_id": {
+          "title": "Checkpoint Id",
+          "type": "string"
+        },
+        "debate_summary": {
+          "default": "",
+          "title": "Debate Summary",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "gate_type": {
+          "title": "Gate Type",
+          "type": "string"
+        },
+        "human_feedback": {
+          "default": "",
+          "title": "Human Feedback",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Options",
+          "type": "array"
+        },
+        "pending": {
+          "default": true,
+          "title": "Pending",
+          "type": "boolean"
+        },
+        "phase": {
+          "title": "Phase",
+          "type": "string"
+        },
+        "resolved_action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HITLAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "resolved_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resolved At"
+        },
+        "resolved_by": {
+          "default": "",
+          "title": "Resolved By",
+          "type": "string"
+        },
+        "resolved_reason": {
+          "default": "",
+          "title": "Resolved Reason",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "checkpoint_id",
+        "phase",
+        "gate_type",
+        "title",
+        "description"
+      ],
+      "title": "HITLCheckpoint",
+      "type": "object"
+    },
+    "HumanFeedbackEntry": {
+      "additionalProperties": false,
+      "description": "One human decision in `SessionState.human_feedback_history`.\n\n`reason`, `feedback` and `claimed_name` come from the v0.3.0 shape; the remaining optional keys\nare the approval audit fields of D8 (`ApprovalAuditRecord`).",
+      "properties": {
+        "action": {
+          "title": "Action",
+          "type": "string"
+        },
+        "actor": {
+          "title": "Actor",
+          "type": "string"
+        },
+        "channel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Channel"
+        },
+        "checkpoint_id": {
+          "default": "",
+          "title": "Checkpoint Id",
+          "type": "string"
+        },
+        "claimed_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Claimed Name"
+        },
+        "claimed_signoff": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Claimed Signoff"
+        },
+        "credential_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential Ref"
+        },
+        "decided_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Decided At"
+        },
+        "denial_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Denial Reason"
+        },
+        "entry_point": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Entry Point"
+        },
+        "feedback": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Feedback"
+        },
+        "identity": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Identity"
+        },
+        "identity_verification": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Identity Verification"
+        },
+        "key_fingerprint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key Fingerprint"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outcome"
+        },
+        "phase": {
+          "default": "",
+          "title": "Phase",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "timestamp": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timestamp"
+        }
+      },
+      "required": [
+        "action",
+        "actor"
+      ],
+      "title": "HumanFeedbackEntry",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "KBPreflightSummary": {
+      "additionalProperties": false,
+      "description": "Counts of what the KB pre-flight handed to Intake.",
+      "properties": {
+        "active_principles_count": {
+          "default": 0,
+          "title": "Active Principles Count",
+          "type": "integer"
+        },
+        "estimated_tokens": {
+          "default": 0,
+          "title": "Estimated Tokens",
+          "type": "integer"
+        },
+        "revisit_alerts_count": {
+          "default": 0,
+          "title": "Revisit Alerts Count",
+          "type": "integer"
+        },
+        "system_reality_count": {
+          "default": 0,
+          "title": "System Reality Count",
+          "type": "integer"
+        }
+      },
+      "title": "KBPreflightSummary",
+      "type": "object"
+    },
+    "ModelDiversity": {
+      "additionalProperties": false,
+      "description": "Producer vs Reviewer model independence of one pipeline pair (Q-05).",
+      "properties": {
+        "diversity_level": {
+          "title": "Diversity Level",
+          "type": "string"
+        },
+        "is_same_model": {
+          "title": "Is Same Model",
+          "type": "boolean"
+        },
+        "producer": {
+          "title": "Producer",
+          "type": "string"
+        },
+        "reviewer": {
+          "title": "Reviewer",
+          "type": "string"
+        },
+        "warning": {
+          "default": "",
+          "title": "Warning",
+          "type": "string"
+        }
+      },
+      "required": [
+        "producer",
+        "reviewer",
+        "diversity_level",
+        "is_same_model"
+      ],
+      "title": "ModelDiversity",
+      "type": "object"
+    },
+    "PackageAuditFinding": {
+      "properties": {
+        "package_name": {
+          "title": "Package Name",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "risk_level": {
+          "default": "HIGH",
+          "title": "Risk Level",
+          "type": "string"
+        }
+      },
+      "required": [
+        "package_name",
+        "reason"
+      ],
+      "title": "PackageAuditFinding",
+      "type": "object"
+    },
+    "PhaseName": {
+      "enum": [
+        "b0_intake",
+        "b0_planning",
+        "b3_design",
+        "b5_build",
+        "b5_breaker",
+        "b6_verify",
+        "b7_release"
+      ],
+      "title": "PhaseName",
+      "type": "string"
+    },
+    "PipelineStatus": {
+      "enum": [
+        "initialized",
+        "running",
+        "hitl_pending",
+        "completed",
+        "failed",
+        "cancelled",
+        "superseded"
+      ],
+      "title": "PipelineStatus",
+      "type": "string"
+    },
+    "RegistryAuditResult": {
+      "properties": {
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/PackageAuditFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        },
+        "unvetted_packages": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unvetted Packages",
+          "type": "array"
+        },
+        "vetted_packages": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Vetted Packages",
+          "type": "array"
+        }
+      },
+      "required": [
+        "passed",
+        "message"
+      ],
+      "title": "RegistryAuditResult",
+      "type": "object"
+    },
+    "ReworkRoundRecord": {
+      "description": "Audit record of one Producer <-> Adversarial Reviewer iteration.\n\nScores must be finite: a NaN written to the session file comes back as `null` and the session no longer\nloads (Requirement 21.6, task 26.4).",
+      "properties": {
+        "approved": {
+          "default": false,
+          "title": "Approved",
+          "type": "boolean"
+        },
+        "circuit_breaker_triggered": {
+          "default": false,
+          "title": "Circuit Breaker Triggered",
+          "type": "boolean"
+        },
+        "critiques": {
+          "items": {
+            "$ref": "#/$defs/CritiqueItem"
+          },
+          "title": "Critiques",
+          "type": "array"
+        },
+        "phase": {
+          "title": "Phase",
+          "type": "string"
+        },
+        "producer_score": {
+          "default": 1.0,
+          "title": "Producer Score",
+          "type": "number"
+        },
+        "recommendations": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Recommendations",
+          "type": "array"
+        },
+        "reflexion_note": {
+          "default": "",
+          "title": "Reflexion Note",
+          "type": "string"
+        },
+        "reviewer_score": {
+          "default": 1.0,
+          "title": "Reviewer Score",
+          "type": "number"
+        },
+        "round_number": {
+          "title": "Round Number",
+          "type": "integer"
+        },
+        "stop_reason": {
+          "default": "",
+          "title": "Stop Reason",
+          "type": "string"
+        },
+        "timestamp": {
+          "title": "Timestamp",
+          "type": "string"
+        }
+      },
+      "required": [
+        "phase",
+        "round_number"
+      ],
+      "title": "ReworkRoundRecord",
+      "type": "object"
+    },
+    "SessionArtifacts": {
+      "additionalProperties": false,
+      "description": "Every artifact a session can hold; an absent artifact is `None`.",
+      "properties": {
+        "baseline_test_dir": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Baseline Test Dir"
+        },
+        "baseline_test_files_map": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Baseline Test Files Map"
+        },
+        "baseline_test_signature": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Baseline Test Signature"
+        },
+        "baseline_test_suite_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Baseline Test Suite Hash"
+        },
+        "bezos_door_classification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DoorClassification"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "breaker_report": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Breaker Report"
+        },
+        "dependency_registry_audit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegistryAuditResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "independent_review": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Independent Review"
+        },
+        "intake_analysis": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Intake Analysis"
+        },
+        "kb_preflight_context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KBPreflightSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "live_execution_report": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Live Execution Report"
+        },
+        "model_diversity": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/ModelDiversity"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Diversity"
+        },
+        "planning_review": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Planning Review"
+        },
+        "planning_spec": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Planning Spec"
+        },
+        "requirement": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Requirement"
+        },
+        "synthetic": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Synthetic"
+        },
+        "type1_door_approved": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Type1 Door Approved"
+        }
+      },
+      "title": "SessionArtifacts",
+      "type": "object"
+    },
+    "SessionTrustLevel": {
+      "description": "Distinguishes unverified AI self-evaluation from human or blind-reviewed gates (CR-002).",
+      "enum": [
+        "unverified",
+        "self_evaluated",
+        "human_verified",
+        "blind_reviewed"
+      ],
+      "title": "SessionTrustLevel",
+      "type": "string"
+    },
+    "TaskExecutionRecord": {
+      "description": "Execution tracking record for a single PlanningSpec PlanTask (`luna.core.tasks` re-exports it).",
+      "properties": {
+        "acceptance_criteria": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Acceptance Criteria",
+          "type": "array"
+        },
+        "blocked_reason": {
+          "default": "",
+          "title": "Blocked Reason",
+          "type": "string"
+        },
+        "completed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Completed At"
+        },
+        "dependencies": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Dependencies",
+          "type": "array"
+        },
+        "evidence_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Refs",
+          "type": "array"
+        },
+        "layer": {
+          "default": "core",
+          "title": "Layer",
+          "type": "string"
+        },
+        "linked_ticket_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Linked Ticket Ids",
+          "type": "array"
+        },
+        "owner": {
+          "default": "",
+          "title": "Owner",
+          "type": "string"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Started At"
+        },
+        "status": {
+          "$ref": "#/$defs/TaskStatus",
+          "default": "PENDING"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "title"
+      ],
+      "title": "TaskExecutionRecord",
+      "type": "object"
+    },
+    "TaskStatus": {
+      "enum": [
+        "PENDING",
+        "IN_PROGRESS",
+        "BLOCKED",
+        "DONE"
+      ],
+      "title": "TaskStatus",
+      "type": "string"
+    }
+  },
+  "$id": "luna/session-state.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Tracks full execution state, artifacts, rework debate history, and HITL checkpoints.",
+  "properties": {
+    "artifacts": {
+      "$ref": "#/$defs/SessionArtifacts"
+    },
+    "audit_log": {
+      "items": {
+        "$ref": "#/$defs/AuditLogEntry"
+      },
+      "title": "Audit Log",
+      "type": "array"
+    },
+    "completed_phases": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Completed Phases",
+      "type": "array"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "current_phase": {
+      "$ref": "#/$defs/PhaseName",
+      "default": "b0_intake"
+    },
+    "gate_results": {
+      "additionalProperties": {
+        "$ref": "#/$defs/GateResult"
+      },
+      "title": "Gate Results",
+      "type": "object"
+    },
+    "human_feedback_history": {
+      "items": {
+        "$ref": "#/$defs/HumanFeedbackEntry"
+      },
+      "title": "Human Feedback History",
+      "type": "array"
+    },
+    "is_synthetic": {
+      "default": false,
+      "title": "Is Synthetic",
+      "type": "boolean"
+    },
+    "parent_session_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Parent Session Id"
+    },
+    "pending_checkpoint": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HITLCheckpoint"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "revision": {
+      "default": 0,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "rework_history": {
+      "items": {
+        "$ref": "#/$defs/ReworkRoundRecord"
+      },
+      "title": "Rework History",
+      "type": "array"
+    },
+    "schema_version": {
+      "default": 1,
+      "minimum": 0,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    },
+    "spec_version": {
+      "default": "1.0",
+      "title": "Spec Version",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/PipelineStatus",
+      "default": "initialized"
+    },
+    "supersede_reason": {
+      "default": "",
+      "title": "Supersede Reason",
+      "type": "string"
+    },
+    "superseded_by": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Superseded By"
+    },
+    "task_executions": {
+      "additionalProperties": {
+        "$ref": "#/$defs/TaskExecutionRecord"
+      },
+      "title": "Task Executions",
+      "type": "object"
+    },
+    "ticket_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Ticket Id"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    },
+    "trust_level": {
+      "$ref": "#/$defs/SessionTrustLevel",
+      "default": "unverified"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "title"
+  ],
+  "title": "Luna Session_State",
+  "type": "object",
+  "x-luna-schema-version": 1
+}

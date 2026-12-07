@@ -1,0 +1,124 @@
+{
+  "$defs": {
+    "CompactReport": {
+      "description": "Audit output of a compaction cycle.",
+      "properties": {
+        "archived_expired_tier3": {
+          "default": 0,
+          "title": "Archived Expired Tier3",
+          "type": "integer"
+        },
+        "backup_path": {
+          "title": "Backup Path",
+          "type": "string"
+        },
+        "optimized_fts": {
+          "default": true,
+          "title": "Optimized Fts",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "backup_path"
+      ],
+      "title": "CompactReport",
+      "type": "object"
+    },
+    "ErrorEnvelope": {
+      "additionalProperties": false,
+      "description": "`{\"ok\": false, \"error\": {...}}`: every failed command with `--json`, including the shared error boundary.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorObject"
+        },
+        "ok": {
+          "const": false,
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "error"
+      ],
+      "title": "ErrorEnvelope",
+      "type": "object"
+    },
+    "ErrorObject": {
+      "additionalProperties": false,
+      "description": "The error of a failed command: a stable code (docs/ERRORS.md), a message and optional details.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorObject",
+      "type": "object"
+    },
+    "KbCompactOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": true,
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "report": {
+          "$ref": "#/$defs/CompactReport"
+        }
+      },
+      "required": [
+        "ok",
+        "report"
+      ],
+      "title": "KbCompactOutput",
+      "type": "object"
+    }
+  },
+  "$id": "luna/cli/kb-compact.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/KbCompactOutput"
+    },
+    {
+      "$ref": "#/$defs/ErrorEnvelope"
+    }
+  ],
+  "title": "luna kb compact --json",
+  "x-luna-schema-version": 1
+}

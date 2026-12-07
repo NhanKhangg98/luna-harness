@@ -126,6 +126,7 @@
 - `luna reject`
 - `luna resume`
 - `luna run`
+- `luna schema`
 - `luna sessions`
 - `luna show`
 - `luna task add`

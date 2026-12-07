@@ -1,0 +1,347 @@
+{
+  "$defs": {
+    "ErrorEnvelope": {
+      "additionalProperties": false,
+      "description": "`{\"ok\": false, \"error\": {...}}`: every failed command with `--json`, including the shared error boundary.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorObject"
+        },
+        "ok": {
+          "const": false,
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "error"
+      ],
+      "title": "ErrorEnvelope",
+      "type": "object"
+    },
+    "ErrorObject": {
+      "additionalProperties": false,
+      "description": "The error of a failed command: a stable code (docs/ERRORS.md), a message and optional details.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorObject",
+      "type": "object"
+    },
+    "KBWriteResult": {
+      "description": "Outcome of a governed Write Gate operation.",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/WriteDecision"
+        },
+        "redacted_count": {
+          "default": 0,
+          "title": "Redacted Count",
+          "type": "integer"
+        },
+        "superseded_unit_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Superseded Unit Id"
+        },
+        "unit": {
+          "$ref": "#/$defs/KnowledgeUnit"
+        }
+      },
+      "required": [
+        "decision",
+        "unit"
+      ],
+      "title": "KBWriteResult",
+      "type": "object"
+    },
+    "KbWriteOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": true,
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "write_result": {
+          "$ref": "#/$defs/KBWriteResult"
+        }
+      },
+      "required": [
+        "ok",
+        "write_result"
+      ],
+      "title": "KbWriteOutput",
+      "type": "object"
+    },
+    "KnowledgeDocType": {
+      "description": "Canonical types of Knowledge Units.",
+      "enum": [
+        "principle",
+        "decision_adr",
+        "system_fact",
+        "doc",
+        "bug_lesson",
+        "inferred_note",
+        "external_ref"
+      ],
+      "title": "KnowledgeDocType",
+      "type": "string"
+    },
+    "KnowledgeStatus": {
+      "description": "Lifecycle status for bi-temporal knowledge governance.",
+      "enum": [
+        "active",
+        "stale",
+        "superseded",
+        "archived"
+      ],
+      "title": "KnowledgeStatus",
+      "type": "string"
+    },
+    "KnowledgeTier": {
+      "description": "4-Tier Authority Hierarchy for System Judgment KB.",
+      "enum": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "title": "KnowledgeTier",
+      "type": "integer"
+    },
+    "KnowledgeTrustLevel": {
+      "description": "Provenance trust level — enforced deterministically in Python.",
+      "enum": [
+        "human_approved",
+        "verified_evidence",
+        "inferred",
+        "external"
+      ],
+      "title": "KnowledgeTrustLevel",
+      "type": "string"
+    },
+    "KnowledgeUnit": {
+      "description": "Canonical unit stored in Luna's 4-Tier System Judgment KB.",
+      "properties": {
+        "chosen": {
+          "default": "",
+          "title": "Chosen",
+          "type": "string"
+        },
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "content_hash": {
+          "default": "",
+          "title": "Content Hash",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "doc_type": {
+          "$ref": "#/$defs/KnowledgeDocType"
+        },
+        "domain": {
+          "default": "general",
+          "title": "Domain",
+          "type": "string"
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires At"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "linked_hash": {
+          "default": "",
+          "title": "Linked Hash",
+          "type": "string"
+        },
+        "linked_paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Linked Paths",
+          "type": "array"
+        },
+        "problem": {
+          "default": "",
+          "title": "Problem",
+          "type": "string"
+        },
+        "rejected_alternatives": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Rejected Alternatives",
+          "type": "array"
+        },
+        "revisit_when": {
+          "default": "",
+          "title": "Revisit When",
+          "type": "string"
+        },
+        "source_uri": {
+          "title": "Source Uri",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/KnowledgeStatus",
+          "default": "active"
+        },
+        "superseded_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Superseded By"
+        },
+        "synonyms": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Synonyms",
+          "type": "array"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "tier": {
+          "$ref": "#/$defs/KnowledgeTier"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "trust_level": {
+          "$ref": "#/$defs/KnowledgeTrustLevel"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "valid_from": {
+          "format": "date-time",
+          "title": "Valid From",
+          "type": "string"
+        },
+        "valid_to": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Valid To"
+        }
+      },
+      "required": [
+        "tier",
+        "doc_type",
+        "trust_level",
+        "title",
+        "content",
+        "source_uri"
+      ],
+      "title": "KnowledgeUnit",
+      "type": "object"
+    },
+    "WriteDecision": {
+      "description": "Search-before-Write state machine outcomes (anti-bloat).",
+      "enum": [
+        "ADD",
+        "UPDATE",
+        "SUPERSEDE",
+        "NOOP"
+      ],
+      "title": "WriteDecision",
+      "type": "string"
+    }
+  },
+  "$id": "luna/cli/kb-add-ref.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/KbWriteOutput"
+    },
+    {
+      "$ref": "#/$defs/ErrorEnvelope"
+    }
+  ],
+  "title": "luna kb add-ref --json",
+  "x-luna-schema-version": 1
+}

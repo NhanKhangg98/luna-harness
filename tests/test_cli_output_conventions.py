@@ -56,6 +56,7 @@ _OTHER_COMMANDS = [
     ["resume", "nope"],
     ["cr", "create", "--title", "t", "--description", "d", "--requester", "r"],
     ["init"],
+    ["schema", "--check"],
 ]
 
 

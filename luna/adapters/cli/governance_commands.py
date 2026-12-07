@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any, NoReturn
 
 import typer
+from pydantic import BaseModel
 
 from luna.adapters.approval import wiring
 from luna.adapters.cli.approval_flow import (
@@ -27,14 +28,26 @@ from luna.adapters.cli.console import (
     display_tasks_table,
     display_tickets_table,
 )
-from luna.adapters.cli.json_output import emit_json
+from luna.adapters.cli.json_output import emit_model
 from luna.adapters.cli.messages import assess_command, display_message
+from luna.adapters.cli.output_models import (
+    BugListOutput,
+    BugOutput,
+    ChangeRequestListOutput,
+    ChangeRequestOutput,
+    ErrorEnvelope,
+    ErrorObject,
+    TaskInitOutput,
+    TaskListOutput,
+    TaskOutput,
+    TaskSummary,
+)
 from luna.application.error_codes import error_code
 from luna.application.governance import GovernanceService
 from luna.core.errors import HumanApprovalRequiredError, LunaError
 from luna.core.security.approval_guard import ApprovalGuard
 from luna.core.security.approval_requests import cr_approval_request, cr_is_type1
-from luna.core.tickets import CRStatus
+from luna.core.tickets import BugTicket, ChangeRequest, CRStatus
 from luna.settings_context import session_storage, ticket_storage
 
 task_app = typer.Typer(
@@ -51,8 +64,8 @@ bug_app = typer.Typer(
 )
 
 
-def _emit_json(payload: dict[str, Any]) -> None:
-    emit_json(payload)  # DLP-filtered shared emitter (8.4)
+def _emit(model: BaseModel) -> None:
+    emit_model(model)  # DLP-filtered shared emitter (8.4), one model per output (29.2)
 
 
 def _fail(
@@ -64,12 +77,8 @@ def _fail(
     details: dict[str, Any] | None = None,
 ) -> NoReturn:
     if json_output:
-        error: dict[str, Any] = {"code": code, "message": message}
-        if reason is not None:
-            error["reason"] = reason
-        if details is not None:
-            error["details"] = details  # same shape as the CLI-wide LunaError catch point
-        _emit_json({"ok": False, "error": error})
+        # same shape as the CLI-wide LunaError catch point
+        _emit(ErrorEnvelope(ok=False, error=ErrorObject(code=code, message=message, details=details, reason=reason)))
     else:
         console.print(f"[red]❌ {message}[/red]")
     raise typer.Exit(code=1)
@@ -92,8 +101,11 @@ def _service(approval_guard: ApprovalGuard | None = None) -> GovernanceService:
     )
 
 
-def _emit_ticket(ticket: Any) -> None:
-    _emit_json({"ok": True, "ticket": ticket.model_dump(mode="json")})
+def _emit_ticket(ticket: ChangeRequest | BugTicket) -> None:
+    if isinstance(ticket, ChangeRequest):
+        _emit(ChangeRequestOutput(ok=True, ticket=ticket))
+    else:
+        _emit(BugOutput(ok=True, ticket=ticket))
 
 
 # ============================================================================
@@ -114,7 +126,7 @@ def task_init(
         _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "session_id": session_id, "count": len(tasks), "tasks": [t.model_dump(mode="json") for t in tasks]})
+        _emit(TaskInitOutput(ok=True, session_id=session_id, count=len(tasks), tasks=tasks))
     else:
         console.print(f"[green]✅ Đã khởi tạo {len(tasks)} PlanTask cho phiên {session_id}.[/green]")
         display_tasks_table(tasks, title=f"📋 PLANTASK TRACKER — {session_id}")
@@ -139,7 +151,7 @@ def task_add(
         _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "session_id": session_id, "task": rec.model_dump(mode="json")})
+        _emit(TaskOutput(ok=True, session_id=session_id, task=rec))
     else:
         console.print(f"[green]✅ Đã thêm task [bold]{rec.task_id}[/bold] vào phiên {session_id}.[/green]")
 
@@ -158,12 +170,8 @@ def task_list(
     summary, tasks = listing.summary, listing.tasks
 
     if json_output:
-        _emit_json({
-            "ok": True,
-            "session_id": session_id,
-            "summary": {k: v for k, v in summary.items() if k != "tasks"},
-            "tasks": [t.model_dump(mode="json") for t in tasks],
-        })
+        task_summary = TaskSummary.model_validate({k: v for k, v in summary.items() if k != "tasks"})
+        _emit(TaskListOutput(ok=True, session_id=session_id, summary=task_summary, tasks=tasks))
     else:
         console.print(
             f"[bold cyan]📊 Tiến độ {session_id}:[/bold cyan] "
@@ -187,7 +195,7 @@ def task_start(
         _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "session_id": session_id, "task": rec.model_dump(mode="json")})
+        _emit(TaskOutput(ok=True, session_id=session_id, task=rec))
     else:
         console.print(f"[cyan]▶ Đã bắt đầu task [bold]{rec.task_id}[/bold] ({rec.title}) -> IN_PROGRESS.[/cyan]")
 
@@ -206,7 +214,7 @@ def task_done(
         _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "session_id": session_id, "task": rec.model_dump(mode="json")})
+        _emit(TaskOutput(ok=True, session_id=session_id, task=rec))
     else:
         console.print(
             f"[green]✅ Task [bold]{rec.task_id}[/bold] đã hoàn tất DONE.[/green]\n"
@@ -229,7 +237,7 @@ def task_block(
         _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "session_id": session_id, "task": rec.model_dump(mode="json")})
+        _emit(TaskOutput(ok=True, session_id=session_id, task=rec))
     else:
         console.print(f"[yellow]⛔ Task [bold]{rec.task_id}[/bold] chuyển sang BLOCKED: {rec.blocked_reason}[/yellow]")
 
@@ -281,7 +289,7 @@ def cr_list(
         _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "count": len(items), "tickets": [t.model_dump(mode="json") for t in items]})
+        _emit(ChangeRequestListOutput(ok=True, count=len(items), tickets=items))
     else:
         display_tickets_table(items, title="🔀 DANH SÁCH CHANGE REQUESTS (CR)")
 
@@ -500,7 +508,7 @@ def bug_list(
         _fail_with(err, json_output=json_output)
 
     if json_output:
-        _emit_json({"ok": True, "count": len(items), "tickets": [t.model_dump(mode="json") for t in items]})
+        _emit(BugListOutput(ok=True, count=len(items), tickets=items))
     else:
         display_tickets_table(items, title="🐞 DANH SÁCH BUG TICKETS")
 

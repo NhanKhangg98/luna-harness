@@ -1,0 +1,196 @@
+{
+  "$defs": {
+    "BreakOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "critical_count": {
+          "title": "Critical Count",
+          "type": "integer"
+        },
+        "file": {
+          "title": "File",
+          "type": "string"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/SASTFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "high_count": {
+          "title": "High Count",
+          "type": "integer"
+        },
+        "ok": {
+          "const": true,
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "robustness_score": {
+          "title": "Robustness Score",
+          "type": "number"
+        },
+        "rule_groups": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Rule Groups",
+          "type": "object"
+        },
+        "rules_checked": {
+          "title": "Rules Checked",
+          "type": "integer"
+        },
+        "threshold": {
+          "title": "Threshold",
+          "type": "number"
+        },
+        "verdict": {
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "file",
+        "robustness_score",
+        "verdict",
+        "threshold",
+        "rules_checked",
+        "rule_groups",
+        "critical_count",
+        "high_count",
+        "findings"
+      ],
+      "title": "BreakOutput",
+      "type": "object"
+    },
+    "ErrorEnvelope": {
+      "additionalProperties": false,
+      "description": "`{\"ok\": false, \"error\": {...}}`: every failed command with `--json`, including the shared error boundary.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorObject"
+        },
+        "ok": {
+          "const": false,
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "error"
+      ],
+      "title": "ErrorEnvelope",
+      "type": "object"
+    },
+    "ErrorObject": {
+      "additionalProperties": false,
+      "description": "The error of a failed command: a stable code (docs/ERRORS.md), a message and optional details.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorObject",
+      "type": "object"
+    },
+    "SASTFinding": {
+      "description": "Security vulnerability detected during static analysis.",
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "file_path": {
+          "default": "",
+          "title": "File Path",
+          "type": "string"
+        },
+        "line_number": {
+          "default": 0,
+          "title": "Line Number",
+          "type": "integer"
+        },
+        "recommendation": {
+          "default": "",
+          "title": "Recommendation",
+          "type": "string"
+        },
+        "rule_id": {
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "severity": {
+          "title": "Severity",
+          "type": "string"
+        },
+        "snippet": {
+          "default": "",
+          "title": "Snippet",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule_id",
+        "severity",
+        "title",
+        "description"
+      ],
+      "title": "SASTFinding",
+      "type": "object"
+    }
+  },
+  "$id": "luna/cli/break.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/BreakOutput"
+    },
+    {
+      "$ref": "#/$defs/ErrorEnvelope"
+    }
+  ],
+  "title": "luna break --json",
+  "x-luna-schema-version": 1
+}

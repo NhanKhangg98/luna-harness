@@ -238,6 +238,7 @@ CLI_STATE_CHANGING = [
 CLI_NO_SESSION_CHANGE = {
     "approver keygen", "approver presign", "approver register", "approver show", "audit-code", "benchmark",
     "init",  # scaffolds .luna/ and .env; touches no session (Requirement 27)
+    "schema",  # writes or checks schemas/; touches no session (Requirement 29)
     "bug close", "bug create", "bug list", "bug show", "bug start", "bug triage", "bug verify",
     "cr approve", "cr assess", "cr list", "cr reject", "cr show",  # ticket-only writes; events via _emit
     "docs check", "docs manifest", "docs sync", "doctor", "export-dataset", "harvest", "harvest-golden",

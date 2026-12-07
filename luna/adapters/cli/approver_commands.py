@@ -7,7 +7,6 @@ Addresses Pain Points: A-01 (agent cannot self-approve Type-1), O-05.
 from __future__ import annotations
 
 import getpass
-import json
 import re
 from typing import Any
 
@@ -16,11 +15,18 @@ import typer
 from luna.adapters.approval import wiring
 from luna.adapters.cli.approval_flow import print_approval_request
 from luna.adapters.cli.console import console
+from luna.adapters.cli.json_output import emit_model
 from luna.adapters.cli.messages import (
     REASON_TTL_ABOVE_MAX,
     REASON_TTL_INVALID,
     REASON_TTL_NOT_POSITIVE,
     display_message,
+)
+from luna.adapters.cli.output_models import (
+    ApproverEntry,
+    ApproverShowOutput,
+    ErrorEnvelope,
+    ErrorObject,
 )
 from luna.core.errors import InvalidInputError, LunaError
 from luna.core.ports.approver import ApproverUnavailableError, encode_token
@@ -66,19 +72,17 @@ def _fail(
     message: str, *, json_output: bool = False, code: str = "VALIDATION_ERROR", details: dict[str, Any] | None = None
 ) -> None:
     if json_output:
-        error: dict[str, Any] = {"code": code, "message": message}
-        if details:
-            error["details"] = details
-        typer.echo(json.dumps({"ok": False, "error": error}, ensure_ascii=False))
+        error = ErrorObject(code=code, message=message, details=details or None)
+        emit_model(ErrorEnvelope(ok=False, error=error), indent=None, dlp=False)
     else:
         console.print(f"[red]❌ {message}[/red]", markup=True, highlight=False)
     raise typer.Exit(code=1)
 
 
-def _signing_approver() -> Any:
+def _signing_approver(*, json_output: bool = False) -> Any:
     approver = wiring.make_approver()
     if not hasattr(approver, "generate_key"):
-        _fail("Adapter duyệt hiện tại không hỗ trợ quản lý khoá.")
+        _fail("Adapter duyệt hiện tại không hỗ trợ quản lý khoá.", json_output=json_output)
     return approver
 
 
@@ -120,17 +124,17 @@ def approver_show(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """In nhãn và Key_Fingerprint các khoá đã đăng ký, kèm dòng cấu hình ghim mẫu cho CI."""
-    approver = _signing_approver()
+    approver = _signing_approver(json_output=json_output)
     entries = approver.registered()
     pin_line = f"{FINGERPRINT_PIN_VAR}=" + ",".join(e["fingerprint"] for e in entries)
     if json_output:
-        typer.echo(
-            json.dumps(
-                {"ok": True, "approvers_file": str(approver.approvers_file), "approvers": entries, "ci_pin": pin_line},
-                indent=2,
-                ensure_ascii=False,
-            )
+        output = ApproverShowOutput(
+            ok=True,
+            approvers_file=str(approver.approvers_file),
+            approvers=[ApproverEntry(**entry) for entry in entries],
+            ci_pin=pin_line,
         )
+        emit_model(output, indent=2, dlp=False)  # fingerprints are public; printed as before
         return
     if not entries:
         console.print(f"[yellow]Chưa có khoá nào trong {approver.approvers_file}.[/yellow]")

@@ -284,8 +284,12 @@ def test_json_emitters_all_use_shared_function() -> None:
         src = (root / rel).read_text(encoding="utf-8")
         assert not re.search(r"typer\.echo\(\s*json\.dumps", src), rel
         assert not re.search(r"json\.dumps\(\s*session\.model_dump", src), rel
+    # cũ -> mới (task 35.1): cũ governance printed dicts through `emit_json(payload)`; mới every command prints a
+    # model through `emit_model`, which sends the dumped model through the same DLP-filtered `emit_json`.
     gov = (root / "adapters/cli/governance_commands.py").read_text(encoding="utf-8")
-    assert "emit_json(payload)" in gov
+    assert "emit_model(model)" in gov and "emit_json(" not in gov
+    shared = (root / "adapters/cli/json_output.py").read_text(encoding="utf-8")
+    assert "emit_json(payload, indent=indent)" in shared and "sanitize_data(payload)" in shared
 
 # ---- 11.4: test-live response body is filtered before the session write (no code change) ---
 

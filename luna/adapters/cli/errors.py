@@ -18,7 +18,6 @@ Typer's own exits (`typer.Exit`, usage errors, `Abort`) pass through untouched.
 from __future__ import annotations
 
 import functools
-import json
 import sys
 from collections.abc import Callable, Sequence
 from typing import Any, NoReturn
@@ -55,13 +54,12 @@ def _display_message(err: LunaError) -> str:
 
 def report_luna_error(err: LunaError, *, json_output: bool = False) -> NoReturn:
     if json_output:
-        typer.echo(
-            json.dumps(
-                {"ok": False, "error": {"code": err.code, "message": err.message, "details": err.details}},
-                ensure_ascii=False,
-                default=str,
-            )
-        )
+        from luna.adapters.cli.json_output import emit_model
+        from luna.adapters.cli.output_models import ErrorEnvelope, ErrorObject
+
+        error = ErrorObject(code=err.code, message=err.message, details=err.details)
+        # One line; the message of a non-domain error already passed the DLP_Filter (to_domain_error).
+        emit_model(ErrorEnvelope(ok=False, error=error), indent=None, dlp=False)
     else:
         from luna.adapters.cli.console import console
 

@@ -9,14 +9,21 @@ Adapter layer (CR-001 / DS-05):
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 import typer
+from pydantic import BaseModel
 from rich.table import Table
 
 from luna.adapters.cli.console import console, console_event_listener
+from luna.adapters.cli.json_output import emit_model
+from luna.adapters.cli.output_models import (
+    DocsCheckOutput,
+    DocsErrorOutput,
+    DocsManifestOutput,
+    DocsSyncOutput,
+)
 from luna.core.docsync import (
     DEFAULT_MANIFEST_PATH,
     DocSyncError,
@@ -104,14 +111,14 @@ def _emit_gate_event(
     )
 
 
+def _emit(model: BaseModel) -> None:
+    # One line, no DLP pass: hashes and file names only, printed exactly as before (29.2).
+    emit_model(model, indent=None, dlp=False)
+
+
 def _print_error(kind: str, detail: str, *, json_output: bool) -> None:
     if json_output:
-        typer.echo(
-            json.dumps(
-                {"status": "error", "error_kind": kind, "detail": detail, "drifts": []},
-                ensure_ascii=False,
-            )
-        )
+        _emit(DocsErrorOutput(status="error", error_kind=kind, detail=detail, drifts=[]))
     else:
         console.print(f"[bold red]🛑 Lỗi Doc-Sync [{kind}]:[/bold red] {detail}")
 
@@ -201,7 +208,7 @@ def docs_check_command(
     )
 
     if json_output:
-        typer.echo(json.dumps(payload, ensure_ascii=False))
+        _emit(DocsCheckOutput.model_validate(payload))
     else:
         for warn in payload.get("warnings", []):
             console.print(f"[yellow]⚠️  {warn}[/yellow]")
@@ -281,7 +288,7 @@ def docs_sync_command(
     )
 
     if json_output:
-        typer.echo(json.dumps(payload, ensure_ascii=False))
+        _emit(DocsSyncOutput.model_validate(payload))
     else:
         mode = "DRY-RUN" if payload["dry_run"] else "WRITE"
         console.print(
@@ -345,7 +352,7 @@ def docs_manifest_command(
         raise typer.Exit(code=2)
 
     if json_output:
-        typer.echo(json.dumps({"status": "ok", **payload}, ensure_ascii=False))
+        _emit(DocsManifestOutput.model_validate({"status": "ok", **payload}))
     else:
         h = payload["manifest"]["facts_hash"][:12]
         console.print(f"[bold green]✅ Đã xuất manifest:[/bold green] {payload['output']} (facts_hash={h})")

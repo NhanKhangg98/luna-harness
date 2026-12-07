@@ -220,11 +220,12 @@ class GovernanceService:
 
     def list_crs(
         self, *, session_id: str | None = None, status: CRStatus | str | None = None
-    ) -> list[ChangeRequest | BugTicket]:
+    ) -> list[ChangeRequest]:
         wanted = parse_optional_enum(CRStatus, status, "status")
-        return self.ticket_storage.list_tickets(
+        tickets = self.ticket_storage.list_tickets(
             ticket_type=TicketType.CR, session_id=session_id, status=wanted.value if wanted else None
         )
+        return [t for t in tickets if isinstance(t, ChangeRequest)]  # the type filter already holds; narrows the type
 
     def show_cr(self, ticket_id: str) -> ChangeRequest:
         cr = self.ticket_storage.get_cr(ticket_id)
@@ -283,14 +284,15 @@ class GovernanceService:
         session_id: str | None = None,
         status: BugStatus | str | None = None,
         severity: BugSeverity | str | None = None,
-    ) -> list[ChangeRequest | BugTicket]:
+    ) -> list[BugTicket]:
         wanted = parse_optional_enum(BugStatus, status, "status")
-        return self.ticket_storage.list_tickets(
+        tickets = self.ticket_storage.list_tickets(
             ticket_type=TicketType.BUG,
             session_id=session_id,
             status=wanted.value if wanted else None,
             severity=parse_optional_enum(BugSeverity, severity, "severity"),
         )
+        return [t for t in tickets if isinstance(t, BugTicket)]  # the type filter already holds; narrows the type
 
     def show_bug(self, ticket_id: str) -> BugTicket:
         bug = self.ticket_storage.get_bug(ticket_id)
