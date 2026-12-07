@@ -70,10 +70,20 @@ def luna_command() -> list[str]:
     return [found] if found else [sys.executable, "-m", "luna.cli"]
 
 
+def _capture(run: Runner, command: list[str]) -> Any:
+    """Runs `command` and decodes its output as UTF-8 (never the console code page).
+
+    Found in the Kiro IDE trial (task 34.6): on Windows `text=True` alone decodes with cp1252, and Luna's Vietnamese
+    output raised UnicodeDecodeError in the reader thread. The child is also told to write UTF-8.
+    """
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    return run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, check=False)
+
+
 def changed_python_files(run: Runner) -> list[str]:
     """`.py` files changed since HEAD, from `git diff`; empty when git is unavailable or nothing changed."""
     try:
-        done = run(["git", "diff", "--name-only", "HEAD"], capture_output=True, text=True, check=False)
+        done = _capture(run, ["git", "-c", "core.quotepath=off", "diff", "--name-only", "HEAD"])
     except OSError:
         return []
     if done.returncode != 0:
@@ -115,7 +125,7 @@ def run_gate(
     block = BLOCKING_EXIT.get((ns.ide, ns.event), 2)
     for command in _commands(ns, payload, run):
         try:
-            done = run(command, capture_output=True, text=True, check=False)
+            done = _capture(run, command)
         except OSError as exc:
             err.write(f"Luna gate: cannot start {' '.join(command)}: {exc}\n")
             return block
@@ -127,6 +137,8 @@ def run_gate(
 
 
 def main() -> int:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):  # the IDE payload and our reason text are UTF-8
+        stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
     return run_gate(sys.argv[1:], sys.stdin.read())
 
 

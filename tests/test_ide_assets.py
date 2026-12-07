@@ -282,3 +282,23 @@ def test_gate_with_the_real_luna_blocks_a_test_tree_without_baseline(
     code = gate.run_gate(["--ide", "claude", "--event", "PreToolUse"], _payload("tests/test_a.py"), stderr=err)
     assert code == 2
     assert "verify-tests verify tests" in err.text
+
+def test_gate_decodes_luna_output_as_utf8_even_when_it_is_not_valid_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Found in the Kiro IDE trial (34.6): Luna's output was decoded with the console code page (cp1252) and raised
+    UnicodeDecodeError in a reader thread. The gate decodes UTF-8 with replacement, so odd bytes cannot break it."""
+    script = tmp_path / "noisy_luna.py"
+    script.write_text(
+        "import sys\n"
+        "sys.stdout.buffer.write(b'\\x81\\x8d\\x8f\\x90\\x9d \\xe1\\xbb\\x91 Fail-closed\\n')\n"
+        "sys.stderr.buffer.write('Chưa có baseline đã ký\\n'.encode('utf-8'))\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(gate.LUNA_CMD_ENV, json.dumps([sys.executable, str(script)]))
+    err = _Err()
+    code = gate.run_gate(["--ide", "kiro", "--event", "PreToolUse"], _payload(), stderr=err)
+    assert code == 2
+    assert "exited with 1" in err.text and "Chưa có baseline đã ký" in err.text
+    assert "UnicodeDecodeError" not in capfd.readouterr().err
