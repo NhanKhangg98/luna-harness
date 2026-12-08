@@ -1759,11 +1759,11 @@ def test_live_command(  # noqa: PLR0915  # listed in complexity-baseline.json
 
         # 3. Live Dispatching
         console.print(f"\n[bold yellow]⚡ Bắt đầu bắn đạn thật ({len(all_scenarios)} requests) vào live service...[/bold yellow]")
-        dispatcher = LiveHTTPDispatcher(timeout_seconds=timeout)
         dlp = ZeroTrustDLP()
+        dispatcher = LiveHTTPDispatcher(timeout_seconds=timeout, dlp=dlp)
         safe_logs = [dlp.sanitize(line).clean_text for line in runner.server_logs]
-        # N2: the target's response bodies and failure reasons are filtered once, here, so the console table, the
-        # `--save-report` markdown and the session artifact all show the same filtered report.
+        # N2: LiveHTTPDispatcher filters at the ingestion boundary for all callers; filtering the returned
+        # model once more at the CLI boundary is idempotent and also protects against custom/patched dispatchers.
         report = sanitize_model(
             dispatcher.dispatch_suite(
                 base_url=instance.base_url,
