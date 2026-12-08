@@ -94,6 +94,49 @@ class ZeroTrustDLP:
             return "***"
         return f"{val[:2]}...{val[-2:]}"
 
+    def _redaction_span(
+        self, entity_type: str, match: re.Match[str]
+    ) -> tuple[int, int, str, str] | None:
+        """Returns `(start, end, target_val, placeholder)` for a match, or `None` to skip it."""
+        matched_val = match.group(0)
+        if entity_type == "CREDIT_CARD" and not self._passes_luhn(matched_val):
+            return None
+
+        if entity_type == "URL_SECRET_PARAM" and match.lastindex and match.lastindex >= 2 and match.start(2) >= 0:
+            return match.start(2), match.end(2), match.group(2), "[REDACTED_URL_SECRET]"
+        if match.lastindex and match.lastindex >= 1 and match.start(1) >= 0:
+            return match.start(1), match.end(1), match.group(1), f"[REDACTED_{entity_type}]"
+        return match.start(0), match.end(0), matched_val, f"[REDACTED_{entity_type}]"
+
+    def _apply_pattern(
+        self, text: str, entity_type: str, pattern: Pattern[str]
+    ) -> tuple[str, list[RedactedItem]]:
+        """Replaces all matching spans for one pattern in a single linear pass (BL-23)."""
+        pieces: list[str] = []
+        items: list[RedactedItem] = []
+        cursor = 0
+
+        for match in pattern.finditer(text):
+            span = self._redaction_span(entity_type, match)
+            if span is None:
+                continue
+            start, end, target_val, placeholder = span
+            pieces.append(text[cursor:start])
+            pieces.append(placeholder)
+            cursor = end
+            items.append(
+                RedactedItem(
+                    entity_type=entity_type,
+                    masked_value=placeholder,
+                    preview=self._mask_preview(target_val),
+                )
+            )
+
+        if not items:
+            return text, items
+        pieces.append(text[cursor:])
+        return "".join(pieces), items
+
     def sanitize(self, text: str) -> DLPResult:
         """Scans and replaces sensitive secrets and PII with redaction placeholders."""
         if not text:
@@ -103,53 +146,9 @@ class ZeroTrustDLP:
         redacted_items: list[RedactedItem] = []
 
         for entity_type, pattern in self.patterns.items():
-            matches = list(pattern.finditer(sanitized_text))
-            if not matches:
-                continue
-
-            for match in reversed(matches):
-                matched_val = match.group(0)
-                if entity_type == "CREDIT_CARD" and not self._passes_luhn(matched_val):
-                    continue
-
-                if entity_type == "URL_SECRET_PARAM" and match.lastindex and match.lastindex >= 2:
-                    target_val = match.group(2)
-                    placeholder = "[REDACTED_URL_SECRET]"
-                    start = match.start(2)
-                    end = match.end(2)
-                    sanitized_text = sanitized_text[:start] + placeholder + sanitized_text[end:]
-                    redacted_items.append(
-                        RedactedItem(
-                            entity_type=entity_type,
-                            masked_value=placeholder,
-                            preview=self._mask_preview(target_val),
-                        )
-                    )
-                elif match.lastindex and match.lastindex >= 1:
-                    target_val = match.group(1)
-                    placeholder = f"[REDACTED_{entity_type}]"
-                    start = match.start(1)
-                    end = match.end(1)
-                    sanitized_text = sanitized_text[:start] + placeholder + sanitized_text[end:]
-                    redacted_items.append(
-                        RedactedItem(
-                            entity_type=entity_type,
-                            masked_value=placeholder,
-                            preview=self._mask_preview(target_val),
-                        )
-                    )
-                else:
-                    placeholder = f"[REDACTED_{entity_type}]"
-                    start = match.start(0)
-                    end = match.end(0)
-                    sanitized_text = sanitized_text[:start] + placeholder + sanitized_text[end:]
-                    redacted_items.append(
-                        RedactedItem(
-                            entity_type=entity_type,
-                            masked_value=placeholder,
-                            preview=self._mask_preview(matched_val),
-                        )
-                    )
+            sanitized_text, items = self._apply_pattern(sanitized_text, entity_type, pattern)
+            if items:
+                redacted_items.extend(items)
 
         return DLPResult(
             clean_text=sanitized_text,
