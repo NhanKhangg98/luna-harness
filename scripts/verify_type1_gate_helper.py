@@ -6,7 +6,7 @@ Subcommands:
                            and fingerprint. The key file and registry come from the environment variables
                            the .ps1 script sets.
   inject <text>            Write key events into this console's input buffer (WriteConsoleInputW).
-                           Taken from the V1 prototype (ai-native-client/tmp/luna_passphrase_probe.py).
+                           Taken from the V1 prototype (luna_passphrase_probe.py).
   typing-check <dir>       Read one line from the console like presign does and compare it with the test
                            passphrase (throw-away key only; prints what was received).
   check-session <id>       Print a JSON summary of a session's status and approval audit entries.

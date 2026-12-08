@@ -1,4 +1,4 @@
-"""Fixed DLP samples (design V4, from ai-native-client/tmp/luna_dlp_probe.py).
+"""Fixed DLP samples (design V4, from the luna_dlp_probe.py prototype).
 
 Each entry: (name, text, sensitive part that must not survive filtering).
 Values are synthetic test strings, not real credentials.

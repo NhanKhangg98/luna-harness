@@ -33,7 +33,7 @@ Kết quả (Owner, 2026-12-04):
 2. Giữ `cr assess` actor mặc định `unknown`; `--actor` vào trường tự khai.
 3. Chấp nhận toàn bộ chỗ lệch design của Đợt A.
 4. Phát hiện ngoài phạm vi: tạo backlog (.kiro/specs/luna-harness-remediation/backlog.md, chưa lên Jira).
-5. Clone ai-native-client chậm 7 commit: bỏ qua.
+5. Clone của workspace dùng luna-harness chậm 7 commit so với main: bỏ qua.
 6. Retro: tạm hoãn.
 7. Task T-20261204-02 xác nhận đạt.
 
@@ -238,7 +238,7 @@ Hiện: `SessionStorage.load` báo `SESSION_NOT_FOUND`; CLI/MCP (`luna show`, `s
 - 3B: một mục "Ghi chú phát hành" trong README.
 - 3C: `docs/RELEASE-NOTES.md`.
 
-**Câu 4 (34.6, loại 1 theo luật delegation-loop vì cài hook mới): chạy ba hook mẫu thật trong Kiro IDE như thế nào?** Hook mẫu gọi `python ide-assets/hooks/luna_gate.py` theo đường dẫn tương đối, nên workspace thử phải có thư mục `ide-assets/`. Workspace `ai-native-client` hiện không có (nó nằm ở `luna-harness/ide-assets`), và đã có hook riêng của bạn.
+**Câu 4 (34.6, loại 1 theo luật delegation-loop vì cài hook mới): chạy ba hook mẫu thật trong Kiro IDE như thế nào?** Hook mẫu gọi `python ide-assets/hooks/luna_gate.py` theo đường dẫn tương đối, nên workspace thử phải có thư mục `ide-assets/`. Workspace của bạn hiện không có (nó nằm ở `luna-harness/ide-assets`), và đã có hook riêng của bạn.
 - 4A (khuyến nghị): tôi dựng một workspace thử tạm ngoài repo (`luna-ide-trial` (thư mục tạm ngoài repo): có `tests/`, `ide-assets/`, `.kiro/hooks/` với ba hook), bạn mở nó trong Kiro IDE, sửa một tệp trong `tests/` và kết thúc một lượt agent, rồi dán lại những gì thấy. Tôi ghi kết quả và sửa bảng mã thoát nếu khác.
 - 4B: bạn tự cài ba hook vào workspace bạn chọn rồi báo kết quả.
 - 4C: hoãn; ghi "chưa kiểm" ở checkpoint 36 và không đánh dấu 34.6 xong.
