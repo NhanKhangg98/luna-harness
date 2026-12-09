@@ -116,18 +116,21 @@ class ReworkLifecycleLLM(BaseLLMProvider):
                 if self.type1_door
                 else []
             )
+            # cũ → mới (2C): cũ plan mặc định không có task và tổng quan 17 ký tự, nên ra Type-2; mới plan mỏng
+            # như vậy là Type-1. Plan mặc định nay có một task nội bộ và tổng quan đủ dài; cạnh biên "webhook"
+            # đổi thành "request" vì chữ webhook là tín hiệu Type-1.
             tasks = (
                 [PlanTask(task_id="T1", title="Install helper", layer="core", dependencies=[], acceptance_criteria=["import evil_slopsquat_pkg_2026"])]
                 if self.include_unvetted_pkg
-                else []
+                else [PlanTask(task_id="T1", title="Add refund helper", layer="core", dependencies=[], acceptance_criteria=["unit tests pass"])]
             )
             return PlanningSpec(
                 feature_name="VietQR Refund",
-                architecture_overview="Hexagonal service",
+                architecture_overview="Hexagonal service with an isolated refund adapter",
                 api_contracts=contracts,
                 data_model_changes=[],
                 tasks_breakdown=tasks,
-                edge_cases=["Duplicate webhook"],
+                edge_cases=["Duplicate request"],
                 definition_of_done=["Tests green"],
             )
 
