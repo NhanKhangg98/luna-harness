@@ -40,7 +40,7 @@ Bất kỳ AI nào làm việc trong repo này BẮT BUỘC phải tuân thủ 5
 ```
 luna-harness/
 ├── docs/                      # Tri thức kiến trúc, roadmap và 90 nỗi đau
-│   ├── ARCHITECTURE.md        # Thiết kế 4 tầng chi tiết (v0.4.0)
+│   ├── ARCHITECTURE.md        # Thiết kế 4 tầng chi tiết (v0.5.0)
 │   ├── ROADMAP.md             # Lộ trình chiến lược (6 giai đoạn)
 │   └── danh-muc-noi-dau-ai.html # Khảo sát thực nghiệm 90 nỗi đau
 ├── luna/
@@ -57,7 +57,7 @@ luna-harness/
 
 ---
 
-## 3. Trạng Thái Hiện Tại & Định Hướng (Cập Nhật v0.4.0)
+## 3. Trạng Thái Hiện Tại & Định Hướng (Cập Nhật v0.5.0)
 
 - **Định vị (Option C → B):** Lớp **Headless Deterministic Governance + Verification + Bounded Rework Control Plane** cắm vào Antigravity / Claude Code / AWS AI-DLC.
 - [x] **Wave 1 (`b1119ad` — Security & Fail-Closed):** Hard Stage-Gate + Zero-Silent-Skip trong `.agents/skills/luna/SKILL.md`, Gemini header `x-goog-api-key` + DLP (system prompt, URL error, Luhn), chặn path traversal `session_id`, fail-closed `AntigravityNativeProvider`, dọn 3 repo 404 & `datasets/golden/*`, fix loopback `trust_env=False`.
@@ -66,5 +66,6 @@ luna-harness/
 - [x] **Wave 4 (`7d4085d` + `488a24f` + `646542b`):** Gia cố Watchdog subprocess kill, thống nhất SAST, `verify-tests`, telemetry + retry 429 cho Gemini & OpenAI-compatible, PEP 517 packaging.
 - [x] **Wave 5 (`v0.3.0` — CR/Bug Tickets, PlanTask Tracker, M-06 & MCP Server):** `luna/core/tickets.py` (`.luna/tickets/`), `luna/core/tasks.py` (DAG + `--evidence` hard gate), `atomic_write_text` (`filelock`), `luna cr/bug/task` (`--json` + `luna show`), `luna sessions --delete`, `luna register-capability` (bắt buộc audit + chống traversal), và `luna mcp serve` (`stdio`, 8 tools, khóa `workspace_root`, cấm AI tự duyệt Type-1 CR).
 - [x] **Remediation Đợt A–D (`v0.4.0`, 2026-12-07):** cổng duyệt Type-1 bằng chữ ký người duyệt (Approval_Guard, Approver_Port, `luna approver`), Baseline test có chữ ký, DLP ở ranh giới vào, chống ghi đè phiên (`revision`), Event_Log đầy đủ; CI, mypy, ratchet độ phức tạp, property test; `luna/core/ports/llm.py`, `LunaSettings`, `luna/application/`, Session_State có kiểu và migration, mã lỗi ổn định (`docs/ERRORS.md`); `luna init`, `luna schema` + `schemas/`, `ide-assets/`. Chi tiết: `docs/REMEDIATION-REVIEW.md`, spec ở `docs/remediation/`.
+- [x] **Phân loại Type-1/Type-2 (`v0.5.0`, 2026-12-09):** hạ CR từ Type-1 xuống Type-2 cần chữ ký người duyệt (mục đích chữ ký `classify`; MCP không bao giờ hạ được; CR gắn phiên Type-1 không hạ được); kế hoạch là Type-1 theo tín hiệu tất định ở `luna/phases/b0_planning/door_signals.py` (chỉ nâng, không hạ). Cộng các sửa nhỏ của backlog: nhãn tin cậy ở Revisit Alert, `PRIVATE_KEY` của DLP tuyến tính, KB chỉ ghi `human_approved` khi duyệt có chữ ký. Xem `CHANGELOG.md`, `docs/remediation/backlog.md`.
 - [ ] **Tạm đóng băng (Experimental):** Golden Data Flywheel & LoRA fine-tuning (tránh Model Collapse cho đến khi đủ phiên có bằng chứng thực thi thật).
 - [ ] **Backlog sau `v0.4.0`:** Benchmark thực thi ngoài repo (P0 A/B), `TaskProfileRouter` auto-wiring, chạy song song QA/RedTeam/SAST, MCP HTTP/SSE, và xác minh thực tế `DOCKER-LIVE-01` & `GEMINI4-PAID-LIVE-01`.
