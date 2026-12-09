@@ -47,6 +47,8 @@ approver_app = typer.Typer(
 )
 
 DEFAULT_PRESIGN_TTL = "24h"
+#: A classification lowers a CR's door once; its token lives shorter than an approval token.
+DEFAULT_CLASSIFY_PRESIGN_TTL = "1h"
 MAX_PRESIGN_TTL_SECONDS = 168 * 3600
 _TTL_PATTERN = re.compile(r"^\s*(\d+)\s*([smhd]?)\s*$", re.IGNORECASE)
 _TTL_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -185,11 +187,14 @@ def _presign_session_request(object_id: str) -> tuple[ApprovalRequest, str]:
 def approver_presign(
     kind: str = typer.Argument(..., help="Loại đối tượng: cr, session hoặc classify (phân loại CR sang Type-2)"),
     object_id: str = typer.Argument(..., help="Mã CR (CR-001) hoặc session ID"),
-    ttl: str = typer.Option(DEFAULT_PRESIGN_TTL, "--ttl", help="Hạn token (mặc định 24h, trần 168h)"),
+    ttl: str | None = typer.Option(
+        None, "--ttl", help="Hạn token (mặc định 24h, riêng classify là 1h; trần 168h)"
+    ),
 ) -> None:
     """Ký sẵn Presigned_Approval_Token cho một đối tượng Type-1 (dùng ở shell không tương tác/CI)."""
     try:
-        ttl_seconds = parse_ttl(ttl)
+        default_ttl = DEFAULT_CLASSIFY_PRESIGN_TTL if kind.strip().lower() == "classify" else DEFAULT_PRESIGN_TTL
+        ttl_seconds = parse_ttl(ttl if ttl is not None else default_ttl)
     except ValueError as err:
         _fail(display_message(err) if isinstance(err, LunaError) else str(err))
     kind_clean = kind.strip().lower()

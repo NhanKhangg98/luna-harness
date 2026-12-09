@@ -461,7 +461,7 @@ class TicketManager:
                 f"Change Request '{ticket_id}' not found.", details={"ticket_id": ticket_id}
             )
 
-        clean_sid = validate_session_id(session_id)
+        clean_sid = self._bind_target(cr, session_id)
         if cr.session_id and cr.session_id not in cr.session_history:
             cr.session_history.append(cr.session_id)
 
@@ -671,24 +671,78 @@ class TicketManager:
             raise TicketNotFoundError(f"Change Request '{ticket_id}' not found.", details={"ticket_id": ticket_id})
         self._enforce_session_door_floor(cr)
 
-    def _enforce_session_door_floor(self, cr: ChangeRequest) -> None:
+    def _bind_target(self, cr: ChangeRequest, session_id: str) -> str:
+        """The validated id of the session `bind_session` links the CR to. A Type-2 CR cannot join a session whose
+        plan is Type-1 (1D): the floor holds on binding, not only on classification."""
+        clean_sid = validate_session_id(session_id)
+        if cr.door_type == DoorType.TYPE_2:
+            self._enforce_session_door_floor(cr, session_id=clean_sid)
+        return clean_sid
+
+    def _enforce_session_door_floor(self, cr: ChangeRequest, session_id: str | None = None) -> None:
         """1D: a CR linked to a session whose plan was classified Type-1 cannot be lowered to Type-2, signature
-        or not. Change the plan's classification or unlink the CR instead."""
-        if not cr.session_id or self.session_storage is None:
+        or not. Change the plan's classification or unlink the CR instead.
+
+        `session_id` overrides the CR's own link: `bind_session` checks the session the CR is about to join. The
+        floor is also checked when a Type-2 CR is approved and when it is bound, not only when it is classified,
+        because the session's door can change after the classification."""
+        target_sid = session_id or cr.session_id
+        if not target_sid or self.session_storage is None:
             return
-        session = self.session_storage.get(cr.session_id)
+        session = self.session_storage.get(target_sid)
         door = session.artifacts.bezos_door_classification if session is not None else None
         if door is not None and door.door_type == "type_1_one_way":
             raise InvalidInputError(
-                f"CR '{cr.ticket_id}' is linked to session '{cr.session_id}', whose plan is Type-1: "
+                f"CR '{cr.ticket_id}' is linked to session '{target_sid}', whose plan is Type-1: "
                 "it cannot be lowered to Type-2.",
                 details={
                     "reason": REASON_CR_DOOR_BELOW_SESSION,
                     "ticket_id": cr.ticket_id,
-                    "session_id": cr.session_id,
+                    "session_id": target_sid,
                     "session_door": door.door_type,
                 },
             )
+
+    def _refuse_unsigned_type2_from_mcp(
+        self, cr: ChangeRequest, *, entry_point: EntryPoint, claimed_name: str, now: datetime | None
+    ) -> None:
+        """MCP cannot approve a Type-2 CR whose history has no `CR_DOOR_CLASSIFIED` (no approver signature
+        classified it). The CLI can still approve it: a human is at the console."""
+        if entry_point != "mcp" or any(h.get("action") == "CR_DOOR_CLASSIFIED" for h in cr.history):
+            return
+        audit = build_audit_record(
+            outcome="denied",
+            entry_point=entry_point,
+            claimed_name=claimed_name,
+            reason="Type-2 without a classification signature",
+            denial_reason="ENTRY_POINT_FORBIDDEN",
+            now=now,
+        )
+        write_cr_history(cr, audit, action="CR_APPROVAL_DENIED")
+        self.storage.save(cr)
+        checkpoint_id = f"cr-{cr.ticket_id.lower()}"
+        self._emit(
+            EventType.APPROVAL_DENIED,
+            cr,
+            {
+                "checkpoint_id": checkpoint_id,
+                "entry_point": entry_point,
+                "denial_reason": "ENTRY_POINT_FORBIDDEN",
+                "status": cr.status.value,
+                "purpose": "classify",
+            },
+        )
+        raise HumanApprovalRequiredError(
+            f"CR '{cr.ticket_id}' is Type-2 but no approver signature classified it: it cannot be approved over "
+            "MCP. The Owner classifies it with their signing key, or approves it on the CLI.",
+            details={
+                "ticket_id": cr.ticket_id,
+                "checkpoint_id": checkpoint_id,
+                "denial_reason": "ENTRY_POINT_FORBIDDEN",
+                "status": cr.status.value,
+                "purpose": "classify",
+            },
+        )
 
     def _authorize_classification(
         self,
@@ -786,6 +840,11 @@ class TicketManager:
         if cr.door_type == DoorType.TYPE_1 and entry_point == "mcp":
             # The real guard always denies MCP; the guard is still asked exactly once.
             early_record = self._authorize_type1_cr(cr, **guard_kwargs)
+        if cr.door_type == DoorType.TYPE_2:
+            # A Type-2 CR without a recorded classification signature (written by v0.3.0 / v0.4.0, when an agent
+            # could declare Type-2) is not approvable over MCP; and the session floor holds at approval time.
+            self._refuse_unsigned_type2_from_mcp(cr, entry_point=entry_point, claimed_name=claimed_name, now=now)
+            self._enforce_session_door_floor(cr)
 
         if not clean_reason:
             raise InvalidInputError("Approval reason cannot be empty.")
