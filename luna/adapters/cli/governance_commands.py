@@ -362,6 +362,7 @@ def cr_assess(
         if wants_type2:
             existing = service.show_cr(ticket_id)
             if cr_is_type1(existing):
+                service.check_door_floor(ticket_id)  # 1D: refuse before anyone types a passphrase
                 attempt = obtain_credential(
                     cr_classification_request(existing),
                     token_option=approval_token,

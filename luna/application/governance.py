@@ -192,6 +192,10 @@ class GovernanceService:
             **self._actor(actor),
         )
 
+    def check_door_floor(self, ticket_id: str) -> None:
+        """Raises when the CR is linked to a Type-1 session and so cannot be lowered to Type-2 (1D)."""
+        self.ticket_manager.check_door_floor(ticket_id)
+
     def approve_cr(
         self,
         ticket_id: str,

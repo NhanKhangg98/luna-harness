@@ -663,6 +663,14 @@ class TicketManager:
         )
         return cr
 
+    def check_door_floor(self, ticket_id: str) -> None:
+        """1D, asked up front by the CLI so nobody types a passphrase (or signs a token) for a classification
+        that the session floor will refuse whatever the signature."""
+        cr = self.storage.get_cr(ticket_id)
+        if cr is None:
+            raise TicketNotFoundError(f"Change Request '{ticket_id}' not found.", details={"ticket_id": ticket_id})
+        self._enforce_session_door_floor(cr)
+
     def _enforce_session_door_floor(self, cr: ChangeRequest) -> None:
         """1D: a CR linked to a session whose plan was classified Type-1 cannot be lowered to Type-2, signature
         or not. Change the plan's classification or unlink the CR instead."""

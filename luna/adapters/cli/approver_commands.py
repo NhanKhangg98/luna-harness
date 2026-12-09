@@ -37,6 +37,7 @@ from luna.core.security.approval_requests import (
     session_approval_request,
     session_is_type1_pending,
 )
+from luna.core.tickets import TicketManager
 from luna.settings import FINGERPRINT_PIN_VAR
 from luna.settings_context import session_storage, ticket_storage
 
@@ -156,6 +157,10 @@ def _presign_cr_request(object_id: str, *, classify: bool) -> tuple[ApprovalRequ
     if not cr_is_type1(cr):
         _fail(f"{object_id} không phải CR Type-1; không cần token.")
     if classify:
+        try:  # 1D: do not sign a token the session floor will refuse
+            TicketManager(storage=ticket_storage(), session_storage=session_storage()).check_door_floor(object_id)
+        except LunaError as err:
+            _fail(display_message(err), code=err.code, details=err.details)
         return cr_classification_request(cr), "🔏 Yêu cầu phân loại Type-2"
     return cr_approval_request(cr), "🔏 Yêu cầu duyệt Type-1"
 
