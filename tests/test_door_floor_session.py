@@ -134,9 +134,71 @@ def test_check_door_floor_is_public_and_names_a_missing_cr(world: World) -> None
         world.manager.check_door_floor("CR-404")
 
 
+def test_a_type_2_cr_cannot_be_bound_to_a_type_1_session(world: World) -> None:
+    world.session("s1", TYPE1)
+    tid = world.lower(world.cr(None)).ticket_id
+    with pytest.raises(InvalidInputError) as err:
+        world.manager.bind_session(tid, "s1")
+    assert err.value.details["reason"] == REASON_CR_DOOR_BELOW_SESSION
+    assert err.value.details["session_id"] == "s1"
+    assert world.manager.storage.get_cr(tid).session_id is None
+
+
+def test_a_type_2_cr_can_still_be_bound_to_a_type_2_session(world: World) -> None:
+    world.session("s2", TYPE2)
+    tid = world.lower(world.cr(None)).ticket_id
+    assert world.manager.bind_session(tid, "s2").session_id == "s2"
+
+
+def test_approving_a_type_2_cr_is_refused_when_its_session_became_type_1(world: World) -> None:
+    world.session("s4", TYPE2)
+    tid = world.lower(world.cr("s4")).ticket_id
+    world.set_door("s4", TYPE1)
+    with pytest.raises(InvalidInputError) as err:
+        world.manager.approve_cr(tid, reason="ok")
+    assert err.value.details["reason"] == REASON_CR_DOOR_BELOW_SESSION
+    assert world.manager.storage.get_cr(tid).status == CRStatus.IMPACT_ASSESSED
+
+
 # --------------------------------------------------------------------------------------------- MCP
 def _mcp(svc: LunaMCPService, action: str, **kw: Any) -> dict[str, Any]:
     return json.loads(svc.ticket_manage("cr", action, **kw))
+
+
+def _legacy_type2(w: World) -> str:
+    """A Type-2 CR as v0.3.0 / v0.4.0 wrote it: declared Type-2, no classification signature in its history."""
+    tid = w.cr(None)
+    cr = w.manager.storage.get_cr(tid)
+    cr.door_type = DoorType.TYPE_2
+    cr.status = CRStatus.IMPACT_ASSESSED
+    w.manager.storage.save(cr)
+    return tid
+
+
+def test_mcp_cannot_approve_a_legacy_type_2_cr(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    tid = _legacy_type2(w)
+    svc = LunaMCPService(workspace_root=tmp_path, sessions_dir=tmp_path / "sessions", tickets_dir=tmp_path / "tickets")
+    out = _mcp(svc, "approve", ticket_id=tid, reason="ok")
+    assert out["ok"] is False
+    assert out["error"]["code"] == "HUMAN_APPROVAL_REQUIRED"
+    cr = w.manager.storage.get_cr(tid)
+    assert cr.status == CRStatus.IMPACT_ASSESSED
+    assert cr.history[-1]["action"] == "CR_APPROVAL_DENIED"
+
+
+def test_the_cli_can_still_approve_a_legacy_type_2_cr(world: World) -> None:
+    tid = _legacy_type2(world)
+    assert world.manager.approve_cr(tid, reason="ok", entry_point="cli").status == CRStatus.APPROVED
+
+
+def test_mcp_can_approve_a_type_2_cr_classified_with_a_signature(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    tid = w.lower(w.cr(None)).ticket_id
+    svc = LunaMCPService(workspace_root=tmp_path, sessions_dir=tmp_path / "sessions", tickets_dir=tmp_path / "tickets")
+    out = _mcp(svc, "approve", ticket_id=tid, reason="ok")
+    assert out["ok"] is True, out
+    assert w.manager.storage.get_cr(tid).status == CRStatus.APPROVED
 
 
 def test_mcp_cannot_lower_a_floored_cr(tmp_path: Path) -> None:

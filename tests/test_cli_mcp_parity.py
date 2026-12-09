@@ -103,7 +103,9 @@ def _none(s: GovernanceService) -> None:
 # duyệt (hai kênh đều từ chối, xem op "cr-create-type2-denied"), nên precondition lấy một CR Type-2 đời cũ.
 def _new_cr(s: GovernanceService, door: str) -> None:
     if door == "type_2":
-        create_type2_cr(s, "Rate limit", "60 req/min")
+        # signed: a Type-2 CR without a classification signature is approvable on the CLI only (1a), so the parity
+        # precondition is the signed kind both channels treat alike.
+        create_type2_cr(s, "Rate limit", "60 req/min", signed=True)
     else:
         s.create_cr("Rate limit", "60 req/min", door_type=door)
 

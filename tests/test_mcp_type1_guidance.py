@@ -88,7 +88,7 @@ def test_mcp_type2_approve_records_unverified_mcp_channel(tmp_path: Path) -> Non
     # tests/test_door_classification_credential.py), nên lấy một CR Type-2 đời cũ rồi duyệt nó qua MCP.
     created = json.loads(svc.ticket_manage("cr", "create", title="Rename", description="internal"))
     tid = created["data"]["ticket"]["ticket_id"]
-    force_type2_in(tmp_path / "tickets", tid)
+    force_type2_in(tmp_path / "tickets", tid, signed=True)  # unsigned legacy Type-2: tests/test_door_floor_session.py
     svc.ticket_manage("cr", "assess", ticket_id=tid, impact_summary="none")
     ok = json.loads(svc.ticket_manage("cr", "approve", ticket_id=tid, reason="low risk"))
     assert ok["ok"] is True

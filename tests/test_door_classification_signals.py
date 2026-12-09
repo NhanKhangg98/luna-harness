@@ -6,6 +6,8 @@ The cases are written as ways a plan could try to get through as Type-2: leave `
 
 from __future__ import annotations
 
+import unicodedata
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -53,9 +55,36 @@ def test_a_db_or_api_layer_task_makes_the_plan_type_1_even_with_empty_lists(laye
     assert any("TASK-01" in r and layer.strip().lower() in r for r in reasons)
 
 
-@pytest.mark.parametrize("layer", ["core", "ui", "", "database"])
-def test_other_layers_alone_do_not_raise_the_door(layer: str) -> None:
+@pytest.mark.parametrize("layer", ["core", "ui", "CORE", " Ui "])
+def test_core_and_ui_layers_alone_do_not_raise_the_door(layer: str) -> None:
     assert _door(_plan(tasks_breakdown=[_task(layer=layer)])) == BezosDoorType.TYPE_2_TWO_WAY
+
+
+@pytest.mark.parametrize("layer", ["", "database", "data", "backend", "infra", "auth"])
+def test_an_unknown_layer_raises_the_door(layer: str) -> None:
+    """`layer` is free text from the planning model: only core/ui are trusted to be reversible (fail closed)."""
+    door, reasons = DeliveryManager.classify_decision_door(_plan(tasks_breakdown=[_task(layer=layer)]))
+    assert door == BezosDoorType.TYPE_1_ONE_WAY
+    assert any("TASK-01" in r and "lớp lạ" in r for r in reasons)
+
+
+# ---- the original requirement and Unicode normalization ------------------------------------------------------
+def test_a_signal_in_the_original_requirement_raises_a_plan_that_rephrased_it() -> None:
+    door, reasons = DeliveryManager.classify_decision_door(_plan(), "Đổi cơ chế đăng nhập cho cửa hàng")
+    assert door == BezosDoorType.TYPE_1_ONE_WAY
+    assert any(r.startswith("Yêu cầu gốc nhắc tới") and "Auth" in r for r in reasons)
+
+
+def test_a_benign_requirement_keeps_a_benign_plan_type_2() -> None:
+    assert DeliveryManager.classify_decision_door(_plan(), "Tách hàm tính lãi ra helper")[0] == BezosDoorType.TYPE_2_TWO_WAY
+
+
+@pytest.mark.parametrize("phrase", ["đổi cơ chế xác thực", "thêm bước đăng nhập", "sửa phân quyền người dùng"])
+def test_vietnamese_with_detached_diacritics_still_matches(phrase: str) -> None:
+    nfd = unicodedata.normalize("NFD", phrase)
+    assert nfd != phrase
+    assert _door(_plan(architecture_overview=f"{OVERVIEW}; {nfd}")) == BezosDoorType.TYPE_1_ONE_WAY
+    assert DeliveryManager.classify_decision_door(_plan(), nfd)[0] == BezosDoorType.TYPE_1_ONE_WAY
 
 
 AUTH_PHRASES = [

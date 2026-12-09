@@ -21,6 +21,9 @@ from luna.core.security.content_hash import (
     session_door_reasons,
 )
 
+#: How much of a CR description the classification request shows the approver (the signed hash covers all of it).
+CLASSIFY_SUMMARY_DESCRIPTION_CHARS = 300
+
 
 def cr_is_type1(cr: Any) -> bool:
     door = getattr(cr, "door_type", None)
@@ -44,12 +47,20 @@ def cr_classification_request(cr: Any) -> ApprovalRequest:
     """The request the approver is shown before signing that a CR may be Type-2 (reversible, approvable later
     without a signature). It names the CR and what Type-2 will mean."""
     title = str(getattr(cr, "title", "") or "")
+    # The hash covers the description and the linked session, so the approver must see them before signing.
+    description = " ".join(str(getattr(cr, "description", "") or "").split())
+    if len(description) > CLASSIFY_SUMMARY_DESCRIPTION_CHARS:
+        description = description[:CLASSIFY_SUMMARY_DESCRIPTION_CHARS].rstrip() + "..."
+    session_id = str(getattr(cr, "session_id", "") or "") or "-"
     return ApprovalRequest(
         purpose="classify",
         object_type="cr",
         object_id=str(cr.ticket_id),
         content_sha256=cr_classification_sha256(cr),
-        summary=f"{title} | Phân loại Type-2: coi là đảo ngược được, về sau duyệt không cần chữ ký",
+        summary=(
+            f"{title} | Mô tả: {description} | Phiên liên kết: {session_id} | "
+            "Phân loại Type-2: coi là đảo ngược được, về sau duyệt không cần chữ ký"
+        ),
     )
 
 

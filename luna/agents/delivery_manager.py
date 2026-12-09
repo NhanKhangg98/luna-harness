@@ -155,7 +155,7 @@ class DeliveryManager(BaseAgent):
         )
 
     @staticmethod
-    def classify_decision_door(planning_spec: PlanningSpec) -> tuple[BezosDoorType, list[str]]:
+    def classify_decision_door(planning_spec: PlanningSpec, requirement: str = "") -> tuple[BezosDoorType, list[str]]:
         """Classifies technical plan into One-Way Door (Type 1) vs Two-Way Door (Type 2).
 
         Type-1 when the plan lists a data-model or API change, and also on deterministic signals computed in
@@ -172,7 +172,7 @@ class DeliveryManager(BaseAgent):
             endpoints = ", ".join(f"{a.method.upper()} {a.endpoint}" for a in planning_spec.api_contracts)
             reasons.append(f"Thay đổi hợp đồng API ngoại vi ({len(planning_spec.api_contracts)} endpoints: {endpoints})")
 
-        reasons.extend(type1_signal_reasons(planning_spec))
+        reasons.extend(type1_signal_reasons(planning_spec, requirement))
 
         if reasons:
             return BezosDoorType.TYPE_1_ONE_WAY, reasons
@@ -618,7 +618,7 @@ class DeliveryManager(BaseAgent):
                     requirement_text=clean_requirement,
                 )
 
-                door_type, door_reasons = self.classify_decision_door(planning_spec)
+                door_type, door_reasons = self.classify_decision_door(planning_spec, clean_requirement)
                 session.artifacts.bezos_door_classification = DoorClassification(
                     door_type=door_type.value,
                     reasons=list(door_reasons),
