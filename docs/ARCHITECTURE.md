@@ -1,6 +1,6 @@
 # 🏛️ LUNA-HARNESS — Tài Liệu Kiến Trúc Tổng Thể
 
-> **Mã Kiến Trúc:** `LUNA-ARCH-V3` (Đồng bộ thực tế mã nguồn `v0.4.0`)  
+> **Mã Kiến Trúc:** `LUNA-ARCH-V3` (Đồng bộ thực tế mã nguồn `v0.5.0`)  
 > **Nguyên Tắc Cốt Lõi:** Hexagonal Architecture (Ports & Adapters) · Event-Driven · Computational Determinism · Fail-Closed Infrastructure
 
 ---
@@ -95,10 +95,14 @@ Sơ đồ ở mục 1 vẽ `v0.3.0`. Các thành phần dưới đây được t
 - **Đầu ra cho người:** chữ trên terminal tiếng Việt dựng từ mã lỗi và `details` (`luna/adapters/cli/messages.py`); log, exception, mã lỗi, khoá JSON tiếng Anh.
 - **Registry capability:** `SecurityScanner` chạy đủ luật và ngưỡng của `SASTScanner` (`luna break`), cộng kiểm eval/exec và giấy phép.
 - **Tích hợp IDE:** `ide-assets/` (hook Claude Code/Kiro qua `hooks/luna_gate.py`, `mcp.json` cho Claude Code/Kiro/Cursor).
+
+### 2.7. Thành Phần Thêm Ở `v0.5.0` (ai quyết một thay đổi là Type-1)
+- **Phân loại CR:** hạ một CR từ Type-1 xuống Type-2 đi qua `ApprovalGuard` với mục đích chữ ký `classify` (`TicketManager._authorize_classification`); chữ ký gắn mã CR nên một CR không tạo được ở Type-2. MCP không có credential nên không hạ được. CR gắn với phiên có kế hoạch Type-1 không hạ được kể cả có chữ ký (`REASON_CR_DOOR_BELOW_SESSION`), và việc này được kiểm trước khi hỏi guard.
+- **Phân loại kế hoạch:** `classify_decision_door` hợp các danh sách do model điền với tín hiệu tất định ở `luna/phases/b0_planning/door_signals.py` (task lớp `db`/`api`, từ khoá Auth/schema/hợp đồng công khai, kế hoạch quá mỏng). Các tín hiệu chỉ nâng cửa lên Type-1; từ khoá làm đường vòng tốn công hơn chứ không chặn tuyệt đối.
 ### 2.4. Sự Thật Mã Nguồn Đồng Bộ Tự Động (Doc-Sync)
 - **Phiên bản:**
 <!-- LUNA:SYNC:START id=version -->
-`v0.4.0`
+`v0.5.0`
 <!-- LUNA:SYNC:END id=version -->
 - **Danh sách `EventType` (`luna/core/events.py`):**
 <!-- LUNA:SYNC:START id=event-types -->

@@ -14,7 +14,7 @@ from luna.phases.b0_intake.models import (
     IntakeAnalysisResult,
     IntakeVerdict,
 )
-from luna.phases.b0_planning.models import PlanningSpec
+from luna.phases.b0_planning.models import PlanningSpec, PlanTask
 
 
 class MockMultiAgentLLM(BaseLLMProvider):
@@ -102,12 +102,17 @@ class MockMultiAgentLLM(BaseLLMProvider):
                 )
 
         if schema == PlanningSpec:
+            # cũ → mới (2C): cũ plan không có task và tổng quan 28 ký tự, nên ra Type-2 và phiên tự chạy xong;
+            # mới plan mỏng như vậy là Type-1 (không đủ thông tin để phân loại). Mock nay là một plan nội bộ
+            # đầy đủ, để test vẫn kiểm đúng điều nó định kiểm: Type-2 thì phiên tự hoàn tất.
             return PlanningSpec(
                 feature_name="Checkout Feature",
-                architecture_overview="Clean hexagonal architecture",
+                architecture_overview="Clean hexagonal architecture for the checkout feature",
                 api_contracts=[],
                 data_model_changes=[],
-                tasks_breakdown=[],
+                tasks_breakdown=[
+                    PlanTask(task_id="T1", title="Add checkout helper", layer="core", acceptance_criteria=["All tests pass"])
+                ],
                 edge_cases=[],
                 definition_of_done=["All tests pass"],
             )

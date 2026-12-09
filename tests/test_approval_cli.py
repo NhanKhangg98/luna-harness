@@ -21,6 +21,7 @@ from luna.core.state import PipelineStatus, SessionState
 from luna.core.tickets import CRStatus, DoorType, TicketManager, TicketStorage
 from tests.approval_fakes import ConstantSecretReader, FakeSecretReader, HmacFakeApprover
 from tests.conftest import TEST_PASSPHRASE
+from tests.ticket_helpers import force_type2
 
 RUNNER = CliRunner()
 
@@ -61,7 +62,11 @@ def _session(tmp_path: Path, gate_type: str = "type1_door", sid: str = "cli-t1")
 
 def _type1_cr(tmp_path: Path, door: DoorType = DoorType.TYPE_1) -> str:
     manager = TicketManager(storage=TicketStorage(tmp_path / "tickets"))
-    cr = manager.create_cr("Đổi schema", "Thêm cột", door_type=door)
+    # cũ → mới (1B): cũ `create_cr(door_type=TYPE_2)` tạo thẳng CR Type-2; mới CR luôn sinh ra là Type-1 và
+    # Type-2 phải được người duyệt ký, nên khi test cần Type-2 (không nói về phân loại) thì đặt cửa trên đĩa.
+    cr = manager.create_cr("Đổi schema", "Thêm cột")
+    if door == DoorType.TYPE_2:
+        force_type2(manager.storage, cr.ticket_id)
     manager.assess_cr(cr.ticket_id, impact_summary="Ảnh hưởng DB")
     return cr.ticket_id
 

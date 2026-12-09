@@ -27,6 +27,10 @@ from luna.core.tickets import (
 )
 from tests.storage_helpers import env_session_storage
 
+# cũ → mới (1B): cũ `create_cr(door_type=TYPE_2)` tạo thẳng CR Type-2; mới điều đó cần chữ ký người duyệt,
+# nên test (không nói về phân loại) lấy một CR Type-2 đời cũ qua `create_type2_cr`.
+from tests.ticket_helpers import create_type2_cr
+
 # cũ → mới (task 24.2): cũ `SessionStorage()` / `TicketStorage()` tự đọc LUNA_STORAGE_DIR / LUNA_TICKETS_DIR;
 # mới lớp lõi không đọc môi trường, nên test lấy thư mục từ LunaSettings (tests/storage_helpers.py).
 
@@ -96,7 +100,7 @@ def test_cr_type1_full_lifecycle_and_spec_version_bump(tmp_path: Path, signing_k
 
 def test_cr_type2_direct_approve_after_assess(tmp_path: Path) -> None:
     _, _, _, manager, _ = _make_env(tmp_path)
-    cr = manager.create_cr("Refactor helper", "Internal rename only.", door_type=DoorType.TYPE_2)
+    cr = create_type2_cr(manager, "Refactor helper", "Internal rename only.")
     assessed = manager.assess_cr(cr.ticket_id, impact_summary="Zero contract change.")
     assert assessed.status == CRStatus.IMPACT_ASSESSED
 

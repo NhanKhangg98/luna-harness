@@ -46,8 +46,8 @@ def _mini_project(tmp_path: Path, *, tool_name: str = '"t_one"', init_version: s
 
 def test_real_repo_facts():
     facts = extract_facts(REPO)
-    # cũ -> mới (release 0.4.0, 2026-12-07): cũ "0.3.0"; mới "0.4.0", the version of the remediation release
-    assert facts.luna_version == "0.4.0"
+    # cũ -> mới (release 0.5.0, 2026-12-09): cũ "0.4.0" (loạt sửa Đợt A-D); mới "0.5.0" (phân loại Type-1/Type-2 và các sửa nhỏ)
+    assert facts.luna_version == "0.5.0"
     assert len(facts.mcp_tools) == 8
     assert "luna_verify_tests" in facts.mcp_tools
     assert "luna_kb_search" in facts.mcp_tools

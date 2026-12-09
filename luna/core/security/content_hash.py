@@ -71,6 +71,22 @@ def cr_content_sha256(cr: Any) -> str:
     )
 
 
+def cr_classification_sha256(cr: Any) -> str:
+    """Hash of what the approver signs to classify a Change Request as Type-2 (1B): ticket_id, title,
+    description, session_id and the target door. The impact summary is not part of it: it is given in the same
+    `assess` call that the signature unlocks."""
+    return _sha256(
+        {
+            "purpose": "classify",
+            "ticket_id": _get(cr, "ticket_id", ""),
+            "title": _get(cr, "title", ""),
+            "description": _get(cr, "description", ""),
+            "session_id": _get(cr, "session_id"),
+            "door_type": "type_2",
+        }
+    )
+
+
 def session_checkpoint_content_sha256(session: Any, checkpoint: Any) -> str:
     """Hash of a session HITL checkpoint: session_id, checkpoint_id, gate_type and the
     requirement, planning_spec and bezos_door_classification artifacts."""
@@ -127,6 +143,7 @@ def session_door_reasons(session: Any) -> list[str]:
 __all__ = [
     "CHECKPOINT_GATE_TYPES",
     "baseline_content_sha256",
+    "cr_classification_sha256",
     "cr_content_sha256",
     "is_type1_checkpoint",
     "is_type1_session_checkpoint",

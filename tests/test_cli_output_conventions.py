@@ -138,6 +138,7 @@ from luna.core.state import SessionState  # noqa: E402
 from luna.core.tickets import TicketStorage  # noqa: E402
 from tests.approval_fakes import HmacFakeApprover  # noqa: E402
 from tests.test_errors import CLASSES  # noqa: E402
+from tests.ticket_helpers import create_type2_cr  # noqa: E402
 
 _VN = re.compile(
     r"[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]", re.IGNORECASE
@@ -336,7 +337,8 @@ def test_json_keys_are_english(cli_env: Path) -> None:
     """25.6: every key of the `--json` output of the commands (success and error) is an English identifier."""
     service = _service(cli_env)
     service.init_tasks("msg-1")
-    service.create_cr("Doi kien truc", "Chuyen sang event sourcing", door_type="type_2")
+    # cũ → mới (1B): cũ tạo thẳng CR Type-2; mới điều đó cần chữ ký, nên lấy CR Type-2 đời cũ.
+    create_type2_cr(service, "Doi kien truc", "Chuyen sang event sourcing")
     service.create_bug("Crash", "NPE on login")
     commands = [
         ["sessions"],

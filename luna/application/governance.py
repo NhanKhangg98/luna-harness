@@ -146,13 +146,16 @@ class GovernanceService:
         door_type: DoorType | str = DoorType.TYPE_1,
         affected_task_ids: list[str] | None = None,
         actor: str | None = None,
+        entry_point: EntryPoint = "cli",
     ) -> ChangeRequest:
+        """A CR is created Type-1; Type-2 is refused here (it needs a signature, given later at `assess`)."""
         return self.ticket_manager.create_cr(
             title=title,
             description=description,
             session_id=session_id,
             door_type=parse_enum(DoorType, door_type, "door_type"),
             affected_task_ids=affected_task_ids,
+            entry_point=entry_point,
             **self._actor(actor),
         )
 
@@ -165,16 +168,33 @@ class GovernanceService:
         affected_task_ids: list[str] | None = None,
         actor: str | None = None,
         claimed_name: str = "",
+        credential: ApprovalCredential | None = None,
+        entry_point: EntryPoint = "cli",
+        claimed_signoff: str = "",
+        credential_source: CredentialSource = "signed_key",
+        approver_unavailable: bool = False,
+        now: datetime | None = None,
     ) -> ChangeRequest:
-        """`door_type=None` (or blank) keeps the CR's current door type."""
+        """`door_type=None` (or blank) keeps the CR's current door type. Lowering a Type-1 CR to Type-2 needs the
+        approver's credential (1B) and is refused for a CR linked to a Type-1 session (1D)."""
         return self.ticket_manager.assess_cr(
             ticket_id,
             impact_summary=impact_summary,
             door_type=parse_optional_enum(DoorType, door_type, "door_type"),
             affected_task_ids=affected_task_ids,
             claimed_name=claimed_name,
+            credential=credential,
+            entry_point=entry_point,
+            claimed_signoff=claimed_signoff,
+            credential_source=credential_source,
+            approver_unavailable=approver_unavailable,
+            now=now,
             **self._actor(actor),
         )
+
+    def check_door_floor(self, ticket_id: str) -> None:
+        """Raises when the CR is linked to a Type-1 session and so cannot be lowered to Type-2 (1D)."""
+        self.ticket_manager.check_door_floor(ticket_id)
 
     def approve_cr(
         self,

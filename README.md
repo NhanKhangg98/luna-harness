@@ -1,4 +1,4 @@
-# 🌙 LUNA-HARNESS (`v0.4.0`)
+# 🌙 LUNA-HARNESS (`v0.5.0`)
 > **Lukas Native AI Harness** — Lớp Điều Phối & Kiểm Soát Chất Lượng Tất Định (*Headless Deterministic Governance, Verification & Bounded Rework Control Plane*) cho quy trình phát triển phần mềm AI-Native.
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
@@ -24,7 +24,7 @@
 
 ---
 
-## 🧭 Trạng Thái Thực Tế (`v0.4.0`) — Minh Bạch Mã Nguồn vs Lộ Trình
+## 🧭 Trạng Thái Thực Tế (`v0.5.0`) — Minh Bạch Mã Nguồn vs Lộ Trình
 
 | Nhóm Năng Lực | Trạng Thái Thực Tế | Ghi Chú |
 |---|---|---|
@@ -36,17 +36,21 @@
 | **Golden Data Flywheel & LoRA Fine-Tuning (`harvest-golden`, `export-dataset`, `benchmark`)** | ❄️ **Tạm đóng băng (Experimental)** | Tránh Model Collapse cho tới khi đủ phiên chạy thật có bằng chứng thực thi (`breaker_report`/`live_execution_report`). |
 | **Benchmark ngoài repo (P0 A/B), `TaskProfileRouter` auto-wiring, chạy song song QA/RedTeam/SAST, `b5_build` Agent** | 🚧 **Backlog `v0.3.1 / v0.4`** | Chưa nằm trong pipeline hiện tại (xem [docs/ROADMAP.md](docs/ROADMAP.md)). |
 
-Mỗi lỗi miền có một mã ổn định để script, CI và agent xử lý theo mã: xem [docs/ERRORS.md](docs/ERRORS.md). Thay đổi hành vi giữa các bản (kể cả cho người dùng Luna như thư viện): [CHANGELOG.md](CHANGELOG.md). Bản `v0.4.0` là loạt sửa Đợt A đến D: từng yêu cầu đã sửa gì, đạt được gì, còn gì ở [docs/REMEDIATION-REVIEW.md](docs/REMEDIATION-REVIEW.md).
+Mỗi lỗi miền có một mã ổn định để script, CI và agent xử lý theo mã: xem [docs/ERRORS.md](docs/ERRORS.md). Thay đổi hành vi giữa các bản (kể cả cho người dùng Luna như thư viện): [CHANGELOG.md](CHANGELOG.md). Bản `v0.4.0` là loạt sửa Đợt A đến D: từng yêu cầu đã sửa gì, đạt được gì, còn gì ở [docs/REMEDIATION-REVIEW.md](docs/REMEDIATION-REVIEW.md). Bản `v0.5.0` thêm việc ai quyết một thay đổi là Type-1 (mục dưới) và các sửa nhỏ của backlog; từng mục ở [CHANGELOG.md](CHANGELOG.md).
 
 ### 🔏 Cơ chế duyệt Type-1 và giới hạn của nó
 
-Mọi yêu cầu duyệt Type-1 (`luna approve`, `luna cr approve`, vòng `luna run -i`) đi qua **Approval_Guard**, và guard chỉ kiểm chữ ký qua **Approver_Port**. Adapter mặc định là **Signing_Key_Approver**: người duyệt tạo khoá Ed25519 bằng `luna approver keygen` (khoá bí mật được bọc bằng passphrase, scrypt + AES-256-GCM, lưu ở `~/.luna/keys/`), đăng ký khoá công khai vào `luna-approvers.json` bằng `luna approver register` và commit tệp đó. Lúc duyệt, Luna in id, tóm tắt và hash nội dung, rồi hỏi passphrase trên console (`CONIN$` hoặc `/dev/tty`, không đọc stdin, timeout 120 giây). Chữ ký gắn với id, hash nội dung và hạn hiệu lực của đúng đối tượng đó. Ở shell không tương tác (CI), người duyệt ký sẵn một **Presigned_Approval_Token** bằng `luna approver presign <cr|session> <id>` rồi truyền qua `--approval-token` hoặc `LUNA_APPROVAL_TOKEN`. MCP không bao giờ duyệt được Type-1. Baseline của `luna verify-tests` được ký bằng cùng cơ chế. Audit ghi `unknown`/`unverified` khi không có chữ ký kiểm đúng; `--actor` và `--human-signoff` chỉ là trường tự khai.
+Mọi yêu cầu duyệt Type-1 (`luna approve`, `luna cr approve`, vòng `luna run -i`) đi qua **Approval_Guard**, và guard chỉ kiểm chữ ký qua **Approver_Port**. Adapter mặc định là **Signing_Key_Approver**: người duyệt tạo khoá Ed25519 bằng `luna approver keygen` (khoá bí mật được bọc bằng passphrase, scrypt + AES-256-GCM, lưu ở `~/.luna/keys/`), đăng ký khoá công khai vào `luna-approvers.json` bằng `luna approver register` và commit tệp đó. Lúc duyệt, Luna in id, tóm tắt và hash nội dung, rồi hỏi passphrase trên console (`CONIN$` hoặc `/dev/tty`, không đọc stdin, timeout 120 giây). Chữ ký gắn với id, hash nội dung và hạn hiệu lực của đúng đối tượng đó. Ở shell không tương tác (CI), người duyệt ký sẵn một **Presigned_Approval_Token** bằng `luna approver presign <cr|session|classify> <id>` rồi truyền qua `--approval-token` hoặc `LUNA_APPROVAL_TOKEN`. MCP không bao giờ duyệt được Type-1. Baseline của `luna verify-tests` được ký bằng cùng cơ chế. Audit ghi `unknown`/`unverified` khi không có chữ ký kiểm đúng; `--actor` và `--human-signoff` chỉ là trường tự khai.
+
+**Ai quyết một thay đổi là Type-1.** Hạ một CR từ Type-1 xuống Type-2 cũng cần chữ ký của người duyệt: một CR luôn được tạo ở Type-1 (`luna cr create --door type_2` bị từ chối vì chữ ký gắn với mã CR, mà mã chưa có), rồi `luna cr assess <mã> --door type_2` đòi passphrase của người duyệt hoặc `--approval-token` ký sẵn bằng `luna approver presign classify <mã>`. MCP không có credential nên không bao giờ hạ được. CR gắn với phiên có kế hoạch Type-1 thì không hạ được, kể cả có chữ ký. Với phiên, kế hoạch là Type-1 khi nó liệt kê thay đổi dữ liệu hoặc API, có task thuộc lớp `db` hay `api`, nhắc tới xác thực/phân quyền, migration/schema hay hợp đồng API công khai, hoặc quá mỏng để phân loại (không có task nào, hoặc phần tổng quan dưới 30 ký tự). Các tín hiệu sau do Python tính và chỉ có thể nâng cửa lên Type-1, không bao giờ hạ xuống.
 
 Giới hạn đã biết của cơ chế này (mô hình đe dọa: agent chạy dưới **cùng một tài khoản hệ điều hành** với người duyệt):
 
 1. **Thay khoá không bị ngăn trước, chỉ được phát hiện sau.** Agent sửa được `luna-approvers.json` để đăng ký khoá của chính nó rồi tự ký. Việc thay khoá lộ ra qua Key_Fingerprint ghi trong Audit_Trail, qua fingerprint ghim ở môi trường CI (`LUNA_APPROVER_KEY_FINGERPRINT`, nằm ngoài repo) và qua `git diff` của tệp đã commit.
 2. **Lời nhắc passphrase đọc từ console không chứng minh có người.** Một tiến trình gắn cùng console bơm được phím vào bộ đệm nhập. Rào chắn thật là việc agent không biết passphrase.
 3. **Tệp khoá đã mã hoá nằm trong tầm đọc của agent.** Passphrase yếu có thể bị dò ngoại tuyến (mỗi lần thử tốn khoảng 0,25 giây và 128 MiB với scrypt `n=2^17`), nên passphrase phải dài (tối thiểu 12 ký tự) và không dùng lại.
+4. **Phân loại theo từ khoá làm đường vòng tốn công hơn, không chặn tuyệt đối.** Kế hoạch do model viết bằng lời; một kế hoạch tránh mọi từ khoá, không liệt kê thay đổi dữ liệu hay API và không có task lớp `db`/`api` vẫn ra Type-2 và chạy tiếp không cần người duyệt.
+5. **Tệp ticket không được ký.** Agent có quyền ghi workspace sửa được `door_type` hay trạng thái trong `.luna/tickets/*.json` bằng tay; chữ ký chỉ bảo vệ các lệnh `luna` và tool MCP. CR Type-2 do v0.3.0 ghi vẫn duyệt và áp dụng không cần chữ ký.
 
 ---
 
@@ -184,7 +188,7 @@ python -m pytest --cov=luna
 
 - **Phiên bản hiện tại:**
 <!-- LUNA:SYNC:START id=version -->
-`v0.4.0`
+`v0.5.0`
 <!-- LUNA:SYNC:END id=version -->
 - **MCP Tools (`luna mcp serve`):**
 <!-- LUNA:SYNC:START id=mcp-tools -->

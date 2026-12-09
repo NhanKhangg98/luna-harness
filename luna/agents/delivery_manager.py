@@ -52,6 +52,7 @@ from luna.core.session_models import (
 from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.watchdog import WatchdogTimer
 from luna.phases.b0_intake.models import IntakeAnalysisResult
+from luna.phases.b0_planning.door_signals import type1_signal_reasons
 from luna.phases.b0_planning.models import PlanningSpec
 
 from .base import BaseAgent
@@ -63,7 +64,7 @@ from .reviewer_agent import ReviewerAgent
 
 class BezosDoorType(str, Enum):
     """Classification of decision reversibility (Jeff Bezos 2015 / AI Autonomy Ladder)."""
-    TYPE_1_ONE_WAY = "type_1_one_way"   # Irreversible (DB schema, Public API, Auth) -> Bắt buộc HITL duyệt
+    TYPE_1_ONE_WAY = "type_1_one_way"   # Irreversible (DB schema, Public API, Auth) -> Bắt buộc HITL duyệt, bằng chữ ký
     TYPE_2_TWO_WAY = "type_2_two_way"   # Reversible (Internal code, Refactoring) -> Auto-pass if tests green
 
 
@@ -155,7 +156,13 @@ class DeliveryManager(BaseAgent):
 
     @staticmethod
     def classify_decision_door(planning_spec: PlanningSpec) -> tuple[BezosDoorType, list[str]]:
-        """Classifies technical plan into One-Way Door (Type 1) vs Two-Way Door (Type 2)."""
+        """Classifies technical plan into One-Way Door (Type 1) vs Two-Way Door (Type 2).
+
+        Type-1 when the plan lists a data-model or API change, and also on deterministic signals computed in
+        Python (`door_signals`: a db/api task, Auth / schema / public-contract wording, a plan too thin to
+        classify). The signals only ever raise the door; the planning model cannot lower it by leaving its two
+        lists empty.
+        """
         reasons: list[str] = []
         if planning_spec.data_model_changes:
             entities = ", ".join(d.entity_name for d in planning_spec.data_model_changes)
@@ -164,6 +171,8 @@ class DeliveryManager(BaseAgent):
         if planning_spec.api_contracts:
             endpoints = ", ".join(f"{a.method.upper()} {a.endpoint}" for a in planning_spec.api_contracts)
             reasons.append(f"Thay đổi hợp đồng API ngoại vi ({len(planning_spec.api_contracts)} endpoints: {endpoints})")
+
+        reasons.extend(type1_signal_reasons(planning_spec))
 
         if reasons:
             return BezosDoorType.TYPE_1_ONE_WAY, reasons

@@ -82,8 +82,8 @@
     "ticket_created",
     "ticket_transitioned"
   ],
-  "facts_hash": "33571eafdcb5dc4ff2b453fec5e6c6b9b86d37ac696074a4e580508671d0344a",
-  "luna_version": "0.4.0",
+  "facts_hash": "a5c96f96989be90b4216b71e690ac35518ba78f0f906f393ec0b8cf548d98414",
+  "luna_version": "0.5.0",
   "mcp_tools": [
     "luna_evaluate_intake",
     "luna_kb_search",

@@ -13,6 +13,10 @@ from luna.core.security.approval_guard import ApprovalGuard
 from luna.core.security.approval_requests import cr_approval_request
 from luna.core.tickets import DoorType, TicketManager, TicketStorage
 
+# cũ → mới (1B): cũ `create_cr(door_type=TYPE_2)` tạo thẳng CR Type-2; mới điều đó cần chữ ký người duyệt,
+# nên test (không nói về phân loại) lấy một CR Type-2 đời cũ qua `create_type2_cr`.
+from tests.ticket_helpers import create_type2_cr
+
 
 def _worker(tmp_path: Path) -> tuple[SQLiteKBStore, EventBus]:
     store = SQLiteKBStore(tmp_path / "kb.sqlite")
@@ -80,7 +84,7 @@ def test_end_to_end_type2_cr_approved_on_the_unverified_cli_is_not_human_approve
     store, bus = _worker(tmp_path)
     with store:
         manager = _manager(tmp_path, bus)
-        cr = manager.create_cr(title="Adopt WAL", description="d", door_type=DoorType.TYPE_2)
+        cr = create_type2_cr(manager, title="Adopt WAL", description="d")
         manager.assess_cr(cr.ticket_id, impact_summary="small")
         approved = manager.approve_cr(cr.ticket_id, reason="ok")
         assert approved.approval_channel == "cli_unverified"
@@ -94,7 +98,7 @@ def test_applied_event_carries_the_channel_of_the_approval(tmp_path: Path) -> No
     events: list[BaseEvent] = []
     bus.subscribe(events.append)
     manager = _manager(tmp_path, bus)
-    cr = manager.create_cr(title="Adopt WAL", description="d", door_type=DoorType.TYPE_2)
+    cr = create_type2_cr(manager, title="Adopt WAL", description="d")
     manager.assess_cr(cr.ticket_id, impact_summary="small")
     manager.approve_cr(cr.ticket_id, reason="ok")
     manager.apply_cr(cr.ticket_id)

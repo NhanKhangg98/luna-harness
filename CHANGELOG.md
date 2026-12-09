@@ -2,6 +2,30 @@
 
 Ghi các thay đổi hành vi mà người dùng CLI, MCP, script/CI và người dùng Luna như thư viện cần biết khi cập nhật. Trạng thái hiện tại của sản phẩm nằm ở [README.md](README.md); mã lỗi ở [docs/ERRORS.md](docs/ERRORS.md).
 
+## 0.5.0 — 2026-12-09 (ai quyết một thay đổi là Type-1, và các sửa nhỏ của backlog sau 0.4.0)
+
+Ngày là ngày cắt nhánh `fix/door-classification`; sửa lại nếu ngày merge khác. Từng mục và mã commit: [docs/remediation/backlog.md](docs/remediation/backlog.md) (BL-02, BL-03, BL-04, BL-05, BL-08, BL-13, BL-21, BL-23, BL-24, BL-25, N2, N3).
+
+### Cho người dùng thư viện (import Luna trong mã của bạn)
+
+- **Phân loại CR Type-2 cần chữ ký**: `TicketManager.create_cr(door_type=DoorType.TYPE_2)` ném `HumanApprovalRequiredError` (mã `HUMAN_APPROVAL_REQUIRED`, `details.purpose = "classify"`). `assess_cr` nhận thêm `credential`, `entry_point`, `claimed_signoff`, `credential_source`, `approver_unavailable`, `now`; `create_cr` nhận `entry_point`. `Purpose` của `luna.core.ports.approver` có thêm `"classify"`. Mã gọi `create_cr(door_type=TYPE_2)` cần tạo CR Type-1 rồi `assess_cr(door_type=TYPE_2, credential=...)`.
+- `HITLRequestedEvent.required_role` và `HITLResolvedEvent.actor` mặc định `"unknown"` thay cho `"Lead"` (BL-04). Hai nơi phát `HITLRequestedEvent` (checkpoint của phiên, CR Type-1) truyền `HITL_REQUIRED_ROLE` (`"Lead"`) tường minh nên không đổi; mã của bạn tạo hai event này mà không truyền trường sẽ thấy `"unknown"`.
+- `TicketManager.create_cr` và `create_bug` kiểm kiểu của ticket vừa lưu bằng `InternalStateError` thay cho `assert` (BL-08), nên kiểm tra vẫn chạy khi bật `python -O`.
+
+### Cho người dùng CLI
+
+- **Hạ CR từ Type-1 xuống Type-2 cần chữ ký của người duyệt**: trước đây bên tạo CR tự khai `door_type` và CR Type-2 duyệt, áp dụng không cần chữ ký. Nay CR luôn được tạo ở Type-1 (`luna cr create --door type_2` báo `HUMAN_APPROVAL_REQUIRED`); `luna cr assess <mã> --door type_2` đòi passphrase của người duyệt hoặc `--approval-token` từ `luna approver presign classify <mã>` (`--approval-token` mới ở `assess`; `presign` nhận thêm loại `classify`). CR gắn với phiên có kế hoạch Type-1 không hạ được, kể cả có chữ ký (`VALIDATION_ERROR`, `details.reason = CR_DOOR_BELOW_SESSION`). CR Type-2 do bản cũ ghi vẫn duyệt không cần chữ ký. Lịch sử CR ghi `entry_point` ở `CR_CREATED` và `CR_IMPACT_ASSESSED`, và `CR_DOOR_CLASSIFIED` kèm danh tính đã xác minh.
+- **Kế hoạch của phiên là Type-1 theo cả tín hiệu tất định**: ngoài `data_model_changes` và `api_contracts`, kế hoạch có task lớp `db`/`api`, nhắc tới xác thực/phân quyền, migration/schema hay hợp đồng API công khai, hoặc quá mỏng để phân loại (không có task, tổng quan dưới 30 ký tự) cũng là Type-1 và dừng ở checkpoint cần chữ ký. Kế hoạch trước đây chạy thẳng như Type-2 có thể nay dừng lại.
+- `luna reject` và `luna run -i` (từ chối) ghi lý do mặc định không gắn vai: "Từ chối, không ghi lý do" và "Hủy phiên, không ghi lý do" (trước: "…bởi Lead") (BL-03).
+- `luna test-live`: bảng lỗi và `--save-report` in báo cáo đã lọc DLP; trước đây chỉ phần ghi vào phiên được lọc, nên phản hồi và lý do thất bại in nguyên khoá hay email của mục tiêu (N2). DLP cũng lọc ở biên `LiveHTTPDispatcher`, trước khi cắt snippet.
+- KB: Tier 2 từ một CR đã duyệt chỉ mang `human_approved` khi kênh duyệt là `signed_key` hoặc `presigned_token`; duyệt không ký (CLI không credential, MCP) ghi `verified_evidence`. Sự kiện `TICKET_TRANSITIONED` của `apply` có thêm `approval_channel` (N3).
+- Dòng Revisit Alert trong ngữ cảnh KB có nhãn `[trust=...]` như các dòng khác (BL-05). `MCP_INSTRUCTIONS` nói Type-1 không bao giờ được nhận qua MCP và bảo agent báo Owner rồi dừng (BL-02).
+- DLP: pattern `PRIVATE_KEY` chạy tuyến tính trên văn bản lặp header không có END (BL-13); thân khoá dài hơn 16384 ký tự không còn được che (khoá RSA 16384 bit dạng PEM khoảng 12,9k nên vẫn trong giới hạn). `ZeroTrustDLP.sanitize` chạy một lượt tuyến tính theo số match (BL-23).
+
+### Cho script, CI và agent
+
+- MCP `luna_ticket_manage`: `door_type="type_2"` ở `create` và `assess` bị từ chối (`HUMAN_APPROVAL_REQUIRED`, `hint` nói CR qua MCP luôn là Type-1). `door_type` để trống vẫn giữ nghĩa cũ.
+
 ## 0.4.0 — 2026-12-07 (loạt sửa theo spec `luna-harness-remediation`, Đợt A đến D)
 
 Ngày là ngày cắt nhánh `release/remediation-a-d`; sửa lại nếu ngày merge vào `main` khác. Hồ sơ review: [docs/REMEDIATION-REVIEW.md](docs/REMEDIATION-REVIEW.md); spec và quyết định: [docs/remediation/](docs/remediation/).

@@ -18,6 +18,10 @@ from luna.core.state import SessionState
 from tests.dlp_samples import DLP_SAMPLES, SAMPLE_IDS
 from tests.storage_helpers import env_session_storage, env_ticket_storage
 
+# cũ → mới (1B): cũ `create_cr(door_type=TYPE_2)` tạo thẳng CR Type-2; mới điều đó cần chữ ký người duyệt,
+# nên test (không nói về phân loại) lấy một CR Type-2 đời cũ qua `create_type2_cr`.
+from tests.ticket_helpers import create_type2_cr
+
 # cũ → mới (task 24.2): cũ `SessionStorage()` / `TicketStorage()` tự đọc LUNA_STORAGE_DIR / LUNA_TICKETS_DIR;
 # mới lớp lõi không đọc môi trường, nên test lấy thư mục từ LunaSettings (tests/storage_helpers.py).
 
@@ -159,11 +163,11 @@ def _with_task(sid: str) -> None:
 
 
 def _approved_t2_cr(sid: str) -> str:
-    from luna.core.tickets import DoorType, TicketManager
+    from luna.core.tickets import TicketManager
 
     _seed(sid)
     tm = TicketManager(storage=env_ticket_storage(), session_storage=env_session_storage())
-    cr = tm.create_cr("T2", "d", session_id=sid, door_type=DoorType.TYPE_2)
+    cr = create_type2_cr(tm, "T2", "d", session_id=sid)
     tm.assess_cr(cr.ticket_id, impact_summary="none")
     tm.approve_cr(cr.ticket_id, reason="ok")
     return cr.ticket_id

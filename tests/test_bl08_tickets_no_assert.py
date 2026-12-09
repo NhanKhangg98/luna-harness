@@ -36,7 +36,7 @@ def test_create_cr_rejects_a_stored_ticket_of_the_wrong_type(tmp_path: Path) -> 
     bug = BugTicket(ticket_id="BUG-001", title="b", description="d")
     manager.storage.allocate_and_save = _wrong_type(bug)  # type: ignore[method-assign]  # test double
     with pytest.raises(InternalStateError) as err:
-        manager.create_cr(title="t", description="d", door_type=DoorType.TYPE_2)
+        manager.create_cr(title="t", description="d", door_type=DoorType.TYPE_1)
     assert err.value.code == "INTERNAL_STATE_ERROR"
     assert err.value.details == {"requested": "CR", "returned": "BugTicket"}
 
@@ -52,6 +52,6 @@ def test_create_bug_rejects_a_stored_ticket_of_the_wrong_type(tmp_path: Path) ->
 
 def test_normal_creation_is_unchanged(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
-    cr = manager.create_cr(title="t", description="d", door_type=DoorType.TYPE_2)
+    cr = manager.create_cr(title="t", description="d", door_type=DoorType.TYPE_1)
     bug = manager.create_bug(title="b", description="d")
     assert (cr.ticket_id, bug.ticket_id) == ("CR-001", "BUG-001")

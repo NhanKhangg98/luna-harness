@@ -25,6 +25,10 @@ from luna.core.tickets import CRStatus, DoorType, TicketManager, TicketStorage
 from tests.approval_fakes import ConstantSecretReader, FakeSecretReader
 from tests.conftest import TEST_PASSPHRASE
 
+# cũ → mới (1B): cũ `create_cr(door_type=TYPE_2)` tạo thẳng CR Type-2; mới điều đó cần chữ ký người duyệt,
+# nên test (không nói về phân loại) lấy một CR Type-2 đời cũ qua `create_type2_cr`.
+from tests.ticket_helpers import create_type2_cr
+
 runner = CliRunner()
 
 
@@ -75,7 +79,7 @@ def test_enforce_type1_cli_approval_matrix(tmp_path: Path, signing_kit, monkeypa
     assert approved.status == CRStatus.APPROVED
     assert approved.decision_actor == "lukas"
 
-    t2 = manager.create_cr("Type-2", "Desc", door_type=DoorType.TYPE_2)
+    t2 = create_type2_cr(manager, "Type-2", "Desc")
     manager.assess_cr(t2.ticket_id, impact_summary="none")
     assert manager.approve_cr(t2.ticket_id, reason="low risk").status == CRStatus.APPROVED
 

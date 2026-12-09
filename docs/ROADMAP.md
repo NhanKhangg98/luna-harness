@@ -11,7 +11,7 @@
 
 ---
 
-## 🚀 Trạng Thái Thực Tế & Lộ Trình Kỹ Thuật (Cập Nhật v0.4.0)
+## 🚀 Trạng Thái Thực Tế & Lộ Trình Kỹ Thuật (Cập Nhật v0.5.0)
 
 > **Định vị chiến lược (Option C → B):** Tập trung đưa `luna-harness` trở thành **Headless Deterministic Governance, Verification & Bounded Rework Control Plane** có thể cắm trực tiếp vào Antigravity, Claude Code, Cursor hoặc AWS AI-DLC.
 
@@ -67,6 +67,11 @@
 * [x] **Sửa thêm:** registry capability chạy đủ luật và ngưỡng của `luna break` (BL-20).
 * Chi tiết từng yêu cầu: [REMEDIATION-REVIEW.md](REMEDIATION-REVIEW.md); spec: [remediation/](remediation/).
 
+### 📌 Giai Đoạn 8 (`v0.5.0`, 2026-12-09): Ai quyết một thay đổi là Type-1 `[ĐÃ HOÀN THÀNH ✅]`
+* [x] **Phân loại CR bằng chữ ký (BL-24):** hạ Type-1 xuống Type-2 cần chữ ký người duyệt; MCP không hạ được; CR gắn phiên Type-1 không hạ được.
+* [x] **Phân loại kế hoạch bằng tín hiệu tất định (BL-25):** task lớp `db`/`api`, từ khoá Auth/schema/hợp đồng công khai, kế hoạch quá mỏng; chỉ nâng cửa.
+* [x] **Sửa nhỏ của backlog:** BL-02, BL-03, BL-04 (một phần), BL-05, BL-08, BL-13, BL-21 (canary), BL-23, N2, N3. Còn mở: BL-26 và các mục ở [remediation/backlog.md](remediation/backlog.md).
+
 ### 📌 Hạng Mục Xác Minh Thực Tế & Backlog sau `v0.4.0`
 * [ ] **`DOCKER-LIVE-01`:** Chạy thực tế `luna test-live examples/vietqr_service.py --sandbox docker` khi bật Docker Desktop / CI Linux.
 * [ ] **`GEMINI4-PAID-LIVE-01`:** Chạy kiểm chứng live `gemini-4-neon`, `argon`, `carbon` khi Google Cloud Project bật Paid Billing Tier 1.
@@ -82,7 +87,7 @@
 ### 📄 Chỉ Mục Lệnh CLI Đồng Bộ Tự Động (Doc-Sync)
 - **Phiên bản:**
 <!-- LUNA:SYNC:START id=version -->
-`v0.4.0`
+`v0.5.0`
 <!-- LUNA:SYNC:END id=version -->
 
 <!-- LUNA:SYNC:START id=cli-commands -->

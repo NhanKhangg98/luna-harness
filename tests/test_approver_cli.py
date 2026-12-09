@@ -20,6 +20,10 @@ from luna.core.tickets import DoorType, TicketManager, TicketStorage
 from tests.approval_fakes import ConstantSecretReader, FakeSecretReader
 from tests.conftest import TEST_PASSPHRASE, TEST_SCRYPT_N
 
+# cũ → mới (1B): cũ `create_cr(door_type=TYPE_2)` tạo thẳng CR Type-2; mới điều đó cần chữ ký người duyệt,
+# nên test (không nói về phân loại) lấy một CR Type-2 đời cũ qua `create_type2_cr`.
+from tests.ticket_helpers import create_type2_cr
+
 RUNNER = CliRunner()
 
 
@@ -184,7 +188,7 @@ def test_presign_ttl_above_168h_is_rejected(isolated: Path, signing_kit, monkeyp
 def test_presign_refuses_non_type1_objects(isolated: Path, signing_kit, monkeypatch) -> None:
     _use(monkeypatch, signing_kit.approver)
     manager = TicketManager(storage=TicketStorage(isolated / "tickets"))
-    cr = manager.create_cr("Nhỏ", "Đổi nhãn", door_type=DoorType.TYPE_2)
+    cr = create_type2_cr(manager, "Nhỏ", "Đổi nhãn")
     result = RUNNER.invoke(app, ["approver", "presign", "cr", cr.ticket_id])
     assert result.exit_code == 1
     assert signing_kit.reader.prompts == []

@@ -29,13 +29,15 @@ from luna.adapters.cli.output_models import (
     ErrorObject,
 )
 from luna.core.errors import InvalidInputError, LunaError
-from luna.core.ports.approver import ApproverUnavailableError, encode_token
+from luna.core.ports.approver import ApprovalRequest, ApproverUnavailableError, encode_token
 from luna.core.security.approval_requests import (
     cr_approval_request,
+    cr_classification_request,
     cr_is_type1,
     session_approval_request,
     session_is_type1_pending,
 )
+from luna.core.tickets import TicketManager
 from luna.settings import FINGERPRINT_PIN_VAR
 from luna.settings_context import session_storage, ticket_storage
 
@@ -144,9 +146,44 @@ def approver_show(
     typer.echo(f"# Ghim ở CI: {pin_line}")
 
 
+def _presign_cr_request(object_id: str, *, classify: bool) -> tuple[ApprovalRequest, str]:
+    """The request to sign for a Type-1 CR: its approval, or (`classify`) its classification as Type-2."""
+    try:
+        cr = ticket_storage().get_cr(object_id)
+    except ValueError as err:
+        _fail(str(err))
+    if cr is None:
+        _fail(f"Không tìm thấy Change Request '{object_id}'.", code="NOT_FOUND")
+    if not cr_is_type1(cr):
+        _fail(f"{object_id} không phải CR Type-1; không cần token.")
+    if classify:
+        try:  # 1D: do not sign a token the session floor will refuse
+            TicketManager(storage=ticket_storage(), session_storage=session_storage()).check_door_floor(object_id)
+        except LunaError as err:
+            _fail(display_message(err), code=err.code, details=err.details)
+        return cr_classification_request(cr), "🔏 Yêu cầu phân loại Type-2"
+    return cr_approval_request(cr), "🔏 Yêu cầu duyệt Type-1"
+
+
+def _presign_session_request(object_id: str) -> tuple[ApprovalRequest, str]:
+    try:
+        session = session_storage().get(object_id)
+    except ValueError as err:
+        _fail(str(err))
+    if session is None:
+        _fail(
+            f"Không tìm thấy phiên '{object_id}'.",
+            code="NOT_FOUND",
+            details={"session_id": object_id, "kind": "session"},
+        )
+    if not session_is_type1_pending(session):
+        _fail(f"Phiên '{object_id}' không có checkpoint Type-1 đang chờ duyệt.")
+    return session_approval_request(session), "🔏 Yêu cầu duyệt Type-1"
+
+
 @approver_app.command("presign")
 def approver_presign(
-    kind: str = typer.Argument(..., help="Loại đối tượng: cr hoặc session"),
+    kind: str = typer.Argument(..., help="Loại đối tượng: cr, session hoặc classify (phân loại CR sang Type-2)"),
     object_id: str = typer.Argument(..., help="Mã CR (CR-001) hoặc session ID"),
     ttl: str = typer.Option(DEFAULT_PRESIGN_TTL, "--ttl", help="Hạn token (mặc định 24h, trần 168h)"),
 ) -> None:
@@ -156,33 +193,13 @@ def approver_presign(
     except ValueError as err:
         _fail(display_message(err) if isinstance(err, LunaError) else str(err))
     kind_clean = kind.strip().lower()
-    if kind_clean == "cr":
-        try:
-            cr = ticket_storage().get_cr(object_id)
-        except ValueError as err:
-            _fail(str(err))
-        if cr is None:
-            _fail(f"Không tìm thấy Change Request '{object_id}'.", code="NOT_FOUND")
-        if not cr_is_type1(cr):
-            _fail(f"{object_id} không phải CR Type-1; không cần token.")
-        request = cr_approval_request(cr)
+    if kind_clean in ("cr", "classify"):
+        request, heading = _presign_cr_request(object_id, classify=kind_clean == "classify")
     elif kind_clean == "session":
-        try:
-            session = session_storage().get(object_id)
-        except ValueError as err:
-            _fail(str(err))
-        if session is None:
-            _fail(
-                f"Không tìm thấy phiên '{object_id}'.",
-                code="NOT_FOUND",
-                details={"session_id": object_id, "kind": "session"},
-            )
-        if not session_is_type1_pending(session):
-            _fail(f"Phiên '{object_id}' không có checkpoint Type-1 đang chờ duyệt.")
-        request = session_approval_request(session)
+        request, heading = _presign_session_request(object_id)
     else:
-        _fail("Loại đối tượng phải là 'cr' hoặc 'session'.")
-    print_approval_request(request)
+        _fail("Loại đối tượng phải là 'cr', 'session' hoặc 'classify'.")
+    print_approval_request(request, heading=heading)
     approver = wiring.make_approver()
     try:
         credential = approver.issue(request, ttl_seconds=ttl_seconds)
