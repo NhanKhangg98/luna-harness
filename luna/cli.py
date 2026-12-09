@@ -40,7 +40,11 @@ from luna.adapters.cli.governance_commands import bug_app, cr_app, task_app
 from luna.adapters.cli.init_flow import run_init
 from luna.adapters.cli.json_output import emit_model
 from luna.adapters.cli.kb_commands import kb_app
-from luna.adapters.cli.messages import REQUIRED_SETTING_HINTS
+from luna.adapters.cli.messages import (
+    DEFAULT_CANCEL_REASON,
+    DEFAULT_REJECT_REASON,
+    REQUIRED_SETTING_HINTS,
+)
 from luna.adapters.cli.output_models import (
     BreakOutput,
     CapabilityRegisterOutput,
@@ -77,7 +81,7 @@ from luna.core.ports.approver import ApproverUnavailableError
 from luna.core.ports.llm import BaseLLMProvider
 from luna.core.rework import HITLAction, ReworkCircuitBreaker
 from luna.core.security.approval_requests import session_approval_request, session_is_type1_pending
-from luna.core.security.dlp import ZeroTrustDLP, sanitize_data
+from luna.core.security.dlp import ZeroTrustDLP, sanitize_data, sanitize_model
 from luna.core.security.test_integrity import (
     APPROVER_KEY_NOT_REGISTERED,
     BASELINE_OK,
@@ -931,7 +935,7 @@ async def _drive_interactive_hitl(
                 if reloaded is not None:
                     sess = reloaded
         elif choice in ("r", "reject"):
-            reason = typer.prompt("Lý do từ chối / hủy phiên", default="Hủy bởi Lead")
+            reason = typer.prompt("Lý do từ chối / hủy phiên", default=DEFAULT_CANCEL_REASON)
             sess = await manager.resolve_hitl(target_session_id, HITLAction.REJECT, reason=reason, resume=False)
         else:
             fb = typer.prompt("Nhập thông tin bổ sung / chỉ thị sửa cho Agent")
@@ -1135,7 +1139,7 @@ def feedback_command(
 @app.command("reject")
 def reject_command(
     session_id: str = typer.Argument(..., help="Session ID cần từ chối / hủy"),
-    reason: str = typer.Option("Từ chối bởi Lead", "--reason", "-r", help="Lý do từ chối"),
+    reason: str = typer.Option(DEFAULT_REJECT_REASON, "--reason", "-r", help="Lý do từ chối"),
     actor: str | None = typer.Option(
         None, "--actor", help="Tên tự khai của người quyết định (chỉ ghi vào trường tự khai)"
     ),
@@ -1755,15 +1759,20 @@ def test_live_command(  # noqa: PLR0915  # listed in complexity-baseline.json
 
         # 3. Live Dispatching
         console.print(f"\n[bold yellow]⚡ Bắt đầu bắn đạn thật ({len(all_scenarios)} requests) vào live service...[/bold yellow]")
-        dispatcher = LiveHTTPDispatcher(timeout_seconds=timeout)
         dlp = ZeroTrustDLP()
+        dispatcher = LiveHTTPDispatcher(timeout_seconds=timeout, dlp=dlp)
         safe_logs = [dlp.sanitize(line).clean_text for line in runner.server_logs]
-        report = dispatcher.dispatch_suite(
-            base_url=instance.base_url,
-            scenarios=all_scenarios,
-            target_name=entrypoint,
-            server_logs=safe_logs,
-            threshold=threshold,
+        # N2: LiveHTTPDispatcher filters at the ingestion boundary for all callers; filtering the returned
+        # model once more at the CLI boundary is idempotent and also protects against custom/patched dispatchers.
+        report = sanitize_model(
+            dispatcher.dispatch_suite(
+                base_url=instance.base_url,
+                scenarios=all_scenarios,
+                target_name=entrypoint,
+                server_logs=safe_logs,
+                threshold=threshold,
+            ),
+            dlp,
         )
 
         # 4. Display Results

@@ -738,7 +738,7 @@ Ghi lại để Owner quyết, không sửa trong spec này:
 | N1 | Duyệt checkpoint `intake_gate` hoặc `intake_self_evaluated` đặt `trust_level = HUMAN_VERIFIED` dù không có gì xác minh người duyệt. Sau Yêu cầu 3, audit ghi `unverified` trong khi `trust_level` vẫn nói `human_verified` | `delivery_manager.py`, nhánh APPROVE của `resolve_hitl` |
 | N2 | Tệp `--save-report` của `test-live` và bảng lỗi in ra console chứa `response_body_snippet` và `failure_reason` chưa qua DLP | `cli.py` cuối `test_live_command`, `execution/models.py:147` |
 | N3 | `KBWorker.handle_event` ghi đơn vị Tier 2 `human_approved` từ event `TICKET_TRANSITIONED` của CR đã duyệt. Sau Yêu cầu 3 có thể phân biệt duyệt đã xác minh và chưa xác minh, nhưng đường này không dùng thông tin đó | `kb/worker.py`, `handle_event` |
-| N4 | Clone `ai-native-client` đang chậm 7 commit so với `main` và không pull được vì `.kiro/steering/using-skills.md` có thay đổi cục bộ | Hook đồng bộ đầu phiên |
+| N4 | Clone của workspace dùng luna-harness đang chậm 7 commit so với `main` và không pull được vì một tệp steering có thay đổi cục bộ | Hook đồng bộ đầu phiên |
 
 ## Quyết định của Owner
 

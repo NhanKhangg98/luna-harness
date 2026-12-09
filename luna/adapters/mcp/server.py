@@ -50,21 +50,22 @@ from luna.phases.b0_intake.models import IntakeAnalysisResult
 from luna.settings import LunaSettings
 from luna.settings_context import current as current_settings
 
-MCP_INSTRUCTIONS = (
-    "LUNA-HARNESS deterministic governance and verification control plane. "
-    "Use these 8 tools for 6-dimension B0 Intake scoring, session inspection, "
-    "PlanTask DAG/evidence tracking, CR/BUG ticket lifecycle, static SAST scanning, "
-    "SHA-256 test integrity checks, and read-only 4-Tier System Judgment KB search. "
-    "Type-1 CR approval requires a human via CLI; KB writes are forbidden over MCP."
-)
-
-# Requirement 4 / D9: one text for the tool description and the denial hint. English because
-# the reader is an agent (OD-4). It tells the agent to report and stop, never to run the CLI.
+# Requirement 4 / D9: one text for the tool description, the denial hint and the server instructions.
+# English because the reader is an agent (OD-4). It tells the agent to report and stop, never to run the CLI.
 TYPE1_REQUIRED_ROLE = "Owner or Lead"
 TYPE1_MCP_GUIDANCE = (
     "Type-1 approval needs a human approver (Owner or Lead). Report the pending checkpoint to the Owner "
     "and stop there. The checkpoint stays in HITL_PENDING until the Owner approves it with their signing key. "
     "Do not run the approval command yourself."
+)
+
+# BL-02: the last sentences describe the current mechanism (a signed credential, never accepted over MCP).
+MCP_INSTRUCTIONS = (
+    "LUNA-HARNESS deterministic governance and verification control plane. "
+    "Use these 8 tools for 6-dimension B0 Intake scoring, session inspection, "
+    "PlanTask DAG/evidence tracking, CR/BUG ticket lifecycle, static SAST scanning, "
+    "SHA-256 test integrity checks, and read-only 4-Tier System Judgment KB search. "
+    "Type-1 approval is never accepted over MCP. " + TYPE1_MCP_GUIDANCE + " KB writes are forbidden over MCP."
 )
 
 

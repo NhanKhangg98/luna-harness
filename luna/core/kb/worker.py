@@ -35,6 +35,7 @@ from luna.core.kb.models import (
     WriteDecision,
 )
 from luna.core.kb.ports import BaseKBStore
+from luna.core.security.approval_audit import VERIFIED_CHANNELS
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.watchdog import WatchdogTimer
 
@@ -509,10 +510,15 @@ class KBWorker:
             title = str(payload.get("title", ticket_id)).strip()
             summary = str(payload.get("reason", payload.get("impact_summary", title))).strip()
             if ticket_id.startswith("CR-") and new_status in {"APPROVED", "APPLIED"}:
+                # N3: `human_approved` only when the approval was verified by a signature. Any other channel
+                # (self-declared CLI, MCP, an event without a channel) is `verified_evidence`, as in sync (5.4).
+                approver_verified = str(payload.get("approval_channel", "")) in VERIFIED_CHANNELS
                 unit = KnowledgeUnit(
                     tier=KnowledgeTier.TIER_2_SYSTEM_REALITY,
                     doc_type=KnowledgeDocType.DECISION_ADR,
-                    trust_level=KnowledgeTrustLevel.HUMAN_APPROVED,
+                    trust_level=(
+                        KnowledgeTrustLevel.HUMAN_APPROVED if approver_verified else KnowledgeTrustLevel.VERIFIED_EVIDENCE
+                    ),
                     title=f"{ticket_id}: {title}",
                     domain="governance",
                     problem=title,
@@ -520,7 +526,7 @@ class KBWorker:
                     chosen=summary or title,
                     source_uri=f"event:ticket:{ticket_id}",
                 )
-                self.store.upsert_unit(unit, actor="human")
+                self.store.upsert_unit(unit, actor="human" if approver_verified else "worker")
                 if summary:
                     self._queue_proposal(
                         KBProposal(

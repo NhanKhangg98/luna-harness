@@ -17,6 +17,7 @@ from luna.core.errors import (
     require_dependency,
 )
 from luna.core.events import (
+    HITL_REQUIRED_ROLE,
     BaseEvent,
     EventBus,
     EventType,
@@ -220,6 +221,7 @@ class DeliveryManager(BaseAgent):
             title=checkpoint.title,
             description=checkpoint.description,
             options=checkpoint.options,
+            required_role=HITL_REQUIRED_ROLE,
         )
         await self.event_bus.publish(hitl_event)
         self.storage.save(session)
@@ -264,7 +266,7 @@ class DeliveryManager(BaseAgent):
         if pack.revisit_alerts:
             lines.append("#### Revisit Alerts:")
             for a in pack.revisit_alerts:
-                lines.append(f"- {a['title']}: revisit when {a['revisit_when']}")
+                lines.append(f"- [trust={a.get('trust_level', 'unknown')}] {a['title']}: revisit when {a['revisit_when']}")
 
         if len(lines) <= 1:
             return ""

@@ -26,13 +26,14 @@ from luna.core.errors import (
     CRBlockedByCriticalBugError,
     CRSessionBlockedError,
     HumanApprovalRequiredError,
+    InternalStateError,
     InvalidInputError,
     LinkedSessionNotFoundError,
     SessionLineageViolationError,
     TicketNotFoundError,
     require_dependency,
 )
-from luna.core.events import BaseEvent, EventBus, EventType, HITLRequestedEvent
+from luna.core.events import HITL_REQUIRED_ROLE, BaseEvent, EventBus, EventType, HITLRequestedEvent
 from luna.core.persistence import SessionStorage, atomic_write_text, validate_session_id
 from luna.core.ports.approver import ApprovalCredential
 from luna.core.security.approval_audit import (
@@ -408,7 +409,11 @@ class TicketManager:
             return cr
 
         created = self.storage.allocate_and_save("CR", _build)
-        assert isinstance(created, ChangeRequest)
+        if not isinstance(created, ChangeRequest):
+            raise InternalStateError(
+                "Ticket storage returned a different ticket type than the one requested",
+                details={"requested": "CR", "returned": type(created).__name__},
+            )
         if clean_sid and self.session_storage is not None:
             linked_sess = self.session_storage.get(clean_sid)
             if linked_sess is not None and linked_sess.ticket_id != created.ticket_id:
@@ -607,6 +612,7 @@ class TicketManager:
                 checkpoint_id=f"cr-{cr.ticket_id.lower()}",
                 title=f"Type-1 CR Approval Required: {cr.ticket_id} — {cr.title}",
                 description=clean_impact,
+                required_role=HITL_REQUIRED_ROLE,
             )
             self.event_bus.publish_sync(hitl_ev)
 
@@ -852,7 +858,12 @@ class TicketManager:
         self._emit(
             EventType.TICKET_TRANSITIONED,
             cr,
-            {"from_status": prev_status.value, "to_status": cr.status.value, "spec_version": cr.spec_version},
+            {
+                "from_status": prev_status.value,
+                "to_status": cr.status.value,
+                "spec_version": cr.spec_version,
+                "approval_channel": cr.approval_channel,
+            },
         )
         return cr
 
@@ -891,7 +902,11 @@ class TicketManager:
             return bug
 
         created = self.storage.allocate_and_save("BUG", _build)
-        assert isinstance(created, BugTicket)
+        if not isinstance(created, BugTicket):
+            raise InternalStateError(
+                "Ticket storage returned a different ticket type than the one requested",
+                details={"requested": "BUG", "returned": type(created).__name__},
+            )
         self._emit(EventType.TICKET_CREATED, created, {"status": created.status.value, "severity": created.severity.value})
         return created
 

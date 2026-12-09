@@ -30,6 +30,11 @@ REASON_TTL_INVALID = "TTL_INVALID"
 REASON_TTL_NOT_POSITIVE = "TTL_NOT_POSITIVE"
 REASON_TTL_ABOVE_MAX = "TTL_ABOVE_MAX"
 
+#: Reasons recorded when the person who rejects a checkpoint gives none (BL-03). They name no role: the audit
+#: log must not read as if a "Lead" had decided; who decided is the (self-declared or verified) identity field.
+DEFAULT_REJECT_REASON = "Từ chối, không ghi lý do"
+DEFAULT_CANCEL_REASON = "Hủy phiên, không ghi lý do"
+
 #: What a person needs to know about a required variable that is missing (`luna init`, 27.2).
 REQUIRED_SETTING_HINTS: dict[str, str] = {
     "GEMINI_API_KEY": "khoá API Gemini, lấy ở Google AI Studio; cần để chạy thật (không cần khi dùng --offline-demo)",

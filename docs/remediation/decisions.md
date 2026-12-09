@@ -33,7 +33,7 @@ Kết quả (Owner, 2026-12-04):
 2. Giữ `cr assess` actor mặc định `unknown`; `--actor` vào trường tự khai.
 3. Chấp nhận toàn bộ chỗ lệch design của Đợt A.
 4. Phát hiện ngoài phạm vi: tạo backlog (.kiro/specs/luna-harness-remediation/backlog.md, chưa lên Jira).
-5. Clone ai-native-client chậm 7 commit: bỏ qua.
+5. Clone của workspace dùng luna-harness chậm 7 commit so với main: bỏ qua.
 6. Retro: tạm hoãn.
 7. Task T-20261204-02 xác nhận đạt.
 
@@ -238,7 +238,7 @@ Hiện: `SessionStorage.load` báo `SESSION_NOT_FOUND`; CLI/MCP (`luna show`, `s
 - 3B: một mục "Ghi chú phát hành" trong README.
 - 3C: `docs/RELEASE-NOTES.md`.
 
-**Câu 4 (34.6, loại 1 theo luật delegation-loop vì cài hook mới): chạy ba hook mẫu thật trong Kiro IDE như thế nào?** Hook mẫu gọi `python ide-assets/hooks/luna_gate.py` theo đường dẫn tương đối, nên workspace thử phải có thư mục `ide-assets/`. Workspace `ai-native-client` hiện không có (nó nằm ở `luna-harness/ide-assets`), và đã có hook riêng của bạn.
+**Câu 4 (34.6, loại 1 theo luật delegation-loop vì cài hook mới): chạy ba hook mẫu thật trong Kiro IDE như thế nào?** Hook mẫu gọi `python ide-assets/hooks/luna_gate.py` theo đường dẫn tương đối, nên workspace thử phải có thư mục `ide-assets/`. Workspace của bạn hiện không có (nó nằm ở `luna-harness/ide-assets`), và đã có hook riêng của bạn.
 - 4A (khuyến nghị): tôi dựng một workspace thử tạm ngoài repo (`luna-ide-trial` (thư mục tạm ngoài repo): có `tests/`, `ide-assets/`, `.kiro/hooks/` với ba hook), bạn mở nó trong Kiro IDE, sửa một tệp trong `tests/` và kết thúc một lượt agent, rồi dán lại những gì thấy. Tôi ghi kết quả và sửa bảng mã thoát nếu khác.
 - 4B: bạn tự cài ba hook vào workspace bạn chọn rồi báo kết quả.
 - 4C: hoãn; ghi "chưa kiểm" ở checkpoint 36 và không đánh dấu 34.6 xong.
@@ -287,3 +287,45 @@ Câu nhỏ đi kèm 4A (mặc định áp dụng, phủ quyết bằng `4A-no22`
 **Trả lời bằng mã:** ví dụ `1A 2A 3? 4A`; hoặc `khác` kèm một câu.
 
 **Kết quả (2026-12-07):** Owner trả lời: `1A`; câu 2: chưa merge vào `main` ("khoan đã"), thay bằng gộp vào một nhánh release kèm tài liệu nêu đã sửa gì, sửa thế nào, mục đích đạt được, để review tiếp; câu 3: hỏi không có giấy phép thì ảnh hưởng gì (OD-3 vẫn mở); câu 4: `A`. Đã làm: push `feat/remediation-wave-d` (CI run 47798931593 xanh, 4 job); `fix/bl20-capability-sast-rules` (`149cc55`, BL-20 + BL-22); `release/remediation-a-d` (`a20d1a3`) = chuỗi A–D + BL-20 + `docs/REMEDIATION-REVIEW.md`, chưa push (hỏi Owner). `main` không đổi.
+
+## 2026-12-08 — luna-harness sau 0.4.0: xếp lịch backlog còn mở
+
+**Loại quyết định:** loại 2. Mỗi mục sửa là một commit nhỏ trên nhánh riêng, chưa push, revert được. Riêng BL-18 và N1 đổi hợp đồng hoặc ngữ nghĩa mà agent/CI đang đọc, nên đề xuất tách ra gói riêng trước khi sửa.
+
+**Khung.** Nhánh `release/remediation-a-d` @ `51ef789` (BL-07 vừa đánh dấu ĐÃ SỬA). Mục còn mở trong `docs/remediation/backlog.md`: BL-02, 03, 04, 05, 06 (N1–N4 của design), 08, 13, 17, 18, 21. Đã đối chiếu lại từng mục với mã ở `23f02ae` (lệnh `git grep`, ghi ở cột "Hiện trạng"). Cách làm khi sửa: nhánh tách từ `release/remediation-a-d`, mỗi mục một commit có test, thử đột biến bằng `wc_mutate.py`, chạy đủ bộ kiểm của luật làm việc. Không merge, không push.
+
+**Tiêu chí** (thang 0–10, ước lượng AI, mức bằng chứng 5): L = lợi ích (benefit: rủi ro giảm, độ đúng của audit/tài liệu); C = công sửa và test (cost); H = đổi hành vi hoặc hợp đồng người dùng/agent thấy (cost ẩn). Net = L − C − H.
+
+| Mục | Hiện trạng ở `23f02ae` | Cách sửa đề xuất | L | C | H | Net |
+|---|---|---|---|---|---|---|
+| BL-05 Revisit Alert không nhãn trust | còn: `retrieval.py:181,228` dict chỉ có `unit_id/title/revisit_when` | thêm `trust_level` của unit vào dòng alert và vào chữ đưa cho LLM | 5 | 2 | 1 | 2 |
+| BL-02 câu cũ trong `MCP_INSTRUCTIONS` | còn: `mcp/server.py:58` "requires a human via CLI" | viết lại theo Approver_Port, `ENTRY_POINT_FORBIDDEN`, bảo agent báo Owner rồi dừng | 4 | 1 | 1 | 2 |
+| BL-08 `assert isinstance` | còn: `tickets.py:411, 894` | đổi thành `InternalStateError` như task 17.2 | 3 | 1 | 0 | 2 |
+| BL-13 `PRIVATE_KEY` bậc hai | còn: `dlp.py:49` `[\s\S]*?` | giới hạn thân khoá `{0,16384}`; đo lại 80k ký tự | 4 | 1 | 1 | 2 |
+| BL-03 lý do mặc định "…bởi Lead" | còn: `cli.py:934, 1138` | đổi thành lý do không gắn vai (ví dụ "Từ chối, không ghi lý do") | 3 | 1 | 1 | 1 |
+| N3 (BL-06) KB ghi `human_approved` từ event CR | còn: `kb/worker.py:506–520` không xét `identity_verification` | chỉ ghi `human_approved` khi duyệt đã xác minh, còn lại `verified_evidence` | 5 | 2 | 2 | 1 |
+| N2 (BL-06) `test-live` in `failure_reason` chưa DLP | có thể đã đóng bởi R8 (test body đã qua DLP) [chưa verify cho `failure_reason` in ở `cli.py:1686` và tệp `--save-report`] | chỉ thêm test chứng minh; sửa nếu test đỏ | 2 | 1 | 0 | 1 |
+| BL-21 phương án b: giữ `dlp=False`, thêm test canh | còn 6 chỗ `dlp=False` | test chạy các lệnh `kb`/`docs`/`approver show`/lỗi chung và khẳng định đầu ra không chứa chuỗi DLP bắt được | 3 | 2 | 0 | 1 |
+| BL-04 mặc định `"Lead"` | còn: `events.py:67, 75`; thêm 6 chỗ backlog chưa ghi: `tasks.py:145, 223`, `tickets.py:565, 817, 904, 992` (`actor="Lead"`) | phương án a: hai event mặc định `"unknown"`; phương án b: thêm cả 6 hàm ticket/task (bắt buộc truyền `actor`) | 6 | 3 (a) / 4 (b) | 2 (a) / 3 (b) | 1 (a) / −1 (b) |
+| N1 (BL-06) duyệt intake đặt `HUMAN_VERIFIED` khi chưa xác minh | còn: `application/governance.py:589–591` | cần quyết ngữ nghĩa: `trust_level` có thể là điều kiện của `luna task init` và gate khác [chưa verify] | 6 | 3 | 4 | −1 |
+| BL-21 phương án a: bật `dlp=True` cho mọi lệnh | như trên | đổi 6 chỗ | 3 | 1 | 3 | −1 |
+| BL-18 lỗi LLM/sandbox/watchdog chưa có mã | còn: 23 `raise RuntimeError/ValueError` ở llm/runtime/capability/watchdog; 5 `noqa: BLE001` ở `cli.py` | cần Owner chốt bộ mã mới, thêm vào `ERRORS.md` và schema lỗi | 6 | 6 | 4 | −4 |
+| BL-17 6 artifact JSON tự do | Owner đã chọn B (2026-12-05) | giữ; chuyển C chỉ khi có điều kiện đã ghi | 2 | 8 | 3 | −9 |
+| N4 (BL-06) clone workspace chậm `main` | không thuộc mã luna-harness | đóng trong backlog (ghi "ngoài repo") | — | — | — | — |
+
+Độ nhạy: các mục Net 1–2 chênh nhau nhỏ hơn sai số ước lượng; thứ tự trong nhóm không quan trọng. Ranh giới thật là giữa nhóm "sửa nhỏ, không đổi hợp đồng" (Net ≥ 1) và nhóm "cần quyết ngữ nghĩa hoặc hợp đồng" (Net ≤ −1).
+
+**Phương án xếp lịch**
+- **S1 (khuyến nghị):** đợt 1 ngay: BL-05, BL-02, BL-08, BL-13, BL-03, N3, N2 (test), BL-21b, BL-04a. Đợt 2 sau gói riêng: N1, BL-04b, BL-18. Giữ BL-17. Đóng N4.
+- **S2:** chỉ đợt 1 phần không đổi văn bản người dùng thấy: BL-05, BL-08, BL-13, N2 (test), BL-21b. Còn lại hoãn.
+- **S3:** sửa toàn bộ (gồm N1, BL-04b, BL-18) trong một đợt, hỏi mã lỗi BL-18 giữa chừng.
+- **S4:** hoãn hết, merge `main` trước rồi sửa trên nhánh từ `main`.
+- **S5:** tự chọn danh sách (ghi mã mục).
+
+Câu phụ (mặc định áp dụng, phủ quyết bằng mã): một nhánh chung `fix/backlog-post-0.4.0` tách từ `release/remediation-a-d`, mỗi mục một commit (phủ quyết `nhanh-rieng`: mỗi mục một nhánh).
+
+Pre-mortem S1: (1) N3 đổi tier của KB làm test KB đang có đổi kỳ vọng → ghi "cũ → mới" từng test; (2) BL-04a làm event cũ trong phiên v0.3.0 nạp lại mang `"Lead"` → chỉ đổi mặc định khi tạo mới, không migration; (3) BL-02/03 đổi chuỗi mà `test_docs_claims.py` hoặc `test_cli_output_conventions.py` khoá → chạy hai test đó trước khi commit.
+
+Xem lại khi: Owner muốn merge `main` trước (chọn S4), hoặc đợt 1 lộ việc BL-04/N1 phải sửa cùng lúc.
+
+**Kết quả (2026-12-08):** Owner chọn **S1**. Đã làm đợt 1 trên nhánh `fix/backlog-post-0.4.0` (tách từ `release/remediation-a-d` @ `d9564f0`, 9 commit, chưa push), mỗi mục một commit có test và thử đột biến, bộ kiểm đầy đủ xanh ở từng commit (cuối: 2845 passed): BL-05 `4693a70`, BL-02 `c5e88c4`, BL-08 `f4d0e92`, BL-13 `61f21eb`, BL-03 `961317a`, N3 `f4bc53c`, N2 `7610b51`, BL-21b `517d7ef`, BL-04a `6960605`. Khác với gói: (1) N2 không chỉ cần test: đo thật thấy `--save-report` và bảng console của `test-live` in nguyên khoá và email, nên đã sửa mã (lọc báo cáo một lần sau dispatch); (2) BL-13 cần hai bước: chỉ giới hạn `{0,16384}` vẫn 0,56 s ở 80k ký tự, nên thêm điều kiện dừng trước `-----BEGIN ` kế tiếp (80k: 1,06 s xuống 0,016 s); (3) BL-21b: không phát hiện rò rỉ, đã thêm canary; (4) mục mới BL-23 (`sanitize` bậc hai theo số match). Còn mở, chờ gói riêng: N1, BL-04 phần b (sáu hàm `actor="Lead"`), BL-18. Giữ: BL-17. Đóng: N4 (ngoài repo). Chưa merge, tag hay push.

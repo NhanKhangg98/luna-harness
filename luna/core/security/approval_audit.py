@@ -20,6 +20,10 @@ from luna.core.session_models import AuditLogEntry, HumanFeedbackEntry
 EntryPoint = Literal["cli", "mcp"]
 Outcome = Literal["approved", "rejected", "denied"]
 Channel = Literal["signed_key", "presigned_token", "cli_unverified", "mcp"]
+
+#: Channels on which the identity was verified by a signature. The other channels carry a self-declared
+#: name at best, so nothing derived from them may be called human-approved (N3).
+VERIFIED_CHANNELS: frozenset[str] = frozenset({"signed_key", "presigned_token"})
 CredentialSource = Literal["signed_key", "presigned_token"]
 
 UNKNOWN_IDENTITY = "unknown"

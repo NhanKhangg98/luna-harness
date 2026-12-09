@@ -12,6 +12,15 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
+#: What an event says about a person or role nobody named (BL-04). Same text as `approval_audit.UNKNOWN_IDENTITY`
+#: (a test keeps them equal); defined here because the audit module imports this one.
+UNKNOWN_ACTOR = "unknown"
+
+#: The role the HITL request events of a session checkpoint and of a Type-1 CR have always named. BL-04 only moved
+#: it from a model default to the two places that emit it; whether it should read "Owner or Lead", as the MCP
+#: denial does, is a separate question.
+HITL_REQUIRED_ROLE = "Lead"
+
 
 class EventType(str, Enum):
     TASK_STARTED = "task_started"
@@ -64,7 +73,8 @@ class HITLRequestedEvent(BaseEvent):
     title: str
     description: str
     options: list[str] = Field(default_factory=lambda: ["approve", "edit", "feedback", "reject"])
-    required_role: str = "Lead"
+    # BL-04: no default role. A caller that forgets to say who must decide shows up as "unknown" in the log.
+    required_role: str = UNKNOWN_ACTOR
 
 
 class HITLResolvedEvent(BaseEvent):
@@ -72,7 +82,8 @@ class HITLResolvedEvent(BaseEvent):
     event_type: EventType = EventType.HITL_RESOLVED
     checkpoint_id: str
     action: str  # approve | edit | feedback | reject
-    actor: str = "Lead"
+    # BL-04: no default name. Who decided is what the approval audit proved, or "unknown".
+    actor: str = UNKNOWN_ACTOR
     reason: str = ""
     feedback_text: str = ""
 
