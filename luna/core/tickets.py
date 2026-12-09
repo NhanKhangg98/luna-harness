@@ -20,6 +20,7 @@ from filelock import FileLock
 from pydantic import BaseModel, Field, ValidationError
 
 from luna.core.errors import (
+    REASON_CR_DOOR_BELOW_SESSION,
     REASON_CR_NOT_ASSESSED,
     REASON_CR_NOT_HITL_PENDING,
     REASON_IMPACT_REQUIRED,
@@ -42,9 +43,10 @@ from luna.core.security.approval_audit import (
     EntryPoint,
     build_audit_record,
     write_cr_audit,
+    write_cr_history,
 )
 from luna.core.security.approval_guard import ApprovalGuard
-from luna.core.security.approval_requests import cr_approval_request
+from luna.core.security.approval_requests import cr_approval_request, cr_classification_request
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.state import PipelineStatus, SessionTrustLevel
 
@@ -384,7 +386,22 @@ class TicketManager:
         door_type: DoorType = DoorType.TYPE_1,
         affected_task_ids: list[str] | None = None,
         actor: str = "User",
+        entry_point: EntryPoint = "cli",
     ) -> ChangeRequest:
+        if door_type == DoorType.TYPE_2:
+            # 1B: the approver's signature that makes a CR Type-2 is bound to its id, which does not exist yet.
+            raise HumanApprovalRequiredError(
+                "A Change Request cannot be created as Type-2: the approver's signature that classifies it is "
+                "bound to the CR id, which does not exist yet. Create it as Type-1, then classify it with "
+                "`assess` and a credential.",
+                details={
+                    "denial_reason": "CREDENTIAL_MISSING",
+                    "purpose": "classify",
+                    "door_type": DoorType.TYPE_2.value,
+                    "entry_point": entry_point,
+                    "status": "NOT_CREATED",
+                },
+            )
         clean_title = self._clean(title)
         clean_desc = self._clean(description)
         if not clean_title:
@@ -405,7 +422,7 @@ class TicketManager:
                 session_history=[clean_sid] if clean_sid else [],
                 affected_task_ids=clean_tasks,
             )
-            cr.record_history(actor, "CR_CREATED", {"door_type": door_type.value})
+            cr.record_history(actor, "CR_CREATED", {"door_type": door_type.value, "entry_point": entry_point})
             return cr
 
         created = self.storage.allocate_and_save("CR", _build)
@@ -569,6 +586,12 @@ class TicketManager:
         affected_task_ids: list[str] | None = None,
         actor: str = "Lead",
         claimed_name: str = "",
+        credential: ApprovalCredential | None = None,
+        entry_point: EntryPoint = "cli",
+        claimed_signoff: str = "",
+        credential_source: CredentialSource = "signed_key",
+        approver_unavailable: bool = False,
+        now: datetime | None = None,
     ) -> ChangeRequest:
         """`claimed_name` is a self-declared name (CLI `--actor`), stored only as such."""
         cr = self.storage.get_cr(ticket_id)
@@ -591,6 +614,20 @@ class TicketManager:
                 f"Cannot assess CR '{ticket_id}' from status '{cr.status.value}'."
             )
 
+        # 1B + 1D: going from Type-1 to Type-2 is the one change an agent must not make alone.
+        classified: ApprovalAuditRecord | None = None
+        if door_type == DoorType.TYPE_2 and cr.door_type == DoorType.TYPE_1:
+            classified = self._authorize_classification(
+                cr,
+                credential=credential,
+                entry_point=entry_point,
+                claimed_name=clean_claimed,
+                claimed_signoff=claimed_signoff,
+                now=now,
+                credential_source=credential_source,
+                approver_unavailable=approver_unavailable,
+            )
+
         if door_type is not None:
             cr.door_type = door_type
         if affected_task_ids is not None:
@@ -599,10 +636,12 @@ class TicketManager:
         prev_status = cr.status
         cr.impact_summary = clean_impact
         cr.status = CRStatus.IMPACT_ASSESSED
-        assessed_details: dict[str, Any] = {"door_type": cr.door_type.value}
+        assessed_details: dict[str, Any] = {"door_type": cr.door_type.value, "entry_point": entry_point}
         if clean_claimed:
             assessed_details["claimed_name"] = clean_claimed
         cr.record_history(actor, "CR_IMPACT_ASSESSED", assessed_details)
+        if classified is not None:
+            write_cr_history(cr, classified, action="CR_DOOR_CLASSIFIED")
 
         if cr.door_type == DoorType.TYPE_1:
             cr.status = CRStatus.HITL_PENDING
@@ -623,6 +662,80 @@ class TicketManager:
             {"from_status": prev_status.value, "to_status": cr.status.value, "door_type": cr.door_type.value},
         )
         return cr
+
+    def _enforce_session_door_floor(self, cr: ChangeRequest) -> None:
+        """1D: a CR linked to a session whose plan was classified Type-1 cannot be lowered to Type-2, signature
+        or not. Change the plan's classification or unlink the CR instead."""
+        if not cr.session_id or self.session_storage is None:
+            return
+        session = self.session_storage.get(cr.session_id)
+        door = session.artifacts.bezos_door_classification if session is not None else None
+        if door is not None and door.door_type == "type_1_one_way":
+            raise InvalidInputError(
+                f"CR '{cr.ticket_id}' is linked to session '{cr.session_id}', whose plan is Type-1: "
+                "it cannot be lowered to Type-2.",
+                details={
+                    "reason": REASON_CR_DOOR_BELOW_SESSION,
+                    "ticket_id": cr.ticket_id,
+                    "session_id": cr.session_id,
+                    "session_door": door.door_type,
+                },
+            )
+
+    def _authorize_classification(
+        self,
+        cr: ChangeRequest,
+        *,
+        credential: ApprovalCredential | None,
+        entry_point: EntryPoint,
+        claimed_name: str,
+        claimed_signoff: str,
+        now: datetime | None,
+        credential_source: CredentialSource,
+        approver_unavailable: bool,
+    ) -> ApprovalAuditRecord:
+        """Single call site of the Approval_Guard for Type-1 to Type-2 classification. Returns the accepted audit
+        record, or records the denial (history, save, APPROVAL_DENIED event) and raises. MCP never has a
+        credential, so the guard always denies it."""
+        self._enforce_session_door_floor(cr)
+        guard = self.approval_guard or ApprovalGuard(None)
+        decision = guard.authorize(
+            cr_classification_request(cr),
+            credential,
+            entry_point=entry_point,
+            claimed_name=claimed_name,
+            claimed_signoff=claimed_signoff,
+            reason="Classify as Type-2",
+            now=now,
+            credential_source=credential_source,
+            approver_unavailable=approver_unavailable,
+        )
+        if decision.accepted:
+            return decision.audit
+        write_cr_history(cr, decision.audit, action="CR_CLASSIFICATION_DENIED")
+        self.storage.save(cr)
+        checkpoint_id = f"cr-{cr.ticket_id.lower()}"
+        self._emit(
+            EventType.APPROVAL_DENIED,
+            cr,
+            {
+                "checkpoint_id": checkpoint_id,
+                "entry_point": entry_point,
+                "denial_reason": decision.denial_reason,
+                "status": cr.status.value,
+                "purpose": "classify",
+            },
+        )
+        raise HumanApprovalRequiredError(
+            f"Classifying CR '{cr.ticket_id}' as Type-2 was denied by Approval_Guard: {decision.denial_reason}.",
+            details={
+                "ticket_id": cr.ticket_id,
+                "checkpoint_id": checkpoint_id,
+                "denial_reason": decision.denial_reason,
+                "status": cr.status.value,
+                "purpose": "classify",
+            },
+        )
 
     def approve_cr(
         self,

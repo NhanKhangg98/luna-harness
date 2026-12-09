@@ -17,6 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 from luna.core.errors import (
+    REASON_CR_DOOR_BELOW_SESSION,
     REASON_CR_NOT_ASSESSED,
     REASON_CR_NOT_HITL_PENDING,
     REASON_IMPACT_REQUIRED,
@@ -129,7 +130,25 @@ def _ttl_invalid(d: dict[str, Any]) -> str:
     return f"TTL không hợp lệ: '{d.get('value', '')}'. Ví dụ hợp lệ: 24h, 90m, 3600s, 2d."
 
 
+def _cr_door_below_session(d: dict[str, Any]) -> str:
+    return (
+        f"CR '{d.get('ticket_id', '')}' gắn với phiên '{d.get('session_id', '')}' có kế hoạch Type-1, "
+        "nên không hạ xuống Type-2 được, kể cả có chữ ký. Đổi phân loại của kế hoạch hoặc gỡ liên kết phiên."
+    )
+
+
+def _classification_required(d: dict[str, Any]) -> str:
+    why = f" (lý do: {d['denial_reason']})" if d.get("denial_reason") else ""
+    return (
+        f"Phân loại CR sang Type-2 cần chữ ký của người duyệt{why}. CR vẫn là Type-1. "
+        "Tạo CR ở Type-1 rồi chạy `luna cr assess <mã> --door type_2`: người duyệt gõ passphrase trên console, "
+        "hoặc truyền --approval-token từ `luna approver presign classify <mã>`."
+    )
+
+
 def _approval_required(d: dict[str, Any]) -> str:
+    if d.get("purpose") == "classify":
+        return _classification_required(d)
     why = f" (lý do: {d['denial_reason']})" if d.get("denial_reason") else ""
     return (
         f"Cần người thật duyệt{why}. Đối tượng vẫn ở HITL_PENDING. "
@@ -148,6 +167,7 @@ _BY_REASON: dict[str, Callable[[dict[str, Any]], str]] = {
     REASON_CR_NOT_ASSESSED: _cr_not_assessed,
     REASON_IMPACT_REQUIRED: _impact_required,
     REASON_CR_NOT_HITL_PENDING: _cr_not_hitl_pending,
+    REASON_CR_DOOR_BELOW_SESSION: _cr_door_below_session,
     REASON_OUTSIDE_WORKSPACE: _outside_workspace,
     REASON_TTL_INVALID: _ttl_invalid,
     REASON_TTL_NOT_POSITIVE: lambda _d: "TTL phải lớn hơn 0.",

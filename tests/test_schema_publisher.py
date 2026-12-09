@@ -267,9 +267,14 @@ class World:
 Case = Callable[[World], list[str]]
 
 
+# cũ → mới (1B): cũ tạo thẳng CR Type-2 bằng `--door type_2` / `door_type="type_2"`; mới điều đó cần chữ ký người
+# duyệt (xem tests/test_door_classification_credential.py). Test này không nói về phân loại, nên lấy CR Type-2 đời cũ.
 def _cr(world: World, door: str = "type_2", *steps: str) -> None:
     service = world.service
-    service.create_cr("Rate limit", "60 req/min", door_type=door)
+    if door == "type_2":
+        create_type2_cr(service, "Rate limit", "60 req/min")
+    else:
+        service.create_cr("Rate limit", "60 req/min", door_type=door)
     if "assess" in steps:
         service.assess_cr("CR-001", "gateway")
     if "approve" in steps:
@@ -298,7 +303,7 @@ def _tasks(world: World, *started: str) -> str:
 
 def _show_case(world: World) -> list[str]:
     world.cli(["run", "Demo VietQR", "--offline-demo", "--session-id", "demo-1"])
-    world.service.create_cr("Doi kien truc", "event sourcing", session_id="demo-1", door_type="type_2")
+    create_type2_cr(world.service, "Doi kien truc", "event sourcing", session_id="demo-1")
     return ["show", "demo-1"]
 
 
@@ -320,7 +325,7 @@ OK_CASES: dict[str, Case] = {
     "cr apply": lambda w: (_cr(w, "type_2", "assess", "approve"), ["cr", "apply", "CR-001"])[1],
     "cr approve": lambda w: (_cr(w, "type_2", "assess"), ["cr", "approve", "CR-001", "--reason", "ok"])[1],
     "cr assess": lambda w: (_cr(w), ["cr", "assess", "CR-001", "--impact", "gateway"])[1],
-    "cr create": lambda w: ["cr", "create", "--title", "Rate limit", "--desc", "60 req/min", "--door", "type_2"],
+    "cr create": lambda w: ["cr", "create", "--title", "Rate limit", "--desc", "60 req/min"],
     "cr list": lambda w: (_cr(w), ["cr", "list"])[1],
     "cr reject": lambda w: (_cr(w), ["cr", "reject", "CR-001", "--reason", "not now"])[1],
     "cr show": lambda w: (_cr(w), ["cr", "show", "CR-001"])[1],
@@ -464,6 +469,7 @@ def test_json_output_of_every_command_validates_against_published_schema(
 from luna.adapters.mcp.server import LunaMCPService  # noqa: E402
 from luna.core.session_migrations import SCHEMA_VERSION_KEY as SESSION_VERSION_KEY  # noqa: E402
 from tests.cli_fakes import patch_verify_tests_signer  # noqa: E402
+from tests.ticket_helpers import create_type2_cr, force_type2_in  # noqa: E402
 
 FIXTURES_V030 = REPO / "tests" / "fixtures" / "sessions_v030"
 _DIMENSIONS = ("scope_context", "business_flow", "data_validation", "integration_api", "security_nfr", "ui_behavior")
@@ -501,9 +507,11 @@ def _flow_task(w: World) -> None:
 def _flow_cr(w: World) -> None:
     w.session("flow")
     w.cli(["task", "init", "flow", "--json"])
-    for args in (["cr", "create", "--title", "t", "--desc", "d", "--session-id", "flow", "--door", "type_2",
-                  "--affects", "TASK-02"],
-                 ["cr", "assess", "CR-001", "--impact", "api"], ["cr", "approve", "CR-001", "--reason", "ok"],
+# cũ → mới (1B): cũ tạo thẳng CR Type-2 bằng `--door type_2` / `door_type="type_2"`; mới điều đó cần chữ ký người
+# duyệt (xem tests/test_door_classification_credential.py). Test này không nói về phân loại, nên lấy CR Type-2 đời cũ.
+    w.cli(["cr", "create", "--title", "t", "--desc", "d", "--session-id", "flow", "--affects", "TASK-02", "--json"])
+    force_type2_in(w.root / "tickets", "CR-001")
+    for args in (["cr", "assess", "CR-001", "--impact", "api"], ["cr", "approve", "CR-001", "--reason", "ok"],
                  ["cr", "apply", "CR-001"],
                  ["bug", "create", "--title", "b", "--desc", "d", "--session-id", "flow", "--severity", "HIGH"]):
         w.cli([*args, "--json"])
@@ -533,7 +541,7 @@ def _flow_mcp(w: World) -> None:
     w.session("flow-2")
     service.task_update("flow-2", "init")
     service.task_update("flow-2", "start", task_id="TASK-01")
-    service.ticket_manage("cr", "create", title="t", description="d", session_id="flow-2", door_type="type_2")
+    service.ticket_manage("cr", "create", title="t", description="d", session_id="flow-2")
 
 
 SESSION_FLOWS: dict[str, Callable[[World], None]] = {

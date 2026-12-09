@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from typer.testing import CliRunner
 from luna.adapters.cli import console as console_module
 from luna.adapters.mcp.server import LunaMCPService
 from luna.cli import app
+from tests.ticket_helpers import force_type2_in
 
 ASSESS_TYPE1 = 'luna cr assess CR-001 --impact "<đánh giá tác động>"'
 
@@ -37,8 +39,11 @@ def _json(args: list[str]) -> tuple[int, dict]:
 
 
 def _create(door: str = "type_1") -> None:
-    code, _ = _run(["cr", "create", "--title", "Doi kien truc", "--desc", "Chuyen sang event sourcing", "--door", door])
+    """A Type-1 CR through the CLI; `door="type_2"` then sets the door on disk as a v0.3.0 CR would have it."""
+    code, payload = _json(["cr", "create", "--title", "Doi kien truc", "--desc", "Chuyen sang event sourcing"])
     assert code == 0
+    if door == "type_2":
+        force_type2_in(Path(os.environ["LUNA_TICKETS_DIR"]), payload["ticket"]["ticket_id"])
 
 
 def test_cr_create_prints_assess_command_with_impact(env: Path) -> None:
@@ -46,8 +51,10 @@ def test_cr_create_prints_assess_command_with_impact(env: Path) -> None:
     code, out = _run(["cr", "create", "--title", "Doi kien truc", "--desc", "Chuyen sang event sourcing"])
     assert code == 0
     assert f"Bước kế tiếp: {ASSESS_TYPE1}" in out
+    # cũ → mới (1B): cũ `--door type_2` tạo CR Type-2 và in bước kế tiếp; mới tạo Type-2 bị từ chối kèm đúng bước phải làm
     code, out = _run(["cr", "create", "--title", "Doi nho", "--desc", "Chi sua cau hinh", "--door", "type_2"])
-    assert "Bước kế tiếp: luna cr assess CR-002" in out and "--impact" in out
+    assert code == 1
+    assert "luna cr assess" in out and "--door type_2" in out and "chữ ký" in out
 
 
 def test_cr_approve_on_unassessed_cr_prints_full_assess_command(env: Path) -> None:

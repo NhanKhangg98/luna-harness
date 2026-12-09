@@ -59,13 +59,21 @@ TYPE1_MCP_GUIDANCE = (
     "Do not run the approval command yourself."
 )
 
+# 1B: lowering a CR from Type-1 to Type-2 needs the approver's signature too, so over MCP a CR stays Type-1.
+CLASSIFY_MCP_GUIDANCE = (
+    "A Change Request over MCP is always Type-1. Classifying one as Type-2 (reversible, approvable without a "
+    "signature) needs the approver's signature, which an agent cannot give. Keep it Type-1, or ask the Owner to "
+    "classify it with their signing key. Do not run the classification command yourself."
+)
+
 # BL-02: the last sentences describe the current mechanism (a signed credential, never accepted over MCP).
 MCP_INSTRUCTIONS = (
     "LUNA-HARNESS deterministic governance and verification control plane. "
     "Use these 8 tools for 6-dimension B0 Intake scoring, session inspection, "
     "PlanTask DAG/evidence tracking, CR/BUG ticket lifecycle, static SAST scanning, "
     "SHA-256 test integrity checks, and read-only 4-Tier System Judgment KB search. "
-    "Type-1 approval is never accepted over MCP. " + TYPE1_MCP_GUIDANCE + " KB writes are forbidden over MCP."
+    "Type-1 approval is never accepted over MCP. " + TYPE1_MCP_GUIDANCE + " " + CLASSIFY_MCP_GUIDANCE
+    + " KB writes are forbidden over MCP."
 )
 
 
@@ -334,7 +342,8 @@ class LunaMCPService:
         """Manages CR-xxx and BUG-xxx lifecycles; blocks AI self-approval of Type-1 CRs (A-01).
 
         `door_type` left empty means type_1 for `create` and "keep the CR's door type" for `assess`,
-        as on the CLI (BL-01, Owner decision 4A, 2026-12-05).
+        as on the CLI (BL-01, Owner decision 4A, 2026-12-05). `type_2` is refused on both (1B): it needs the
+        approver's signature, and MCP carries no credential.
         """
         kind = ticket_kind.strip().lower()
         act = action.strip().lower()
@@ -353,10 +362,11 @@ class LunaMCPService:
         calls: dict[tuple[str, str], Callable[[], Any]] = {
             ("cr", "create"): lambda: g.create_cr(
                 title, description, session_id=session_id, door_type=door_type or DoorType.TYPE_1,
-                affected_task_ids=affected_task_ids,
+                affected_task_ids=affected_task_ids, entry_point="mcp",
             ),
             ("cr", "assess"): lambda: g.assess_cr(
-                ticket_id, impact_summary, door_type=door_type or None, affected_task_ids=affected_task_ids
+                ticket_id, impact_summary, door_type=door_type or None, affected_task_ids=affected_task_ids,
+                entry_point="mcp",
             ),
             # CRITICAL SECURITY GUARD (R1 / A-01): MCP never carries a credential; the Approval_Guard
             # denies every Type-1 approval with entry_point="mcp".
@@ -397,18 +407,22 @@ class LunaMCPService:
         return mcp_error(domain.code, domain.message, dlp=self.dlp, fields=domain.details)
 
     def _type1_denial(self, err: HumanApprovalRequiredError, ticket_id: str) -> str:
-        """Envelope for a refused Type-1 approval: names the checkpoint, status and required role."""
-        checkpoint_id = str(err.details.get("checkpoint_id") or f"cr-{ticket_id.strip().lower()}")
+        """Envelope for a refused Type-1 approval or Type-2 classification: names the checkpoint (when the CR
+        exists), status and required role."""
+        classify = err.details.get("purpose") == "classify"
+        checkpoint_id = str(err.details.get("checkpoint_id") or (f"cr-{ticket_id.strip().lower()}" if ticket_id.strip() else ""))
+        fields: dict[str, Any] = {
+            "status": str(err.details.get("status") or "HITL_PENDING") if classify else "HITL_PENDING",
+            "required_role": TYPE1_REQUIRED_ROLE,
+        }
+        if checkpoint_id:
+            fields["checkpoint_id"] = checkpoint_id
         return mcp_error(
             "HUMAN_APPROVAL_REQUIRED",
             str(err),
-            hint=TYPE1_MCP_GUIDANCE,
+            hint=CLASSIFY_MCP_GUIDANCE if classify else TYPE1_MCP_GUIDANCE,
             dlp=self.dlp,
-            fields={
-                "checkpoint_id": checkpoint_id,
-                "status": "HITL_PENDING",
-                "required_role": TYPE1_REQUIRED_ROLE,
-            },
+            fields=fields,
         )
 
     # ------------------------------------------------------------------
@@ -701,7 +715,7 @@ def create_mcp_server(
         name="luna_ticket_manage",
         description=(
             "Manage CR-xxx and BUG-xxx tickets. door_type: empty means type_1 on create and 'keep the current "
-            "door type' on assess. " + TYPE1_MCP_GUIDANCE
+            "door type' on assess; type_2 is refused. " + TYPE1_MCP_GUIDANCE + " " + CLASSIFY_MCP_GUIDANCE
         ),
     )
     async def luna_ticket_manage(

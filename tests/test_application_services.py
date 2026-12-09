@@ -14,9 +14,10 @@ from luna.core.persistence import SessionStorage
 from luna.core.security.approval_guard import ApprovalGuard
 from luna.core.security.test_integrity import BASELINE_OK, TAMPERED_BASELINE, baseline_object_id
 from luna.core.state import PipelineStatus, SessionState, SessionTrustLevel
-from luna.core.tickets import DoorType, TicketManager, TicketStorage
+from luna.core.tickets import TicketManager, TicketStorage
 from luna.phases.b0_intake.models import IntakeAnalysisResult
 from tests.approval_fakes import HmacFakeApprover
+from tests.ticket_helpers import create_type2_cr
 
 DIMS = ["scope_context", "business_flow", "data_validation", "integration_api", "security_nfr", "ui_behavior"]
 
@@ -82,7 +83,7 @@ def test_intake_service_rejects_an_invalid_session_id_before_writing(storage: Se
 
 def test_intake_service_binds_a_change_request(tmp_path: Path, storage: SessionStorage) -> None:
     tickets = TicketStorage(tmp_path / "tickets")
-    cr = TicketManager(storage=tickets, session_storage=storage).create_cr("CR", "d", door_type=DoorType.TYPE_2)
+    cr = create_type2_cr(TicketManager(storage=tickets, session_storage=storage), "CR", "d")
     evaluation = IntakeService(session_storage=storage, ticket_storage=tickets).evaluate(
         _payload(4.2), session_id="in-4", ticket_id=cr.ticket_id
     )

@@ -114,6 +114,23 @@ def build_audit_record(
     )
 
 
+def write_cr_history(cr: Any, record: ApprovalAuditRecord, *, action: str) -> None:
+    """Appends an audit record to the history of a Change Request and nothing else.
+
+    Used for a classification (Type-1 to Type-2): the approver verified who they are, but nothing was approved,
+    so `decision_actor` and `approval_channel` must stay as they were.
+    """
+    cr.history.append(
+        {
+            "timestamp": record.decided_at,
+            "actor": record.identity,
+            "action": action,
+            "details": record.model_dump(),
+        }
+    )
+    cr.updated_at = datetime.now(UTC)
+
+
 def write_cr_audit(cr: Any, record: ApprovalAuditRecord, *, action: str) -> None:
     """Writes an audit record into a Change Request.
 
@@ -121,15 +138,7 @@ def write_cr_audit(cr: Any, record: ApprovalAuditRecord, *, action: str) -> None
     `decision_actor` (= verified identity or `unknown`), `decision_claimed_name` and
     `approval_channel`; a guard denial leaves the decision fields untouched.
     """
-    details = record.model_dump()
-    cr.history.append(
-        {
-            "timestamp": record.decided_at,
-            "actor": record.identity,
-            "action": action,
-            "details": details,
-        }
-    )
+    write_cr_history(cr, record, action=action)
     if record.outcome in ("approved", "rejected"):
         cr.decision_actor = record.identity
         cr.decision_claimed_name = record.claimed_name
@@ -184,5 +193,6 @@ __all__ = [
     "action_value",
     "build_audit_record",
     "write_cr_audit",
+    "write_cr_history",
     "write_session_audit",
 ]

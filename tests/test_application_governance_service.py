@@ -26,6 +26,7 @@ from luna.core.state import PipelineStatus, SessionState
 from luna.core.tasks import TaskStatus
 from luna.core.tickets import BugSeverity, BugStatus, CRStatus, DoorType, TicketStorage
 from tests.approval_fakes import HmacFakeApprover
+from tests.ticket_helpers import create_type2_cr
 
 
 @pytest.fixture
@@ -46,6 +47,10 @@ def svc(tmp_path: Path, approver: HmacFakeApprover) -> GovernanceService:
 
 # ---- builders: each returns the id of a ticket in a known state ------------------------------------
 def _cr(svc: GovernanceService, door: str = "type_2") -> str:
+    # cũ → mới (1B): cũ `create_cr(door_type="type_2")` tạo thẳng CR Type-2; mới điều đó cần chữ ký người duyệt
+    # (xem tests/test_door_classification_credential.py), nên builder lấy CR Type-2 đời cũ.
+    if door == "type_2":
+        return create_type2_cr(svc, "Rate limit", "60 req/min").ticket_id
     return svc.create_cr("Rate limit", "60 req/min", door_type=door).ticket_id
 
 
@@ -96,8 +101,9 @@ class Case:
 
 TICKET_CASES: list[Case] = [
     Case("cr", "create",
-         lambda s: s.create_cr("T", "D", door_type=" TYPE_2 "),
-         lambda r: r.status == CRStatus.OPEN and r.door_type == DoorType.TYPE_2,
+         # cũ → mới (1B): cũ " TYPE_2 " (tạo thẳng Type-2); mới " TYPE_1 ": vẫn kiểm cách đọc chữ hoa và khoảng trắng.
+         lambda s: s.create_cr("T", "D", door_type=" TYPE_1 "),
+         lambda r: r.status == CRStatus.OPEN and r.door_type == DoorType.TYPE_1,
          lambda s: s.create_cr("T", "D", door_type="type_9"), InvalidInputError, "VALIDATION_ERROR"),
     Case("cr", "assess",
          lambda s: s.assess_cr(_cr(s, "type_1"), "DB schema"),

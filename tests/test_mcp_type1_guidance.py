@@ -9,6 +9,7 @@ import pytest
 
 from luna.adapters.mcp.server import TYPE1_MCP_GUIDANCE, LunaMCPService, create_mcp_server
 from luna.core.events import EventType
+from tests.ticket_helpers import force_type2_in
 
 EXPECTED_GUIDANCE = (
     "Type-1 approval needs a human approver (Owner or Lead). Report the pending checkpoint to the Owner "
@@ -83,10 +84,12 @@ async def test_mcp_tool_has_no_credential_parameter(tmp_path: Path) -> None:
 
 def test_mcp_type2_approve_records_unverified_mcp_channel(tmp_path: Path) -> None:
     svc = _service(tmp_path)
-    created = json.loads(svc.ticket_manage("cr", "create", title="Rename", description="internal", door_type="type_2"))
+    # cũ → mới (1B): cũ tạo thẳng CR Type-2 qua MCP; mới MCP không tạo được Type-2 (xem
+    # tests/test_door_classification_credential.py), nên lấy một CR Type-2 đời cũ rồi duyệt nó qua MCP.
+    created = json.loads(svc.ticket_manage("cr", "create", title="Rename", description="internal"))
     tid = created["data"]["ticket"]["ticket_id"]
-    # door_type must be repeated: the MCP `assess` action defaults door_type to "type_1" (pre-existing behaviour)
-    svc.ticket_manage("cr", "assess", ticket_id=tid, impact_summary="none", door_type="type_2")
+    force_type2_in(tmp_path / "tickets", tid)
+    svc.ticket_manage("cr", "assess", ticket_id=tid, impact_summary="none")
     ok = json.loads(svc.ticket_manage("cr", "approve", ticket_id=tid, reason="low risk"))
     assert ok["ok"] is True
     ticket = ok["data"]["ticket"]

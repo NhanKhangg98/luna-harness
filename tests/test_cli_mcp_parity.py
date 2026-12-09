@@ -28,6 +28,7 @@ from luna.core.state import SessionState
 from luna.core.tickets import TicketStorage
 from tests.approval_fakes import HmacFakeApprover
 from tests.test_errors import CLASSES
+from tests.ticket_helpers import create_type2_cr
 
 SID = "par-1"
 PLAN = {
@@ -98,13 +99,22 @@ def _none(s: GovernanceService) -> None:
     return None
 
 
+# cũ → mới (1B): cũ `create_cr(door_type="type_2")` tạo thẳng CR Type-2 ở cả hai kênh; mới điều đó cần chữ ký người
+# duyệt (hai kênh đều từ chối, xem op "cr-create-type2-denied"), nên precondition lấy một CR Type-2 đời cũ.
+def _new_cr(s: GovernanceService, door: str) -> None:
+    if door == "type_2":
+        create_type2_cr(s, "Rate limit", "60 req/min")
+    else:
+        s.create_cr("Rate limit", "60 req/min", door_type=door)
+
+
 def _cr(door: str) -> Callable[[GovernanceService], None]:
-    return lambda s: (s.create_cr("Rate limit", "60 req/min", door_type=door), None)[1]
+    return lambda s: (_new_cr(s, door), None)[1]
 
 
 def _assessed(door: str) -> Callable[[GovernanceService], None]:
     def setup(s: GovernanceService) -> None:
-        s.create_cr("Rate limit", "60 req/min", door_type=door)
+        _new_cr(s, door)
         s.assess_cr("CR-001", "gateway")
     return setup
 
@@ -154,8 +164,16 @@ def K(action: str, **kw: Any) -> tuple[str, dict[str, Any]]:
 
 OPS: list[Op] = [
     # --- CR
-    Op("cr-create", _none, ["cr", "create", "--title", "T", "--desc", "D", "--door", "type_2", "--session-id", SID],
+    Op("cr-create", _none, ["cr", "create", "--title", "T", "--desc", "D", "--session-id", SID],
+       T("cr", "create", title="T", description="D", session_id=SID)),
+    # 1B: both channels refuse to create a CR as Type-2 (its signature is bound to the id), with the same code.
+    Op("cr-create-type2-denied", _none,
+       ["cr", "create", "--title", "T", "--desc", "D", "--door", "type_2", "--session-id", SID],
        T("cr", "create", title="T", description="D", door_type="type_2", session_id=SID)),
+    # 1B: lowering a Type-1 CR to Type-2 is refused on both channels (CLI without a credential: APPROVER_UNAVAILABLE;
+    # MCP: ENTRY_POINT_FORBIDDEN). Code and state are the same.
+    Op("cr-assess-type2-denied", _cr("type_1"), ["cr", "assess", "CR-001", "--impact", "gw", "--door", "type_2"],
+       T("cr", "assess", ticket_id="CR-001", impact_summary="gw", door_type="type_2"), frozenset({"denial_reason"})),
     Op("cr-create-bad-door", _none, ["cr", "create", "--title", "T", "--desc", "D", "--door", "type_9"],
        T("cr", "create", title="T", description="D", door_type="type_9")),
     Op("cr-assess-keeps-door", _cr("type_2"), ["cr", "assess", "CR-001", "--impact", "gw"],
@@ -268,7 +286,7 @@ def test_the_table_covers_every_shared_operation() -> None:
 def test_bl01_mcp_assess_without_door_keeps_type2(sides) -> None:
     """Before task 25.4 the MCP default `door_type="type_1"` turned a Type-2 CR into Type-1 (BL-01)."""
     _, mcp_side, service = sides
-    mcp_side.service().create_cr("T", "D", door_type="type_2")
+    create_type2_cr(mcp_side.service(), "T", "D")  # cũ → mới (1B): xem chú thích đầu phần precondition
     out = _mcp(service, T("cr", "assess", ticket_id="CR-001", impact_summary="gw"))
     assert out["ok"] and out["data"]["ticket"]["door_type"] == "type_2"
     assert out["data"]["ticket"]["status"] == "IMPACT_ASSESSED"
@@ -278,12 +296,22 @@ def test_bl01_mcp_assess_without_door_keeps_type2(sides) -> None:
     assert default["data"]["ticket"]["door_type"] == "type_1"  # create still defaults to Type-1 in both
 
 
-@pytest.mark.parametrize("raw", ["type_2", "TYPE_2", "  Type_2  ", "\ttype_2\n"])
+@pytest.mark.parametrize("raw", ["type_1", "TYPE_1", "  Type_1  ", "\ttype_1\n"])
 def test_enum_parsing_is_identical_in_both_adapters(raw: str, sides) -> None:
+    # cũ → mới (1B): cũ kiểm bốn cách viết của type_2; type_2 nay bị từ chối khi tạo, nên kiểm type_1 ở đây
+    # và cách viết của type_2 ở test kế tiếp (cả hai kênh cùng từ chối, nghĩa là đã đọc ra type_2).
     cli_side, mcp_side, service = sides
     cli_out = _cli(["cr", "create", "--title", "T", "--desc", "D", "--door", raw])
     mcp_out = _mcp(service, T("cr", "create", title="T", description="D", door_type=raw))
-    assert cli_out["ticket"]["door_type"] == mcp_out["data"]["ticket"]["door_type"] == "type_2"
+    assert cli_out["ticket"]["door_type"] == mcp_out["data"]["ticket"]["door_type"] == "type_1"
+
+
+@pytest.mark.parametrize("raw", ["type_2", "TYPE_2", "  Type_2  ", "\ttype_2\n"])
+def test_type2_spellings_are_read_the_same_and_refused_the_same(raw: str, sides) -> None:
+    _, _, service = sides
+    cli_out = _cli(["cr", "create", "--title", "T", "--desc", "D", "--door", raw])
+    mcp_out = _mcp(service, T("cr", "create", title="T", description="D", door_type=raw))
+    assert _code(cli_out) == _code(mcp_out) == "HUMAN_APPROVAL_REQUIRED"
 
 
 @pytest.mark.parametrize("raw", [" HIGH ", "high", "High"])

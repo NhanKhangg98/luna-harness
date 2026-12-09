@@ -25,7 +25,7 @@ from luna.core.errors import LunaError
 TOKEN_PREFIX = "luna-appr-v1."
 SIGNING_DOMAIN = b"luna-approval-v1\n"
 
-Purpose = Literal["approve", "baseline"]
+Purpose = Literal["approve", "baseline", "classify"]
 ObjectType = Literal["cr", "session_checkpoint", "test_baseline"]
 
 

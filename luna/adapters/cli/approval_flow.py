@@ -31,14 +31,16 @@ class CredentialAttempt:
     message: str = ""
 
 
-def print_approval_request(request: ApprovalRequest, *, to_stderr: bool = False) -> None:
+def print_approval_request(
+    request: ApprovalRequest, *, to_stderr: bool = False, heading: str = "🔏 Yêu cầu duyệt Type-1"
+) -> None:
     """Shows id, summary and content hash before any passphrase prompt (2.16)."""
     target = console
     if to_stderr:
         from rich.console import Console
 
         target = Console(stderr=True)
-    target.print("[bold yellow]🔏 Yêu cầu duyệt Type-1[/bold yellow]")
+    target.print(f"[bold yellow]{heading}[/bold yellow]")
     target.print(f"  • ID: [bold]{request.object_id}[/bold] ({request.object_type})")
     target.print(f"  • Tóm tắt: {request.summary or '-'}", markup=False, highlight=False)
     target.print(f"  • Hash nội dung (SHA-256): {request.content_sha256}")
@@ -51,6 +53,7 @@ def obtain_credential(
     approver: Approver | None,
     ttl_seconds: int = INTERACTIVE_TTL_SECONDS,
     quiet: bool = False,
+    heading: str = "🔏 Yêu cầu duyệt Type-1",
 ) -> CredentialAttempt:
     token = wiring.token_from_option_or_env(token_option)
     if token:
@@ -58,7 +61,7 @@ def obtain_credential(
             return CredentialAttempt(credential=wiring.parse_token(token), source="presigned_token")
         except CredentialInvalidError as err:
             return CredentialAttempt(credential=None, source="presigned_token", message=err.message)
-    print_approval_request(request, to_stderr=quiet)
+    print_approval_request(request, to_stderr=quiet, heading=heading)
     if approver is None:
         return CredentialAttempt(None, "signed_key", unavailable=True, message="Không có adapter duyệt.")
     try:
@@ -99,9 +102,25 @@ def denial_text(err: HumanApprovalRequiredError, attempt: CredentialAttempt | No
     return text
 
 
+def classify_denial_text(err: HumanApprovalRequiredError, attempt: CredentialAttempt | None) -> str:
+    """Why a Type-1 to Type-2 classification was refused, and what the approver does about it."""
+    reason = str(err.details.get("denial_reason", ""))
+    text = (
+        f"Phân loại sang Type-2 bị từ chối ({err.code}, lý do: {reason}). CR vẫn là Type-1. "
+        "Cần người duyệt gõ passphrase trên console, hoặc truyền --approval-token do người duyệt ký sẵn "
+        "(`luna approver presign classify <mã CR>`)."
+    )
+    if attempt is not None and attempt.message:
+        text += f" Chi tiết: {attempt.message}"
+    if reason == "APPROVER_UNAVAILABLE":
+        text += " Chưa có khoá thì chạy `luna approver keygen` rồi `luna approver register`."
+    return text
+
+
 __all__ = [
     "INTERACTIVE_TTL_SECONDS",
     "CredentialAttempt",
+    "classify_denial_text",
     "denial_text",
     "obtain_credential",
     "print_approval_request",

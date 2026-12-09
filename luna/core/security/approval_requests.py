@@ -14,6 +14,7 @@ from luna.core.errors import InvalidInputError
 from luna.core.ports.approver import ApprovalRequest
 from luna.core.security.content_hash import (
     baseline_content_sha256,
+    cr_classification_sha256,
     cr_content_sha256,
     is_type1_session_checkpoint,
     session_checkpoint_content_sha256,
@@ -36,6 +37,19 @@ def cr_approval_request(cr: Any) -> ApprovalRequest:
         object_id=str(cr.ticket_id),
         content_sha256=cr_content_sha256(cr),
         summary=summary,
+    )
+
+
+def cr_classification_request(cr: Any) -> ApprovalRequest:
+    """The request the approver is shown before signing that a CR may be Type-2 (reversible, approvable later
+    without a signature). It names the CR and what Type-2 will mean."""
+    title = str(getattr(cr, "title", "") or "")
+    return ApprovalRequest(
+        purpose="classify",
+        object_type="cr",
+        object_id=str(cr.ticket_id),
+        content_sha256=cr_classification_sha256(cr),
+        summary=f"{title} | Phân loại Type-2: coi là đảo ngược được, về sau duyệt không cần chữ ký",
     )
 
 
@@ -88,6 +102,7 @@ def baseline_approval_request(test_dir: str, suite_hash: str, files_map: Mapping
 __all__ = [
     "baseline_approval_request",
     "cr_approval_request",
+    "cr_classification_request",
     "cr_is_type1",
     "session_approval_request",
     "session_is_type1_pending",

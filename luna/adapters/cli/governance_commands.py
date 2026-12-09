@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from luna.adapters.approval import wiring
 from luna.adapters.cli.approval_flow import (
     CredentialAttempt,
+    classify_denial_text,
     denial_text,
     obtain_credential,
     warn_if_strict_tty_env,
@@ -46,7 +47,11 @@ from luna.application.error_codes import error_code
 from luna.application.governance import GovernanceService
 from luna.core.errors import HumanApprovalRequiredError, LunaError
 from luna.core.security.approval_guard import ApprovalGuard
-from luna.core.security.approval_requests import cr_approval_request, cr_is_type1
+from luna.core.security.approval_requests import (
+    cr_approval_request,
+    cr_classification_request,
+    cr_is_type1,
+)
 from luna.core.tickets import BugTicket, ChangeRequest, CRStatus
 from luna.settings_context import session_storage, ticket_storage
 
@@ -259,8 +264,10 @@ def cr_create(
     """Tạo Change Request mới (CR-xxx) tại .luna/tickets/."""
     try:
         cr = _service().create_cr(
-            title, description, session_id=session_id, door_type=door, affected_task_ids=affects
+            title, description, session_id=session_id, door_type=door, affected_task_ids=affects, entry_point="cli"
         )
+    except HumanApprovalRequiredError as err:
+        _fail(_message(err), json_output=json_output, code=err.code, details=err.details)
     except (LunaError, ValueError) as err:
         _fail_with(err, json_output=json_output)
 
@@ -334,20 +341,52 @@ def cr_assess(
     impact: str = typer.Option(
         "", "--impact", help="Đánh giá tác động lên kiến trúc/tiến độ/rủi ro (bắt buộc với CR Type-1, tùy chọn với Type-2)"
     ),
-    door: str | None = typer.Option(None, "--door", help="Cập nhật Door: type_1 hoặc type_2"),
+    door: str | None = typer.Option(
+        None, "--door", help="Cập nhật Door: type_1 hoặc type_2 (hạ Type-1 xuống type_2 cần chữ ký của người duyệt)"
+    ),
     affects: list[str] = typer.Option([], "--affects", help="Cập nhật danh sách task chịu ảnh hưởng"),
     actor: str | None = typer.Option(None, "--actor", help="Tên tự khai của người đánh giá (chỉ ghi vào trường tự khai)"),
+    approval_token: str | None = typer.Option(
+        None,
+        "--approval-token",
+        help="Token do người duyệt ký sẵn để phân loại Type-2 (`luna approver presign classify <mã CR>`)",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Đánh giá tác động CR (Type-1 sẽ tự động dừng tại HITL_PENDING với exit code 2)."""
+    wants_type2 = (door or "").strip().lower() == "type_2"
+    approver = wiring.make_approver() if wants_type2 else None
+    service = _service(approval_guard=wiring.make_guard(approver) if wants_type2 else None)
+    attempt: CredentialAttempt | None = None
     try:
-        cr = _service().assess_cr(
+        if wants_type2:
+            existing = service.show_cr(ticket_id)
+            if cr_is_type1(existing):
+                attempt = obtain_credential(
+                    cr_classification_request(existing),
+                    token_option=approval_token,
+                    approver=approver,
+                    quiet=json_output,
+                    heading="🔏 Yêu cầu phân loại Type-2",
+                )
+        cr = service.assess_cr(
             ticket_id,
             impact,
             door_type=door,
             affected_task_ids=affects if affects else None,
             actor="unknown",
             claimed_name=actor or "",
+            credential=attempt.credential if attempt else None,
+            entry_point="cli",
+            credential_source=attempt.source if attempt else "signed_key",
+            approver_unavailable=attempt.unavailable if attempt else False,
+        )
+    except HumanApprovalRequiredError as err:
+        _fail(
+            classify_denial_text(err, attempt),
+            json_output=json_output,
+            code=err.code,
+            reason=str(err.details.get("denial_reason", "")),
         )
     except (LunaError, ValueError) as err:
         _fail_with(err, json_output=json_output)

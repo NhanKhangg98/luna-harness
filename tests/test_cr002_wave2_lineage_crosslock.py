@@ -16,6 +16,10 @@ from luna.core.security.approval_requests import cr_approval_request
 from luna.core.state import PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.tickets import BugSeverity, DoorType, TicketManager, TicketStorage
 
+# cũ → mới (1B): cũ `create_cr(door_type=TYPE_2)` tạo thẳng CR Type-2; mới điều đó cần chữ ký người duyệt,
+# nên test (không nói về phân loại) lấy một CR Type-2 đời cũ qua `create_type2_cr`.
+from tests.ticket_helpers import create_type2_cr
+
 runner = CliRunner()
 
 
@@ -179,7 +183,7 @@ def test_cr_cross_lock_blocks_unverified_or_failed_session(tmp_path: Path) -> No
             trust_level=SessionTrustLevel.BLIND_REVIEWED,
         )
     )
-    cr_b = manager.create_cr("CR Failed", "Desc", session_id="sess-failed", door_type=DoorType.TYPE_2)
+    cr_b = create_type2_cr(manager, "CR Failed", "Desc", session_id="sess-failed")
     manager.assess_cr(cr_b.ticket_id, "Impact B")
     with pytest.raises(ValueError, match="CR_SESSION_BLOCKED"):
         manager.approve_cr(cr_b.ticket_id, "Trying to approve failed")

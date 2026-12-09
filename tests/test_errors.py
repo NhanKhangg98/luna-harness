@@ -13,6 +13,10 @@ import luna
 from luna.core import errors
 from luna.core.errors import LunaError
 
+# cũ → mới (1B): cũ `create_cr(door_type=TYPE_2)` tạo thẳng CR Type-2; mới điều đó cần chữ ký người duyệt,
+# nên test (không nói về phân loại) lấy một CR Type-2 đời cũ qua `create_type2_cr`.
+from tests.ticket_helpers import create_type2_cr
+
 CODE_PATTERN = re.compile(r"^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$")
 
 
@@ -181,10 +185,10 @@ def test_kb_errors_carry_their_codes(tmp_path: Path) -> None:
 def test_cr_guards_carry_their_codes(tmp_path: Path) -> None:
     """The cross-lock and lineage errors are catalog errors, raised through the real manager."""
     from luna.core.state import PipelineStatus, SessionState
-    from luna.core.tickets import BugSeverity, DoorType
+    from luna.core.tickets import BugSeverity
 
     sessions, manager, _ = _env(tmp_path)
-    cr = manager.create_cr("t", "d", session_id="e-1", door_type=DoorType.TYPE_2)
+    cr = create_type2_cr(manager, "t", "d", session_id="e-1")
     manager.assess_cr(cr.ticket_id, impact_summary="i")
 
     session = sessions.load("e-1")

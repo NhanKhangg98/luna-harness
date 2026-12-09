@@ -37,6 +37,7 @@ from luna.core.session_models import (
     TaskStatus,
 )
 from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
+from tests.ticket_helpers import force_type2_in
 
 SEVEN_FIELDS = (
     "artifacts",
@@ -730,8 +731,11 @@ def test_session_file_contains_ticket_ids_not_ticket_content(tmp_path: Path, mon
     _seed_session(sessions, "tk-1")
     t = _TICKET_TEXT
     _invoke("task", "init", "tk-1")
+# cũ → mới (1B): cũ tạo thẳng CR Type-2 bằng `--door type_2` / `door_type="type_2"`; mới điều đó cần chữ ký người
+# duyệt (xem tests/test_door_classification_credential.py). Test này không nói về phân loại, nên lấy CR Type-2 đời cũ.
     cr = _invoke("cr", "create", "--title", t["cr_title"], "--desc", t["cr_desc"], "--session-id", "tk-1",
-                 "--door", "type_2", "--affects", "TASK-02")["ticket"]["ticket_id"]
+                 "--affects", "TASK-02")["ticket"]["ticket_id"]
+    force_type2_in(tickets, cr)
     _invoke("cr", "assess", cr, "--impact", t["cr_impact"])
     _invoke("cr", "approve", cr, "--reason", t["cr_reason"])
     _invoke("cr", "apply", cr)
@@ -813,8 +817,7 @@ def test_show_and_mcp_session_status_read_tickets_from_ticket_store(
 
     sessions, tickets = _cli_env(tmp_path, monkeypatch)
     _seed_session(sessions, "tk-2")
-    cr = _invoke("cr", "create", "--title", "Tiêu đề cũ", "--desc", "Mô tả cũ", "--session-id", "tk-2",
-                 "--door", "type_2")["ticket"]["ticket_id"]
+    cr = _invoke("cr", "create", "--title", "Tiêu đề cũ", "--desc", "Mô tả cũ", "--session-id", "tk-2")["ticket"]["ticket_id"]
     session_before = (sessions / "tk-2.json").read_bytes()
 
     store = TicketStorage(tickets)
