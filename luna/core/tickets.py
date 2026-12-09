@@ -10,7 +10,6 @@ Addresses Pain Points:
 from __future__ import annotations
 
 import json
-import os
 import re
 from datetime import UTC, datetime
 from enum import Enum
@@ -20,8 +19,34 @@ from typing import Any, Literal
 from filelock import FileLock
 from pydantic import BaseModel, Field, ValidationError
 
-from luna.core.events import BaseEvent, EventBus, EventType, HITLRequestedEvent
+from luna.core.errors import (
+    REASON_CR_DOOR_BELOW_SESSION,
+    REASON_CR_NOT_ASSESSED,
+    REASON_CR_NOT_HITL_PENDING,
+    REASON_IMPACT_REQUIRED,
+    CRBlockedByCriticalBugError,
+    CRSessionBlockedError,
+    HumanApprovalRequiredError,
+    InternalStateError,
+    InvalidInputError,
+    LinkedSessionNotFoundError,
+    SessionLineageViolationError,
+    TicketNotFoundError,
+    require_dependency,
+)
+from luna.core.events import HITL_REQUIRED_ROLE, BaseEvent, EventBus, EventType, HITLRequestedEvent
 from luna.core.persistence import SessionStorage, atomic_write_text, validate_session_id
+from luna.core.ports.approver import ApprovalCredential
+from luna.core.security.approval_audit import (
+    ApprovalAuditRecord,
+    CredentialSource,
+    EntryPoint,
+    build_audit_record,
+    write_cr_audit,
+    write_cr_history,
+)
+from luna.core.security.approval_guard import ApprovalGuard
+from luna.core.security.approval_requests import cr_approval_request, cr_classification_request
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.state import PipelineStatus, SessionTrustLevel
 
@@ -33,7 +58,7 @@ TICKET_ID_PATTERN = re.compile(r"^(?:CR|BUG)-\d{3,6}$")
 def validate_ticket_id(ticket_id: str) -> str:
     """Strictly validates CR-xxx / BUG-xxx identifiers to block path traversal."""
     if not ticket_id or not TICKET_ID_PATTERN.match(ticket_id):
-        raise ValueError(
+        raise InvalidInputError(
             f"Invalid ticket_id '{ticket_id}'. Expected format CR-001 or BUG-001."
         )
     return ticket_id
@@ -120,6 +145,7 @@ class ChangeRequest(BaseModel):
     impact_summary: str = ""
     spec_version: str | None = None
     decision_actor: str = ""
+    decision_claimed_name: str = ""
     decision_reason: str = ""
     approval_channel: str = ""
     human_signoff_ref: str = ""
@@ -173,15 +199,21 @@ def _bump_minor_version(version: str) -> str:
     return "1.1"
 
 
+DEFAULT_TICKETS_DIR = Path(".luna/tickets")
+
+
 class TicketStorage:
-    """Persists CR-xxx and BUG-xxx tickets atomically under .luna/tickets/."""
+    """Persists CR-xxx and BUG-xxx tickets atomically under .luna/tickets/.
+
+    The directory comes from the caller (`LunaSettings.luna_tickets_dir` at the entry point); this
+    class does not read the environment (Requirement 19.2).
+    """
 
     def __init__(self, tickets_dir: Path | None = None) -> None:
         if tickets_dir is not None:
             self.tickets_dir = Path(tickets_dir)
         else:
-            env_dir = os.getenv("LUNA_TICKETS_DIR", ".luna/tickets")
-            self.tickets_dir = Path(env_dir)
+            self.tickets_dir = DEFAULT_TICKETS_DIR
 
         self.tickets_dir.mkdir(parents=True, exist_ok=True)
         self._resolved_root = self.tickets_dir.resolve()
@@ -190,7 +222,7 @@ class TicketStorage:
         clean_id = validate_ticket_id(ticket_id)
         target = (self.tickets_dir / f"{clean_id}.json").resolve()
         if not target.is_relative_to(self._resolved_root):
-            raise ValueError(f"Path traversal detected for ticket_id '{ticket_id}'.")
+            raise InvalidInputError(f"Path traversal detected for ticket_id '{ticket_id}'.")
         return target
 
     def allocate_and_save(
@@ -233,13 +265,13 @@ class TicketStorage:
 
     def get_cr(self, ticket_id: str) -> ChangeRequest | None:
         if not CR_ID_PATTERN.match(ticket_id):
-            raise ValueError(f"Invalid CR ticket_id '{ticket_id}'. Expected format CR-001.")
+            raise InvalidInputError(f"Invalid CR ticket_id '{ticket_id}'. Expected format CR-001.")
         ticket = self.get(ticket_id)
         return ticket if isinstance(ticket, ChangeRequest) else None
 
     def get_bug(self, ticket_id: str) -> BugTicket | None:
         if not BUG_ID_PATTERN.match(ticket_id):
-            raise ValueError(f"Invalid Bug ticket_id '{ticket_id}'. Expected format BUG-001.")
+            raise InvalidInputError(f"Invalid Bug ticket_id '{ticket_id}'. Expected format BUG-001.")
         ticket = self.get(ticket_id)
         return ticket if isinstance(ticket, BugTicket) else None
 
@@ -295,11 +327,22 @@ class TicketManager:
         event_bus: EventBus | None = None,
         session_storage: SessionStorage | None = None,
         dlp: ZeroTrustDLP | None = None,
+        approval_guard: ApprovalGuard | None = None,
     ) -> None:
-        self.storage = storage or TicketStorage()
+        self._storage = storage
         self.event_bus = event_bus or EventBus()
         self.session_storage = session_storage
         self.dlp = dlp or ZeroTrustDLP()
+        # Without a guard every Type-1 approval is denied (fail-closed).
+        self.approval_guard = approval_guard
+
+    @property
+    def storage(self) -> TicketStorage:
+        return require_dependency(self._storage, component="TicketManager", name="storage")
+
+    @storage.setter
+    def storage(self, value: TicketStorage | None) -> None:
+        self._storage = value
 
     def _clean(self, value: str) -> str:
         return self.dlp.sanitize(value).clean_text.strip()
@@ -327,7 +370,9 @@ class TicketManager:
             return None
         clean_sid = validate_session_id(session_id)
         if self.session_storage is not None and self.session_storage.get(clean_sid) is None:
-            raise ValueError(f"Fail-Closed: Session '{clean_sid}' does not exist.")
+            raise LinkedSessionNotFoundError(
+                f"Fail-Closed: Session '{clean_sid}' does not exist.", details={"session_id": clean_sid, "kind": "session"}
+            )
         return clean_sid
 
     # --- Change Request (CR-xxx) Lifecycle ---
@@ -341,13 +386,28 @@ class TicketManager:
         door_type: DoorType = DoorType.TYPE_1,
         affected_task_ids: list[str] | None = None,
         actor: str = "User",
+        entry_point: EntryPoint = "cli",
     ) -> ChangeRequest:
+        if door_type == DoorType.TYPE_2:
+            # 1B: the approver's signature that makes a CR Type-2 is bound to its id, which does not exist yet.
+            raise HumanApprovalRequiredError(
+                "A Change Request cannot be created as Type-2: the approver's signature that classifies it is "
+                "bound to the CR id, which does not exist yet. Create it as Type-1, then classify it with "
+                "`assess` and a credential.",
+                details={
+                    "denial_reason": "CREDENTIAL_MISSING",
+                    "purpose": "classify",
+                    "door_type": DoorType.TYPE_2.value,
+                    "entry_point": entry_point,
+                    "status": "NOT_CREATED",
+                },
+            )
         clean_title = self._clean(title)
         clean_desc = self._clean(description)
         if not clean_title:
-            raise ValueError("CR title cannot be empty.")
+            raise InvalidInputError("CR title cannot be empty.")
         if not clean_desc:
-            raise ValueError("CR description cannot be empty.")
+            raise InvalidInputError("CR description cannot be empty.")
 
         clean_sid = self._validate_optional_session(session_id)
         clean_tasks = [t.strip() for t in (affected_task_ids or []) if t.strip()]
@@ -362,11 +422,15 @@ class TicketManager:
                 session_history=[clean_sid] if clean_sid else [],
                 affected_task_ids=clean_tasks,
             )
-            cr.record_history(actor, "CR_CREATED", {"door_type": door_type.value})
+            cr.record_history(actor, "CR_CREATED", {"door_type": door_type.value, "entry_point": entry_point})
             return cr
 
         created = self.storage.allocate_and_save("CR", _build)
-        assert isinstance(created, ChangeRequest)
+        if not isinstance(created, ChangeRequest):
+            raise InternalStateError(
+                "Ticket storage returned a different ticket type than the one requested",
+                details={"requested": "CR", "returned": type(created).__name__},
+            )
         if clean_sid and self.session_storage is not None:
             linked_sess = self.session_storage.get(clean_sid)
             if linked_sess is not None and linked_sess.ticket_id != created.ticket_id:
@@ -375,7 +439,7 @@ class TicketManager:
         self._emit(EventType.TICKET_CREATED, created, {"status": created.status.value, "door_type": created.door_type.value})
         return created
 
-    def bind_session(
+    def bind_session(  # noqa: PLR0912  # listed in complexity-baseline.json
         self,
         ticket_id: str,
         session_id: str,
@@ -393,9 +457,11 @@ class TicketManager:
         """
         cr = self.storage.get_cr(ticket_id)
         if cr is None:
-            raise ValueError(f"Change Request '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Change Request '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
-        clean_sid = validate_session_id(session_id)
+        clean_sid = self._bind_target(cr, session_id)
         if cr.session_id and cr.session_id not in cr.session_history:
             cr.session_history.append(cr.session_id)
 
@@ -428,7 +494,7 @@ class TicketManager:
         old_sid = cr.session_id
         clean_reason = self._clean(reason)
         if not supersede_session_id or supersede_session_id.strip() != old_sid or not clean_reason:
-            raise ValueError(
+            raise SessionLineageViolationError(
                 f"SESSION_LINEAGE_VIOLATION: CR '{ticket_id}' is already bound to session '{old_sid}'. "
                 f"Resume '{old_sid}' or pass --supersede {old_sid} --supersede-reason \"<reason>\" "
                 "to create a linked replacement without erasing history."
@@ -479,16 +545,16 @@ class TicketManager:
         if cr.session_id and self.session_storage is not None:
             sess = self.session_storage.get(cr.session_id)
             if sess is None:
-                raise ValueError(
+                raise CRSessionBlockedError(
                     f"CR_SESSION_BLOCKED: Linked session '{cr.session_id}' for CR '{cr.ticket_id}' does not exist."
                 )
             if sess.status in (PipelineStatus.FAILED, PipelineStatus.CANCELLED, PipelineStatus.SUPERSEDED):
-                raise ValueError(
+                raise CRSessionBlockedError(
                     f"CR_SESSION_BLOCKED: Cannot {action} CR '{cr.ticket_id}' while linked session "
                     f"'{cr.session_id}' is in status '{sess.status.value}'."
                 )
             if sess.trust_level == SessionTrustLevel.SELF_EVALUATED:
-                raise ValueError(
+                raise CRSessionBlockedError(
                     f"CR_SESSION_BLOCKED: Cannot {action} CR '{cr.ticket_id}' while linked session "
                     f"'{cr.session_id}' is SELF_EVALUATED (unverified). Confirm via `luna approve` "
                     "or run independent Blind Reviewer first."
@@ -506,7 +572,7 @@ class TicketManager:
                         blocking_bugs.append(item.ticket_id)
 
         if blocking_bugs:
-            raise ValueError(
+            raise CRBlockedByCriticalBugError(
                 f"CR_BLOCKED_BY_CRITICAL_BUG: Cannot {action} CR '{cr.ticket_id}' while open "
                 f"CRITICAL bug(s) exist: {', '.join(blocking_bugs)}."
             )
@@ -514,23 +580,52 @@ class TicketManager:
     def assess_cr(
         self,
         ticket_id: str,
-        impact_summary: str,
+        impact_summary: str = "",
         *,
         door_type: DoorType | None = None,
         affected_task_ids: list[str] | None = None,
         actor: str = "Lead",
+        claimed_name: str = "",
+        credential: ApprovalCredential | None = None,
+        entry_point: EntryPoint = "cli",
+        claimed_signoff: str = "",
+        credential_source: CredentialSource = "signed_key",
+        approver_unavailable: bool = False,
+        now: datetime | None = None,
     ) -> ChangeRequest:
+        """`claimed_name` is a self-declared name (CLI `--actor`), stored only as such."""
         cr = self.storage.get_cr(ticket_id)
         if cr is None:
-            raise ValueError(f"Change Request '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Change Request '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
+        clean_claimed = self._clean(claimed_name) if claimed_name else ""
 
         clean_impact = self._clean(impact_summary)
-        if not clean_impact:
-            raise ValueError("Impact summary cannot be empty when assessing a CR.")
+        effective_door = door_type if door_type is not None else cr.door_type
+        if not clean_impact and effective_door == DoorType.TYPE_1:
+            raise InvalidInputError(
+                "Impact summary cannot be empty when assessing a Type-1 CR (--impact is required).",
+                details={"reason": REASON_IMPACT_REQUIRED, "ticket_id": ticket_id, "option": "--impact"},
+            )
 
         if CRStatus.IMPACT_ASSESSED not in CR_ALLOWED_TRANSITIONS[cr.status]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot assess CR '{ticket_id}' from status '{cr.status.value}'."
+            )
+
+        # 1B + 1D: going from Type-1 to Type-2 is the one change an agent must not make alone.
+        classified: ApprovalAuditRecord | None = None
+        if door_type == DoorType.TYPE_2 and cr.door_type == DoorType.TYPE_1:
+            classified = self._authorize_classification(
+                cr,
+                credential=credential,
+                entry_point=entry_point,
+                claimed_name=clean_claimed,
+                claimed_signoff=claimed_signoff,
+                now=now,
+                credential_source=credential_source,
+                approver_unavailable=approver_unavailable,
             )
 
         if door_type is not None:
@@ -541,7 +636,12 @@ class TicketManager:
         prev_status = cr.status
         cr.impact_summary = clean_impact
         cr.status = CRStatus.IMPACT_ASSESSED
-        cr.record_history(actor, "CR_IMPACT_ASSESSED", {"door_type": cr.door_type.value})
+        assessed_details: dict[str, Any] = {"door_type": cr.door_type.value, "entry_point": entry_point}
+        if clean_claimed:
+            assessed_details["claimed_name"] = clean_claimed
+        cr.record_history(actor, "CR_IMPACT_ASSESSED", assessed_details)
+        if classified is not None:
+            write_cr_history(cr, classified, action="CR_DOOR_CLASSIFIED")
 
         if cr.door_type == DoorType.TYPE_1:
             cr.status = CRStatus.HITL_PENDING
@@ -551,6 +651,7 @@ class TicketManager:
                 checkpoint_id=f"cr-{cr.ticket_id.lower()}",
                 title=f"Type-1 CR Approval Required: {cr.ticket_id} — {cr.title}",
                 description=clean_impact,
+                required_role=HITL_REQUIRED_ROLE,
             )
             self.event_bus.publish_sync(hitl_ev)
 
@@ -562,53 +663,232 @@ class TicketManager:
         )
         return cr
 
+    def check_door_floor(self, ticket_id: str) -> None:
+        """1D, asked up front by the CLI so nobody types a passphrase (or signs a token) for a classification
+        that the session floor will refuse whatever the signature."""
+        cr = self.storage.get_cr(ticket_id)
+        if cr is None:
+            raise TicketNotFoundError(f"Change Request '{ticket_id}' not found.", details={"ticket_id": ticket_id})
+        self._enforce_session_door_floor(cr)
+
+    def _bind_target(self, cr: ChangeRequest, session_id: str) -> str:
+        """The validated id of the session `bind_session` links the CR to. A Type-2 CR cannot join a session whose
+        plan is Type-1 (1D): the floor holds on binding, not only on classification."""
+        clean_sid = validate_session_id(session_id)
+        if cr.door_type == DoorType.TYPE_2:
+            self._enforce_session_door_floor(cr, session_id=clean_sid)
+        return clean_sid
+
+    def _enforce_session_door_floor(self, cr: ChangeRequest, session_id: str | None = None) -> None:
+        """1D: a CR linked to a session whose plan was classified Type-1 cannot be lowered to Type-2, signature
+        or not. Change the plan's classification or unlink the CR instead.
+
+        `session_id` overrides the CR's own link: `bind_session` checks the session the CR is about to join. The
+        floor is also checked when a Type-2 CR is approved and when it is bound, not only when it is classified,
+        because the session's door can change after the classification."""
+        target_sid = session_id or cr.session_id
+        if not target_sid or self.session_storage is None:
+            return
+        session = self.session_storage.get(target_sid)
+        door = session.artifacts.bezos_door_classification if session is not None else None
+        if door is not None and door.door_type == "type_1_one_way":
+            raise InvalidInputError(
+                f"CR '{cr.ticket_id}' is linked to session '{target_sid}', whose plan is Type-1: "
+                "it cannot be lowered to Type-2.",
+                details={
+                    "reason": REASON_CR_DOOR_BELOW_SESSION,
+                    "ticket_id": cr.ticket_id,
+                    "session_id": target_sid,
+                    "session_door": door.door_type,
+                },
+            )
+
+    def _refuse_unsigned_type2_from_mcp(
+        self, cr: ChangeRequest, *, entry_point: EntryPoint, claimed_name: str, now: datetime | None
+    ) -> None:
+        """MCP cannot approve a Type-2 CR whose history has no `CR_DOOR_CLASSIFIED` (no approver signature
+        classified it). The CLI can still approve it: a human is at the console."""
+        if entry_point != "mcp" or any(h.get("action") == "CR_DOOR_CLASSIFIED" for h in cr.history):
+            return
+        audit = build_audit_record(
+            outcome="denied",
+            entry_point=entry_point,
+            claimed_name=claimed_name,
+            reason="Type-2 without a classification signature",
+            denial_reason="ENTRY_POINT_FORBIDDEN",
+            now=now,
+        )
+        write_cr_history(cr, audit, action="CR_APPROVAL_DENIED")
+        self.storage.save(cr)
+        checkpoint_id = f"cr-{cr.ticket_id.lower()}"
+        self._emit(
+            EventType.APPROVAL_DENIED,
+            cr,
+            {
+                "checkpoint_id": checkpoint_id,
+                "entry_point": entry_point,
+                "denial_reason": "ENTRY_POINT_FORBIDDEN",
+                "status": cr.status.value,
+                "purpose": "classify",
+            },
+        )
+        raise HumanApprovalRequiredError(
+            f"CR '{cr.ticket_id}' is Type-2 but no approver signature classified it: it cannot be approved over "
+            "MCP. The Owner classifies it with their signing key, or approves it on the CLI.",
+            details={
+                "ticket_id": cr.ticket_id,
+                "checkpoint_id": checkpoint_id,
+                "denial_reason": "ENTRY_POINT_FORBIDDEN",
+                "status": cr.status.value,
+                "purpose": "classify",
+            },
+        )
+
+    def _authorize_classification(
+        self,
+        cr: ChangeRequest,
+        *,
+        credential: ApprovalCredential | None,
+        entry_point: EntryPoint,
+        claimed_name: str,
+        claimed_signoff: str,
+        now: datetime | None,
+        credential_source: CredentialSource,
+        approver_unavailable: bool,
+    ) -> ApprovalAuditRecord:
+        """Single call site of the Approval_Guard for Type-1 to Type-2 classification. Returns the accepted audit
+        record, or records the denial (history, save, APPROVAL_DENIED event) and raises. MCP never has a
+        credential, so the guard always denies it."""
+        self._enforce_session_door_floor(cr)
+        guard = self.approval_guard or ApprovalGuard(None)
+        decision = guard.authorize(
+            cr_classification_request(cr),
+            credential,
+            entry_point=entry_point,
+            claimed_name=claimed_name,
+            claimed_signoff=claimed_signoff,
+            reason="Classify as Type-2",
+            now=now,
+            credential_source=credential_source,
+            approver_unavailable=approver_unavailable,
+        )
+        if decision.accepted:
+            return decision.audit
+        write_cr_history(cr, decision.audit, action="CR_CLASSIFICATION_DENIED")
+        self.storage.save(cr)
+        checkpoint_id = f"cr-{cr.ticket_id.lower()}"
+        self._emit(
+            EventType.APPROVAL_DENIED,
+            cr,
+            {
+                "checkpoint_id": checkpoint_id,
+                "entry_point": entry_point,
+                "denial_reason": decision.denial_reason,
+                "status": cr.status.value,
+                "purpose": "classify",
+            },
+        )
+        raise HumanApprovalRequiredError(
+            f"Classifying CR '{cr.ticket_id}' as Type-2 was denied by Approval_Guard: {decision.denial_reason}.",
+            details={
+                "ticket_id": cr.ticket_id,
+                "checkpoint_id": checkpoint_id,
+                "denial_reason": decision.denial_reason,
+                "status": cr.status.value,
+                "purpose": "classify",
+            },
+        )
+
     def approve_cr(
         self,
         ticket_id: str,
         reason: str,
         *,
-        actor: str = "Lead",
-        allow_type1_approval: bool = True,
-        approval_channel: str = "",
-        human_signoff_ref: str = "",
+        credential: ApprovalCredential | None = None,
+        entry_point: EntryPoint = "cli",
+        claimed_name: str = "",
+        claimed_signoff: str = "",
+        credential_source: CredentialSource = "signed_key",
+        approver_unavailable: bool = False,
+        now: datetime | None = None,
     ) -> ChangeRequest:
+        """Approves a CR. Type-1 CRs go through the Approval_Guard after the existing
+        preconditions (existence, reason, HITL_PENDING, cross-locks); a denial is recorded
+        in `history`, emitted as APPROVAL_DENIED and raised as HumanApprovalRequiredError.
+
+        Exception (Owner decision 2026-12-04, option A): a Type-1 CR arriving from MCP goes
+        to the guard right after loading, before any other check, so MCP always answers
+        HUMAN_APPROVAL_REQUIRED (1.5) even when a precondition would also fail."""
         cr = self.storage.get_cr(ticket_id)
         if cr is None:
-            raise ValueError(f"Change Request '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Change Request '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
         clean_reason = self._clean(reason)
+        guard_kwargs: dict[str, Any] = {
+            "credential": credential,
+            "entry_point": entry_point,
+            "claimed_name": claimed_name,
+            "claimed_signoff": claimed_signoff,
+            "reason": clean_reason,
+            "now": now,
+            "credential_source": credential_source,
+            "approver_unavailable": approver_unavailable,
+        }
+        early_record: ApprovalAuditRecord | None = None
+        if cr.door_type == DoorType.TYPE_1 and entry_point == "mcp":
+            # The real guard always denies MCP; the guard is still asked exactly once.
+            early_record = self._authorize_type1_cr(cr, **guard_kwargs)
+        if cr.door_type == DoorType.TYPE_2:
+            # A Type-2 CR without a recorded classification signature (written by v0.3.0 / v0.4.0, when an agent
+            # could declare Type-2) is not approvable over MCP; and the session floor holds at approval time.
+            self._refuse_unsigned_type2_from_mcp(cr, entry_point=entry_point, claimed_name=claimed_name, now=now)
+            self._enforce_session_door_floor(cr)
+
         if not clean_reason:
-            raise ValueError("Approval reason cannot be empty.")
+            raise InvalidInputError("Approval reason cannot be empty.")
 
         if cr.door_type == DoorType.TYPE_1:
-            if not allow_type1_approval:
-                raise PermissionError(
-                    f"HUMAN_APPROVAL_REQUIRED: Type-1 CR '{ticket_id}' cannot be approved via automated/MCP channel. "
-                    f"Run `luna cr approve {ticket_id} --reason \"...\"` manually."
-                )
             if cr.status != CRStatus.HITL_PENDING:
-                raise ValueError(
-                    f"Type-1 CR '{ticket_id}' must be in HITL_PENDING (run assess first), current status: '{cr.status.value}'."
+                raise InvalidInputError(
+                    f"Type-1 CR '{ticket_id}' must be in HITL_PENDING (run assess first), current status: '{cr.status.value}'.",
+                    details={
+                        "reason": REASON_CR_NOT_ASSESSED if cr.status == CRStatus.OPEN else REASON_CR_NOT_HITL_PENDING,
+                        "ticket_id": ticket_id,
+                        "status": cr.status.value,
+                        "door_type": cr.door_type.value,
+                    },
                 )
         elif CRStatus.APPROVED not in CR_ALLOWED_TRANSITIONS[cr.status]:
-            raise ValueError(
-                f"Cannot approve CR '{ticket_id}' from status '{cr.status.value}'. Run assess first."
+            raise InvalidInputError(
+                f"Cannot approve CR '{ticket_id}' from status '{cr.status.value}'. Run assess first.",
+                details={
+                    "reason": REASON_CR_NOT_ASSESSED if cr.status == CRStatus.OPEN else "CR_BAD_STATUS",
+                    "ticket_id": ticket_id,
+                    "status": cr.status.value,
+                    "door_type": cr.door_type.value,
+                },
             )
 
         self._enforce_cr_cross_locks(cr, action="approve")
 
+        if cr.door_type == DoorType.TYPE_1:
+            record = early_record or self._authorize_type1_cr(cr, **guard_kwargs)
+        else:
+            record = build_audit_record(
+                outcome="approved",
+                entry_point=entry_point,
+                claimed_name=claimed_name,
+                claimed_signoff=claimed_signoff,
+                reason=clean_reason,
+                now=now,
+            )
+
         prev_status = cr.status
         cr.status = CRStatus.APPROVED
-        cr.decision_actor = self._clean(actor) or "Lead"
         cr.decision_reason = clean_reason
-        cr.approval_channel = self._clean(approval_channel) if approval_channel else ""
-        cr.human_signoff_ref = self._clean(human_signoff_ref) if human_signoff_ref else ""
-        history_details: dict[str, Any] = {"reason": clean_reason}
-        if cr.approval_channel:
-            history_details["approval_channel"] = cr.approval_channel
-        if cr.human_signoff_ref:
-            history_details["human_signoff_ref"] = cr.human_signoff_ref
-        cr.record_history(cr.decision_actor, "CR_APPROVED", history_details)
+        write_cr_audit(cr, record, action="CR_APPROVED")
         self.storage.save(cr)
         self._emit(
             EventType.TICKET_TRANSITIONED,
@@ -622,31 +902,91 @@ class TicketManager:
         )
         return cr
 
+    def _authorize_type1_cr(
+        self,
+        cr: ChangeRequest,
+        *,
+        credential: ApprovalCredential | None,
+        entry_point: EntryPoint,
+        claimed_name: str,
+        claimed_signoff: str,
+        reason: str,
+        now: datetime | None,
+        credential_source: CredentialSource,
+        approver_unavailable: bool,
+    ) -> ApprovalAuditRecord:
+        """Single call site of the Approval_Guard for CRs. Returns the accepted audit record,
+        or records the denial (history, save, APPROVAL_DENIED event) and raises."""
+        guard = self.approval_guard or ApprovalGuard(None)
+        decision = guard.authorize(
+            cr_approval_request(cr),
+            credential,
+            entry_point=entry_point,
+            claimed_name=claimed_name,
+            claimed_signoff=claimed_signoff,
+            reason=reason,
+            now=now,
+            credential_source=credential_source,
+            approver_unavailable=approver_unavailable,
+        )
+        if decision.accepted:
+            return decision.audit
+        write_cr_audit(cr, decision.audit, action="CR_APPROVAL_DENIED")
+        self.storage.save(cr)
+        checkpoint_id = f"cr-{cr.ticket_id.lower()}"
+        self._emit(
+            EventType.APPROVAL_DENIED,
+            cr,
+            {
+                "checkpoint_id": checkpoint_id,
+                "entry_point": entry_point,
+                "denial_reason": decision.denial_reason,
+                "status": cr.status.value,
+            },
+        )
+        raise HumanApprovalRequiredError(
+            f"Type-1 CR '{cr.ticket_id}' approval denied by Approval_Guard: {decision.denial_reason}.",
+            details={
+                "ticket_id": cr.ticket_id,
+                "checkpoint_id": checkpoint_id,
+                "denial_reason": decision.denial_reason,
+                "status": cr.status.value,
+            },
+        )
+
     def reject_cr(
         self,
         ticket_id: str,
         reason: str,
         *,
-        actor: str = "Lead",
+        entry_point: EntryPoint = "cli",
+        claimed_name: str = "",
+        now: datetime | None = None,
     ) -> ChangeRequest:
+        """Rejects a CR. No credential is needed; the audit record is `rejected`,
+        identity `unknown` (no default actor)."""
         cr = self.storage.get_cr(ticket_id)
         if cr is None:
-            raise ValueError(f"Change Request '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Change Request '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
         clean_reason = self._clean(reason)
         if not clean_reason:
-            raise ValueError("Rejection reason cannot be empty.")
+            raise InvalidInputError("Rejection reason cannot be empty.")
 
         if CRStatus.REJECTED not in CR_ALLOWED_TRANSITIONS[cr.status]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot reject CR '{ticket_id}' from terminal status '{cr.status.value}'."
             )
 
         prev_status = cr.status
         cr.status = CRStatus.REJECTED
-        cr.decision_actor = self._clean(actor) or "Lead"
         cr.decision_reason = clean_reason
-        cr.record_history(cr.decision_actor, "CR_REJECTED", {"reason": clean_reason})
+        record = build_audit_record(
+            outcome="rejected", entry_point=entry_point, claimed_name=claimed_name, reason=clean_reason, now=now
+        )
+        write_cr_audit(cr, record, action="CR_REJECTED")
         self.storage.save(cr)
         self._emit(
             EventType.TICKET_TRANSITIONED,
@@ -664,10 +1004,12 @@ class TicketManager:
     ) -> ChangeRequest:
         cr = self.storage.get_cr(ticket_id)
         if cr is None:
-            raise ValueError(f"Change Request '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Change Request '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
         if CRStatus.APPLIED not in CR_ALLOWED_TRANSITIONS[cr.status]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot apply CR '{ticket_id}' from status '{cr.status.value}'. CR must be APPROVED first."
             )
 
@@ -696,7 +1038,12 @@ class TicketManager:
         self._emit(
             EventType.TICKET_TRANSITIONED,
             cr,
-            {"from_status": prev_status.value, "to_status": cr.status.value, "spec_version": cr.spec_version},
+            {
+                "from_status": prev_status.value,
+                "to_status": cr.status.value,
+                "spec_version": cr.spec_version,
+                "approval_channel": cr.approval_channel,
+            },
         )
         return cr
 
@@ -715,9 +1062,9 @@ class TicketManager:
         clean_title = self._clean(title)
         clean_desc = self._clean(description)
         if not clean_title:
-            raise ValueError("Bug title cannot be empty.")
+            raise InvalidInputError("Bug title cannot be empty.")
         if not clean_desc:
-            raise ValueError("Bug description cannot be empty.")
+            raise InvalidInputError("Bug description cannot be empty.")
 
         clean_sid = self._validate_optional_session(session_id)
         clean_repro = self._clean(repro_steps) if repro_steps else ""
@@ -735,7 +1082,11 @@ class TicketManager:
             return bug
 
         created = self.storage.allocate_and_save("BUG", _build)
-        assert isinstance(created, BugTicket)
+        if not isinstance(created, BugTicket):
+            raise InternalStateError(
+                "Ticket storage returned a different ticket type than the one requested",
+                details={"requested": "BUG", "returned": type(created).__name__},
+            )
         self._emit(EventType.TICKET_CREATED, created, {"status": created.status.value, "severity": created.severity.value})
         return created
 
@@ -749,10 +1100,12 @@ class TicketManager:
     ) -> BugTicket:
         bug = self.storage.get_bug(ticket_id)
         if bug is None:
-            raise ValueError(f"Bug Ticket '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Bug Ticket '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
         if BugStatus.TRIAGED not in BUG_ALLOWED_TRANSITIONS[bug.status]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot triage BUG '{ticket_id}' from status '{bug.status.value}'."
             )
 
@@ -774,10 +1127,12 @@ class TicketManager:
     def start_bug(self, ticket_id: str, *, actor: str = "Dev") -> BugTicket:
         bug = self.storage.get_bug(ticket_id)
         if bug is None:
-            raise ValueError(f"Bug Ticket '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Bug Ticket '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
         if BugStatus.IN_PROGRESS not in BUG_ALLOWED_TRANSITIONS[bug.status]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot start BUG '{ticket_id}' from status '{bug.status.value}'. Triage first."
             )
 
@@ -802,14 +1157,16 @@ class TicketManager:
     ) -> BugTicket:
         bug = self.storage.get_bug(ticket_id)
         if bug is None:
-            raise ValueError(f"Bug Ticket '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Bug Ticket '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
         clean_evidence = self._clean(evidence)
         if not clean_evidence:
-            raise ValueError("Verification evidence cannot be empty (L-04 anti-fake-close gate).")
+            raise InvalidInputError("Verification evidence cannot be empty (L-04 anti-fake-close gate).")
 
         if BugStatus.VERIFIED not in BUG_ALLOWED_TRANSITIONS[bug.status]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot verify BUG '{ticket_id}' from status '{bug.status.value}'. Bug must be IN_PROGRESS."
             )
 
@@ -830,15 +1187,17 @@ class TicketManager:
     def close_bug(self, ticket_id: str, *, actor: str = "Lead") -> BugTicket:
         bug = self.storage.get_bug(ticket_id)
         if bug is None:
-            raise ValueError(f"Bug Ticket '{ticket_id}' not found.")
+            raise TicketNotFoundError(
+                f"Bug Ticket '{ticket_id}' not found.", details={"ticket_id": ticket_id}
+            )
 
         if BugStatus.CLOSED not in BUG_ALLOWED_TRANSITIONS[bug.status]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Cannot close BUG '{ticket_id}' from status '{bug.status.value}'. Bug must be VERIFIED first."
             )
 
         if not [e for e in bug.evidence_refs if e.strip()]:
-            raise ValueError(
+            raise InvalidInputError(
                 f"Fail-Closed (L-04): Cannot close BUG '{ticket_id}' without verification evidence."
             )
 

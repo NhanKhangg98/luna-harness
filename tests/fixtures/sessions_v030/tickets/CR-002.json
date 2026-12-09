@@ -1,0 +1,47 @@
+{
+  "ticket_id": "CR-002",
+  "ticket_type": "cr",
+  "title": "Đổi schema bảng transactions",
+  "description": "Tách cột amount thành amount_vnd và currency",
+  "status": "HITL_PENDING",
+  "door_type": "type_1",
+  "session_id": "v030-run-demo",
+  "session_history": [
+    "v030-run-demo"
+  ],
+  "affected_task_ids": [],
+  "impact_summary": "Đổi schema bảng transactions, cần migration dữ liệu",
+  "spec_version": null,
+  "decision_actor": "",
+  "decision_reason": "",
+  "approval_channel": "",
+  "human_signoff_ref": "",
+  "created_at": "2026-12-05T11:49:44.444500Z",
+  "updated_at": "2026-12-05T11:50:13.121161Z",
+  "history": [
+    {
+      "timestamp": "2026-12-05T11:49:44.444511+00:00",
+      "actor": "User",
+      "action": "CR_CREATED",
+      "details": {
+        "door_type": "type_1"
+      }
+    },
+    {
+      "timestamp": "2026-12-05T11:50:13.121137+00:00",
+      "actor": "Lead",
+      "action": "CR_IMPACT_ASSESSED",
+      "details": {
+        "door_type": "type_1"
+      }
+    },
+    {
+      "timestamp": "2026-12-05T11:50:13.121158+00:00",
+      "actor": "Lead",
+      "action": "CR_HITL_REQUESTED",
+      "details": {
+        "reason": "Type-1 One-Way Door requires human sign-off."
+      }
+    }
+  ]
+}

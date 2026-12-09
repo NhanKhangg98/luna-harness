@@ -12,6 +12,13 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from luna.core.errors import (
+    InvalidTargetTierError,
+    KBDatabaseCorruptError,
+    ProposalAlreadyResolvedError,
+    ProposalNotFoundError,
+    Tier1CapExceededError,
+)
 from luna.core.kb.models import (
     MAX_ACTIVE_TIER1_PRINCIPLES,
     CompactReport,
@@ -131,6 +138,7 @@ class SQLiteKBStore(BaseKBStore):
         self._conn = self._open_and_verify()
 
     def _open_and_verify(self) -> sqlite3.Connection:
+        conn: sqlite3.Connection | None = None
         try:
             conn = sqlite3.connect(
                 str(self.db_path),
@@ -141,7 +149,7 @@ class SQLiteKBStore(BaseKBStore):
             check_row = conn.execute("PRAGMA quick_check").fetchone()
             if not check_row or str(check_row[0]).lower() != "ok":
                 conn.close()
-                raise RuntimeError(f"KB_DB_CORRUPT: SQLite quick_check failed for {self.db_path}")
+                raise KBDatabaseCorruptError(f"KB_DB_CORRUPT: SQLite quick_check failed for {self.db_path}")
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA busy_timeout=5000")
             conn.execute("PRAGMA foreign_keys=ON")
@@ -149,7 +157,9 @@ class SQLiteKBStore(BaseKBStore):
             conn.commit()
             return conn
         except sqlite3.DatabaseError as exc:
-            raise RuntimeError(f"KB_DB_CORRUPT: Failed to open SQLite KB at {self.db_path}: {exc}") from exc
+            if conn is not None:
+                conn.close()  # BL-22: a file that is not a database left the connection open until GC
+            raise KBDatabaseCorruptError(f"KB_DB_CORRUPT: Failed to open SQLite KB at {self.db_path}: {exc}") from exc
 
     def __enter__(self) -> SQLiteKBStore:
         return self
@@ -162,7 +172,7 @@ class SQLiteKBStore(BaseKBStore):
             try:
                 self._conn.close()
             finally:
-                self._conn = None  # type: ignore[assignment]
+                self._conn = None  # type: ignore[assignment]  # None marks a closed store; _require_conn guards it
 
     def _require_conn(self) -> sqlite3.Connection:
         if self._conn is None:
@@ -505,7 +515,7 @@ class SQLiteKBStore(BaseKBStore):
             if clean_unit.tier == KnowledgeTier.TIER_1_OWNER_PRINCIPLE:
                 active_t1 = self._count_active_tier1(conn)
                 if active_t1 >= MAX_ACTIVE_TIER1_PRINCIPLES:
-                    raise ValueError(
+                    raise Tier1CapExceededError(
                         f"TIER1_CAP_EXCEEDED: Active Tier 1 Owner Principles limit "
                         f"({MAX_ACTIVE_TIER1_PRINCIPLES}) reached. Supersede an existing principle first."
                     )
@@ -715,10 +725,10 @@ class SQLiteKBStore(BaseKBStore):
             (proposal_id,),
         ).fetchone()
         if not row:
-            raise ValueError(f"PROPOSAL_NOT_FOUND: Proposal '{proposal_id}' does not exist.")
+            raise ProposalNotFoundError(f"PROPOSAL_NOT_FOUND: Proposal '{proposal_id}' does not exist.")
         prop = self._row_to_proposal(row)
         if prop.status != ProposalStatus.PENDING:
-            raise ValueError(f"PROPOSAL_ALREADY_RESOLVED: Proposal '{proposal_id}' is '{prop.status.value}'.")
+            raise ProposalAlreadyResolvedError(f"PROPOSAL_ALREADY_RESOLVED: Proposal '{proposal_id}' is '{prop.status.value}'.")
 
         now = datetime.now(UTC)
         if not accept:
@@ -738,7 +748,7 @@ class SQLiteKBStore(BaseKBStore):
 
         # Accepting promotes into human_approved unit (Tier 1 or Tier 2)
         if target_tier not in {KnowledgeTier.TIER_1_OWNER_PRINCIPLE, KnowledgeTier.TIER_2_SYSTEM_REALITY}:
-            raise ValueError("INVALID_TARGET_TIER: Accepted proposals must target Tier 1 or Tier 2.")
+            raise InvalidTargetTierError("INVALID_TARGET_TIER: Accepted proposals must target Tier 1 or Tier 2.")
 
         new_unit = KnowledgeUnit(
             tier=target_tier,

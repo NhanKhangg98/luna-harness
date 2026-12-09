@@ -18,6 +18,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from luna.core.errors import TrustPromotionBlockedError
+
 MAX_UNIT_CONTENT_CHARS = 4000
 MAX_ACTIVE_TIER1_PRINCIPLES = 30
 DEFAULT_TIER3_TTL_DAYS = 30
@@ -96,12 +98,12 @@ def validate_tier_trust_invariant(
 ) -> None:
     """Enforces hard trust-level invariants against Memory Poisoning (C-07).
 
-    Raises ValueError('TRUST_PROMOTION_BLOCKED: ...') on any violation.
+    Raises TrustPromotionBlockedError (a ValueError, code TRUST_PROMOTION_BLOCKED) on any violation.
     """
     is_human_actor = actor.strip().lower() in {"human", "owner", "lead", "user"}
 
     if tier == KnowledgeTier.TIER_1_OWNER_PRINCIPLE and trust_level != KnowledgeTrustLevel.HUMAN_APPROVED:
-        raise ValueError(
+        raise TrustPromotionBlockedError(
             "TRUST_PROMOTION_BLOCKED: Tier 1 (Owner Principle) requires trust_level='human_approved'."
         )
 
@@ -109,17 +111,17 @@ def validate_tier_trust_invariant(
         KnowledgeTrustLevel.HUMAN_APPROVED,
         KnowledgeTrustLevel.VERIFIED_EVIDENCE,
     }:
-        raise ValueError(
+        raise TrustPromotionBlockedError(
             "TRUST_PROMOTION_BLOCKED: Tier 2 (System Reality) requires 'human_approved' or 'verified_evidence'."
         )
 
     if tier == KnowledgeTier.TIER_3_INFERRED and trust_level != KnowledgeTrustLevel.INFERRED:
-        raise ValueError(
+        raise TrustPromotionBlockedError(
             "TRUST_PROMOTION_BLOCKED: Tier 3 (Inferred) must have trust_level='inferred'."
         )
 
     if tier == KnowledgeTier.TIER_4_EXTERNAL_REF and trust_level != KnowledgeTrustLevel.EXTERNAL:
-        raise ValueError(
+        raise TrustPromotionBlockedError(
             "TRUST_PROMOTION_BLOCKED: Tier 4 (External Ref) must have trust_level='external'."
         )
 
@@ -129,7 +131,7 @@ def validate_tier_trust_invariant(
         KnowledgeTier.TIER_2_SYSTEM_REALITY,
     }:
         if not is_human_actor:
-            raise ValueError(
+            raise TrustPromotionBlockedError(
                 "TRUST_PROMOTION_BLOCKED: Non-human actor cannot promote Tier 3/4 knowledge into Tier 1/2."
             )
 
@@ -138,7 +140,7 @@ def validate_tier_trust_invariant(
         KnowledgeTrustLevel.VERIFIED_EVIDENCE,
     }:
         if not is_human_actor:
-            raise ValueError(
+            raise TrustPromotionBlockedError(
                 "TRUST_PROMOTION_BLOCKED: Inferred knowledge cannot auto-promote without human approval."
             )
 

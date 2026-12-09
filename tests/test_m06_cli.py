@@ -15,9 +15,12 @@ from luna.capability import (
     validate_capability_id,
 )
 from luna.cli import app
-from luna.core.persistence import SessionStorage
 from luna.core.state import PipelineStatus, SessionState
-from luna.core.tickets import TicketManager, TicketStorage
+from luna.core.tickets import TicketManager
+from tests.storage_helpers import env_session_storage, env_ticket_storage
+
+# cũ → mới (task 24.2): cũ `SessionStorage()` / `TicketStorage()` tự đọc LUNA_STORAGE_DIR / LUNA_TICKETS_DIR;
+# mới lớp lõi không đọc môi trường, nên test lấy thư mục từ LunaSettings (tests/storage_helpers.py).
 
 runner = CliRunner()
 
@@ -76,12 +79,12 @@ def test_cli_sessions_list_and_delete_guards(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
     monkeypatch.setenv("LUNA_TICKETS_DIR", str(tmp_path / "tickets"))
 
-    storage = SessionStorage()
+    storage = env_session_storage()
     storage.save(SessionState(session_id="sess-done", title="Safe Delete", status=PipelineStatus.COMPLETED))
     storage.save(SessionState(session_id="sess-hitl", title="Pending Approval", status=PipelineStatus.HITL_PENDING))
     storage.save(SessionState(session_id="sess-open-cr", title="Has Open CR", status=PipelineStatus.RUNNING))
 
-    tm = TicketManager(storage=TicketStorage(), session_storage=storage)
+    tm = TicketManager(storage=env_ticket_storage(), session_storage=storage)
     tm.create_cr("Scope change", "New API field", session_id="sess-open-cr")
 
     # List sessions as JSON

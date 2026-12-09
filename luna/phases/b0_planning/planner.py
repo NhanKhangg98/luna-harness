@@ -1,9 +1,8 @@
 """Planning Engine Implementation."""
 
-
-from luna.adapters.llm.base import BaseLLMProvider
-from luna.adapters.llm.gemini import GeminiProvider
+from luna.core.errors import LLMProviderRequiredError
 from luna.core.events import EventBus
+from luna.core.ports.llm import BaseLLMProvider
 from luna.phases.b0_intake.models import IntakeAnalysisResult
 
 from .models import PlanningSpec
@@ -34,7 +33,13 @@ class PlanningEngine:
         llm: BaseLLMProvider | None = None,
         event_bus: EventBus | None = None,
     ) -> None:
-        self.llm = llm or GeminiProvider()
+        if llm is None:
+            # No silent GeminiProvider() default (Requirement 18.6, D24).
+            raise LLMProviderRequiredError(
+                "PlanningEngine needs an LLM provider; build one at the entry point and pass llm=...",
+                details={"component": "PlanningEngine"},
+            )
+        self.llm: BaseLLMProvider = llm
         self.event_bus = event_bus or EventBus()
 
     async def plan(

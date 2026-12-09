@@ -208,7 +208,7 @@ async def test_m02_delivery_manager_removes_dead_breaker_and_implicit_cwd_test_h
     assert not hasattr(dm, "breaker_agent")
 
     session = await dm.run_isolated({"requirement": "Demo requirement"}, session_id="w4a-no-cwd-hash")
-    assert "baseline_test_suite_hash" not in session.artifacts
+    assert session.artifacts.baseline_test_suite_hash is None
 
 
 def test_m03_cli_session_attachment_and_verify_tests_tamper_detection(tmp_path: Path, monkeypatch):
@@ -236,14 +236,30 @@ def test_m03_cli_session_attachment_and_verify_tests_tamper_detection(tmp_path: 
     assert res_attach.exit_code == 0
     updated = storage.get("valid-sess-01")
     assert updated is not None
-    assert "breaker_report" in updated.artifacts
-    assert updated.artifacts["breaker_report"]["verdict"] == "PASS"
+    assert updated.artifacts.breaker_report is not None
+    assert updated.artifacts.breaker_report["verdict"] == "PASS"
 
     # 4. Standalone `luna verify-tests snapshot` + `verify` + tamper detection (Q-07)
     test_suite_dir = tmp_path / "target_tests"
     test_suite_dir.mkdir()
     sample_test = test_suite_dir / "test_math.py"
     sample_test.write_text("def test_ok():\n    assert 1 + 1 == 2\n", encoding="utf-8")
+
+    # cũ -> mới (task 9.2): cũ `verify-tests snapshot` không cần khoá, exit 0; mới không có khoá thì
+    # exit khác 0 và không ghi Baseline; snapshot dùng khoá từ fixture mới exit 0. Phần verify và
+    # phát hiện sửa tệp bên dưới giữ nguyên.
+    from luna.adapters.approval import wiring
+    from tests.approval_fakes import HmacFakeApprover
+    from tests.cli_fakes import patch_verify_tests_signer
+
+    monkeypatch.setattr(wiring, "make_approver", lambda workspace=None: HmacFakeApprover(unavailable=True))
+    res_no_key = runner.invoke(
+        app,
+        ["verify-tests", "snapshot", str(test_suite_dir), "--session-id", "valid-sess-01"],
+    )
+    assert res_no_key.exit_code != 0
+    assert storage.get("valid-sess-01").artifacts.baseline_test_suite_hash is None
+    patch_verify_tests_signer(monkeypatch, tmp_path)
 
     res_snap = runner.invoke(
         app,

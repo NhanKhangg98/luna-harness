@@ -1,11 +1,11 @@
 # 🏛️ LUNA-HARNESS — Tài Liệu Kiến Trúc Tổng Thể
 
-> **Mã Kiến Trúc:** `LUNA-ARCH-V3` (Đồng bộ thực tế mã nguồn `v0.3.0`)  
+> **Mã Kiến Trúc:** `LUNA-ARCH-V3` (Đồng bộ thực tế mã nguồn `v0.5.0`)  
 > **Nguyên Tắc Cốt Lõi:** Hexagonal Architecture (Ports & Adapters) · Event-Driven · Computational Determinism · Fail-Closed Infrastructure
 
 ---
 
-## 1. Bức Tranh Tổng Thể 4 Tầng (Thực Tế Mã Nguồn `v0.3.0`)
+## 1. Bức Tranh Tổng Thể 4 Tầng (`v0.3.0`; thành phần thêm ở `v0.4.0` xem mục 2.6)
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -17,7 +17,7 @@
 │  • Bounded Rework & Circuit Breaker (`luna/core/rework.py`, max=2)     │
 │  • Typed Event Bus (`luna/core/events.py`, bounded history, fault-iso) │
 │  • Atomic Persistence (`filelock` + `os.replace`, chống traversal)     │
-│  • Adapters: Typer CLI (`--json` + Rich) & MCP Server (`stdio`, 7 tool)│
+│  • Adapters: Typer CLI (`--json` + Rich) & MCP Server (`stdio`, 8 tool)│
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │
 ┌───────────────────────────────────▼────────────────────────────────────┐
@@ -58,7 +58,7 @@
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-> **Ghi chú minh bạch về các pha chưa xây trong `v0.3.0`:**
+> **Ghi chú minh bạch về các pha chưa xây (vẫn đúng ở `v0.4.0`):**
 > Các pha `b3_design`, `b5_build` (Builder Agent sinh code tự động), `b6_verify`, `b7_release` hiện mới là trạng thái enum định hướng trong `PhaseName`. Định vị `v0.3.0` tập trung làm **lớp Governance + Verification + Bounded Rework + Ticket/Task Control Plane** cắm vào Antigravity / Claude Code / Cursor / AWS AI-DLC qua CLI (`--json`) và MCP (`stdio`).
 
 ---
@@ -83,16 +83,37 @@ Mọi hành động trong Harness đều phát sự kiện kiểu mạnh (Pydant
 - Tương lai chuyển sang server nội bộ (vLLM / Ollama on-premise) chỉ bằng đổi biến môi trường sang `OpenAICompatibleProvider` mà không sửa code nghiệp vụ.
 
 
+### 2.6. Thành Phần Thêm Ở `v0.4.0` (Remediation Đợt A–D)
+Sơ đồ ở mục 1 vẽ `v0.3.0`. Các thành phần dưới đây được thêm hoặc đổi ở `v0.4.0`; lý do và bằng chứng từng mục ở [REMEDIATION-REVIEW.md](REMEDIATION-REVIEW.md).
+- **Duyệt Type-1:** `ApprovalGuard` (`luna/core/security/approval_guard.py`) là cổng duy nhất cho mọi đường duyệt Type-1 (CLI `approve`, `cr approve`, `run -i`; MCP luôn bị từ chối). Guard chỉ kiểm chữ ký qua `Approver` port (`luna/core/ports/approver.py`); adapter mặc định `SigningKeyApprover` (`luna/adapters/approval/signing_key.py`): khoá Ed25519 bọc bằng passphrase gõ trên console, hoặc Presigned_Approval_Token cho CI. Baseline của `luna verify-tests` được ký bằng cùng cơ chế.
+- **Tầng ứng dụng:** `luna/application/` (`GovernanceService`, `IntakeService`, `VerificationService`, `container.py` dựng kho một lần). CLI và MCP gọi cùng lớp này, nên một thao tác cho cùng kết quả ở hai kênh.
+- **Cấu hình:** `LunaSettings` (`luna/settings.py`) khai báo mọi biến môi trường, nạp một lần ở điểm khởi tạo và truyền xuống; `luna/core` không đọc env.
+- **Port model:** `BaseLLMProvider` ở `luna/core/ports/llm.py`. Ba import contract (import-linter, chạy trong CI): `luna.core` không import package luna nào; `phases`/`agents` không import `adapters`; `adapters` không import `agents`.
+- **Session_State:** model có kiểu (`luna/core/session_models.py`), `schema_version` + bảng migration (`luna/core/session_migrations.py`), `revision` cho so-rồi-ghi (`CONCURRENT_MODIFICATION`). Mỗi lần `SessionStorage.save` ghi event `SESSION_STATE_CHANGED` vào Event_Log (sink bắt buộc).
+- **Lỗi:** mọi lỗi miền là lớp con của `LunaError` (`luna/core/errors.py`) với mã ổn định ([ERRORS.md](ERRORS.md)); CLI có một điểm bắt lỗi chung (`luna/adapters/cli/errors.py`), MCP dùng cùng quy tắc.
+- **Đầu ra cho máy:** mọi lệnh có `--json` in từ một model (`luna/adapters/cli/output_models.py`); `luna schema` công bố JSON Schema ở `schemas/` (kể cả Session_State).
+- **Đầu ra cho người:** chữ trên terminal tiếng Việt dựng từ mã lỗi và `details` (`luna/adapters/cli/messages.py`); log, exception, mã lỗi, khoá JSON tiếng Anh.
+- **Registry capability:** `SecurityScanner` chạy đủ luật và ngưỡng của `SASTScanner` (`luna break`), cộng kiểm eval/exec và giấy phép.
+- **Tích hợp IDE:** `ide-assets/` (hook Claude Code/Kiro qua `hooks/luna_gate.py`, `mcp.json` cho Claude Code/Kiro/Cursor).
+
+### 2.7. Thành Phần Thêm Ở `v0.5.0` (ai quyết một thay đổi là Type-1)
+- **Phân loại CR:** hạ một CR từ Type-1 xuống Type-2 đi qua `ApprovalGuard` với mục đích chữ ký `classify` (`TicketManager._authorize_classification`); chữ ký gắn mã CR nên một CR không tạo được ở Type-2. MCP không có credential nên không hạ được. CR gắn với phiên có kế hoạch Type-1 không hạ được kể cả có chữ ký (`REASON_CR_DOOR_BELOW_SESSION`), và việc này được kiểm trước khi hỏi guard.
+- **Phân loại kế hoạch:** `classify_decision_door` hợp các danh sách do model điền với tín hiệu tất định ở `luna/phases/b0_planning/door_signals.py` (task lớp `db`/`api`, từ khoá Auth/schema/hợp đồng công khai, kế hoạch quá mỏng). Các tín hiệu chỉ nâng cửa lên Type-1; từ khoá làm đường vòng tốn công hơn chứ không chặn tuyệt đối.
 ### 2.4. Sự Thật Mã Nguồn Đồng Bộ Tự Động (Doc-Sync)
 - **Phiên bản:**
 <!-- LUNA:SYNC:START id=version -->
-`v0.3.0`
+`v0.5.0`
 <!-- LUNA:SYNC:END id=version -->
 - **Danh sách `EventType` (`luna/core/events.py`):**
 <!-- LUNA:SYNC:START id=event-types -->
-`gate_evaluated`, `hitl_requested`, `hitl_resolved`, `kb_drift_detected`, `kb_proposal_created`, `kb_unit_upserted`, `mcp_tool_invoked`, `phase_completed`, `phase_started`, `task_completed`, `task_failed`, `task_started`, `task_tracker_updated`, `telemetry_recorded`, `ticket_created`, `ticket_transitioned`
+`approval_denied`, `gate_evaluated`, `hitl_requested`, `hitl_resolved`, `kb_drift_detected`, `kb_proposal_created`, `kb_query_failed`, `kb_unit_upserted`, `mcp_tool_invoked`, `phase_completed`, `phase_started`, `session_state_changed`, `task_completed`, `task_failed`, `task_started`, `task_tracker_updated`, `telemetry_recorded`, `ticket_created`, `ticket_transitioned`
 <!-- LUNA:SYNC:END id=event-types -->
 - **Modules (`luna/`):**
 <!-- LUNA:SYNC:START id=modules -->
-`luna/adapters`, `luna/agents`, `luna/capability`, `luna/core`, `luna/execution`, `luna/flywheel`, `luna/phases`
+`luna/adapters`, `luna/agents`, `luna/application`, `luna/capability`, `luna/core`, `luna/execution`, `luna/flywheel`, `luna/phases`
 <!-- LUNA:SYNC:END id=modules -->
+
+### 2.5. Ranh Giới Của Phần Tất Định (Nói Đúng Hiện Trạng)
+- **B0 Intake:** LLM tạo điểm thô cho từng chiều cùng `captured` và `gaps`. Python (`_compute_deterministic_gate` trong `luna/phases/b0_intake/analyzer.py`) cap điểm khai khống, nhân trọng số của 6 chiều và suy ra verdict `PASS / WARN / FAIL`. LLM không tính điểm tổng và không quyết verdict.
+- **Sandbox:** `HardenedLocalRuntime` cô lập mức tiến trình: lọc biến môi trường theo allowlist và kill tree; không giới hạn filesystem và mạng. `DockerSandboxRuntime` chưa được kiểm chứng chạy thật (xem `DOCKER-LIVE-01` ở Backlog).
+- **`luna break`:** bộ 11 rule so khớp mẫu (regex và duyệt AST) lấy từ `SASTScanner.RULE_CATALOG`; không phải trình phân tích luồng dữ liệu.

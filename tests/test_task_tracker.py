@@ -10,10 +10,15 @@ import pytest
 from typer.testing import CliRunner
 
 from luna.cli import app
+from luna.core.errors import ConcurrentModificationError
 from luna.core.events import EventBus, EventType
 from luna.core.persistence import SessionStorage
 from luna.core.state import SessionState
 from luna.core.tasks import TaskStatus, TaskTracker, validate_task_id
+from tests.storage_helpers import env_session_storage
+
+# cũ → mới (task 24.2): cũ `SessionStorage()` / `TicketStorage()` tự đọc LUNA_STORAGE_DIR / LUNA_TICKETS_DIR;
+# mới lớp lõi không đọc môi trường, nên test lấy thư mục từ LunaSettings (tests/storage_helpers.py).
 
 runner = CliRunner()
 
@@ -177,9 +182,20 @@ def test_concurrent_atomic_session_saves_remain_valid_json(tmp_path: Path) -> No
     session = SessionState(session_id="concurrent-sess", title="Atomic Write Test")
     storage.save(session)
 
+    # cũ -> mới (task 7.4): cũ mỗi luồng lưu một đối tượng mới cùng id (ghi đè mù, revision 0);
+    # mới mỗi luồng nạp lại rồi ghi, gặp CONCURRENT_MODIFICATION thì nạp lại và thử lại. Vẫn kiểm
+    # tệp luôn là JSON hợp lệ, thêm kiểm không lần ghi nào bị mất (revision = 1 + 20).
     def _writer(i: int) -> None:
-        s = SessionState(session_id="concurrent-sess", title=f"Update {i}", spec_version=f"1.{i}")
-        storage.save(s)
+        while True:
+            s = storage.get("concurrent-sess")
+            assert s is not None
+            s.title = f"Update {i}"
+            s.spec_version = f"1.{i}"
+            try:
+                storage.save(s)
+                return
+            except ConcurrentModificationError:
+                continue
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         list(pool.map(_writer, range(20)))
@@ -187,13 +203,14 @@ def test_concurrent_atomic_session_saves_remain_valid_json(tmp_path: Path) -> No
     loaded = storage.get("concurrent-sess")
     assert loaded is not None
     assert loaded.title.startswith("Update ")
+    assert loaded.revision == 21
 
 
 def test_cli_task_workflow_with_json_and_show(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LUNA_STORAGE_DIR", str(tmp_path / "sessions"))
     monkeypatch.setenv("LUNA_TICKETS_DIR", str(tmp_path / "tickets"))
 
-    storage = SessionStorage()
+    storage = env_session_storage()
     storage.save(SessionState(session_id="cli-task-01", title="CLI Task Demo"))
 
     r_add1 = runner.invoke(

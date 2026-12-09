@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "luna": {
+      "command": "luna",
+      "args": [
+        "mcp",
+        "serve",
+        "--workspace",
+        "."
+      ]
+    }
+  }
+}

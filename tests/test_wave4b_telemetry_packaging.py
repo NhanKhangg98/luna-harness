@@ -205,6 +205,7 @@ def test_m05_packaging_build_system_and_version_sync():
     assert "build-system" in data
     assert data["build-system"]["build-backend"] == "setuptools.build_meta"
     assert data["project"]["version"] == luna.__version__
-    assert luna.__version__ == "0.3.0"
+    # cũ -> mới (release 0.5.0, 2026-12-09): cũ "0.4.0"; mới "0.5.0"
+    assert luna.__version__ == "0.5.0"
     assert data["project"]["requires-python"] == ">=3.11"
     assert "mcp" in data["project"]["optional-dependencies"]

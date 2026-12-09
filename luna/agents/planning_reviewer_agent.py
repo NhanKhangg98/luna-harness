@@ -3,8 +3,9 @@
 
 from pydantic import BaseModel, Field
 
-from luna.adapters.llm.base import BaseLLMProvider
+from luna.core.errors import InternalStateError
 from luna.core.events import EventBus, GateEvaluatedEvent
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.watchdog import WatchdogTimer
 from luna.phases.b0_planning.models import PlanningSpec
 
@@ -82,6 +83,11 @@ class PlanningReviewerAgent(BaseAgent):
             parts.append(f"--- PRIOR ARCHITECTURE CRITIQUE HISTORY ---\n{prior_debate}\n--- END HISTORY ---\n")
         prompt = "\n".join(parts)
 
+        if self.llm is None:
+            raise InternalStateError(
+                "PlanningReviewerAgent has no LLM provider",
+                details={"agent": self.name},
+            )
         verdict = await self.llm.generate_structured(
             prompt=prompt,
             schema=PlanningReviewVerdict,

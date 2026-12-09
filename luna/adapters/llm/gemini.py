@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 import time
 from typing import Any, ClassVar, TypeVar
 
@@ -10,9 +9,10 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from luna.core.events import EventBus, TelemetryRecordedEvent
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.security.dlp import ZeroTrustDLP
-
-from .base import BaseLLMProvider
+from luna.settings import LunaSettings, reveal
+from luna.settings_context import current as current_settings
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -53,13 +53,17 @@ class GeminiProvider(BaseLLMProvider):
         event_bus: EventBus | None = None,
         session_id: str = "global",
         client: httpx.AsyncClient | None = None,
+        settings: LunaSettings | None = None,
     ) -> None:
-        self.api_key = api_key or os.getenv("GEMINI_API_KEY", "")
-        self.model = model or os.getenv("GEMINI_MODEL", "gemini-4-neon")
+        # Environment values come from Luna_Settings (Requirement 19.2); an explicit argument wins.
+        # Settings are built only when an argument is missing, so a fully explicit provider needs no environment.
+        env = (settings or current_settings()) if not (api_key and model and thinking_level) else None
+        self.api_key: str = api_key or (reveal(env.gemini_api_key) if env else "")
+        self.model: str = model or (env.gemini_model if env else "gemini-4-neon")
         self.base_url = base_url.rstrip("/")
         self.dlp = dlp or ZeroTrustDLP()
         self.max_retries = max(0, max_retries)
-        raw_thinking = thinking_level or os.getenv("GEMINI_THINKING_LEVEL", "")
+        raw_thinking = thinking_level or ((env.gemini_thinking_level or "") if env else "")
         self.thinking_level = raw_thinking.strip().lower() or None
         if self.thinking_level and self.thinking_level not in self.VALID_THINKING_LEVELS:
             raise ValueError(
@@ -200,7 +204,7 @@ class GeminiProvider(BaseLLMProvider):
             )
             await self._event_bus.publish(event)
 
-    async def _post_with_retry(self, url: str, payload: dict[str, object], timeout: float) -> dict:
+    async def _post_with_retry(self, url: str, payload: dict[str, object], timeout: float) -> dict:  # noqa: ASYNC109  # forwarded to httpx; not an asyncio deadline
         """Executes POST request with bounded backoff on 5xx and short Retry-After 429s."""
         last_err: Exception | None = None
         client = self._get_client()
@@ -262,7 +266,7 @@ class GeminiProvider(BaseLLMProvider):
 
         contents.append({"role": "user", "parts": [{"text": clean_prompt}]})
 
-        payload = {
+        payload: dict[str, object] = {
             "contents": contents,
             "generationConfig": self._build_generation_config(
                 temperature=temperature,
@@ -310,7 +314,7 @@ class GeminiProvider(BaseLLMProvider):
             {"role": "user", "parts": [{"text": f"SYSTEM INSTRUCTION:\n{augmented_system}\n\nUSER PROMPT:\n{clean_prompt}"}]}
         ]
 
-        payload = {
+        payload: dict[str, object] = {
             "contents": contents,
             "generationConfig": self._build_generation_config(
                 temperature=temperature,

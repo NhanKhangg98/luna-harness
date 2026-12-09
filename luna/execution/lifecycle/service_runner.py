@@ -32,6 +32,11 @@ class ServiceRunner:
         return self.runtime.mode_name
 
     @property
+    def dropped_env_names(self) -> list[str]:
+        """Names the sandbox removed from extra env (Requirement 9.2); never values."""
+        return list(getattr(self.runtime, "dropped_env_names", []) or [])
+
+    @property
     def server_logs(self) -> list[str]:
         """Returns collected stdout and stderr output lines."""
         return self.runtime.server_logs

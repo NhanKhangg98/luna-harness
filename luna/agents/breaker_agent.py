@@ -12,9 +12,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from luna.adapters.llm.base import BaseLLMProvider
-from luna.adapters.llm.tiering import AgentRole, ModelTierRegistry
 from luna.core.events import EventBus, GateEvaluatedEvent
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.security.test_integrity import TestIntegrityGuard
 from luna.core.watchdog import WatchdogTimer
 from luna.phases.b5_breaker.fuzzer import ErgonomicFuzzer
@@ -34,13 +33,15 @@ class BreakerAgent(BaseAgent):
         watchdog: WatchdogTimer | None = None,
         pass_threshold: float = 3.5,
     ) -> None:
-        resolved_llm = llm or ModelTierRegistry.get_provider_for_role(AgentRole.BREAKER)
+        # The breaker pipeline (integrity, SAST, fuzzing, scoring) is deterministic and never
+        # calls a model, so no provider is required (D24 removes the tier-registry default).
         super().__init__(
             name="BreakerAgent",
             role="Lead Adversarial QA Breaker & Security Auditor",
-            llm=resolved_llm,
+            llm=llm,
             event_bus=event_bus,
             watchdog=watchdog,
+            require_llm=False,
         )
         self.pass_threshold = pass_threshold
 

@@ -110,6 +110,17 @@ def _unit_to_hit(unit: KnowledgeUnit, *, score: float, dlp: ZeroTrustDLP) -> KBS
     )
 
 
+def _revisit_alert(hit: KBSearchHit) -> dict[str, str]:
+    """A revisit alert carries the trust level of its unit, so a reader of the pack can tell a principle
+    from an inferred note or an external reference (BL-05)."""
+    return {
+        "unit_id": hit.id,
+        "title": hit.title,
+        "revisit_when": hit.revisit_when,
+        "trust_level": hit.trust_level,
+    }
+
+
 def _hit_token_cost(hit: KBSearchHit) -> int:
     combined = " ".join(
         [
@@ -124,7 +135,7 @@ def _hit_token_cost(hit: KBSearchHit) -> int:
     return estimate_tokens(combined) + 12
 
 
-def build_context_pack(
+def build_context_pack(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
     store: BaseKBStore,
     request: KBSearchRequest,
     *,
@@ -178,7 +189,7 @@ def build_context_pack(
             seen_ids.add(unit.id)
             used_tokens += cost
             if hit.revisit_when:
-                revisit_alerts.append({"unit_id": hit.id, "title": hit.title, "revisit_when": hit.revisit_when})
+                revisit_alerts.append(_revisit_alert(hit))
 
     # 2. Contextual BM25 Search across requested tiers (SQL hard-filtered on valid_to IS NULL)
     scored_candidates: list[tuple[float, KnowledgeUnit]] = []
@@ -225,7 +236,7 @@ def build_context_pack(
         packed_search_hits += 1
 
         if hit.revisit_when:
-            revisit_alerts.append({"unit_id": hit.id, "title": hit.title, "revisit_when": hit.revisit_when})
+            revisit_alerts.append(_revisit_alert(hit))
         if unit.status == KnowledgeStatus.STALE:
             stale_warnings.append(
                 {

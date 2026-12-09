@@ -1,0 +1,121 @@
+{
+  "session_id": "v030-eval-warn",
+  "title": "Hoàn tiền VietQR",
+  "status": "running",
+  "current_phase": "b0_intake",
+  "trust_level": "self_evaluated",
+  "ticket_id": null,
+  "parent_session_id": null,
+  "superseded_by": null,
+  "supersede_reason": "",
+  "is_synthetic": false,
+  "created_at": "2026-12-05T11:50:36.923536Z",
+  "updated_at": "2026-12-05T11:50:36.936045Z",
+  "completed_phases": [],
+  "artifacts": {
+    "intake_analysis": {
+      "topic": "Hoàn tiền VietQR",
+      "dimensions": [
+        {
+          "dimension_key": "scope_context",
+          "dimension_name": "scope_context",
+          "score": 3.0,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": [
+            "Thiếu SLA"
+          ]
+        },
+        {
+          "dimension_key": "business_flow",
+          "dimension_name": "business_flow",
+          "score": 3.0,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": [
+            "Thiếu SLA"
+          ]
+        },
+        {
+          "dimension_key": "data_validation",
+          "dimension_name": "data_validation",
+          "score": 3.0,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": [
+            "Thiếu SLA"
+          ]
+        },
+        {
+          "dimension_key": "integration_api",
+          "dimension_name": "integration_api",
+          "score": 3.0,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": [
+            "Thiếu SLA"
+          ]
+        },
+        {
+          "dimension_key": "security_nfr",
+          "dimension_name": "security_nfr",
+          "score": 3.0,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": [
+            "Thiếu SLA"
+          ]
+        },
+        {
+          "dimension_key": "ui_behavior",
+          "dimension_name": "ui_behavior",
+          "score": 3.0,
+          "captured": [
+            "Đã nêu luồng hoàn tiền"
+          ],
+          "gaps": [
+            "Thiếu SLA"
+          ]
+        }
+      ],
+      "weighted_score": 3.0,
+      "verdict": "WARN",
+      "follow_up_questions": [],
+      "next_steps": [
+        "Tiếp"
+      ]
+    }
+  },
+  "gate_results": {
+    "Readiness_Gate_6Dim": {
+      "score": 3.0,
+      "verdict": "WARN",
+      "threshold": 3.5,
+      "trust_level": "self_evaluated",
+      "verified": false
+    }
+  },
+  "rework_history": [],
+  "pending_checkpoint": null,
+  "human_feedback_history": [],
+  "spec_version": "1.0",
+  "task_executions": {},
+  "audit_log": [
+    {
+      "timestamp": "2026-12-05T11:50:36.936035+00:00",
+      "actor": "NativeScaffold",
+      "action": "B0_EVALUATED_DETERMINISTICALLY",
+      "details": {
+        "verdict": "WARN",
+        "score": 3.0,
+        "trust_level": "self_evaluated",
+        "verified": false
+      }
+    }
+  ]
+}

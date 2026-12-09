@@ -1,0 +1,121 @@
+{
+  "thresholds": {
+    "C901": 15,
+    "PLR0912": 12,
+    "PLR0915": 50
+  },
+  "functions": [
+    {
+      "file": "luna/adapters/mcp/server.py",
+      "function": "LunaMCPService.ticket_manage",
+      "complexity": 21,
+      "branches": 20,
+      "statements": 60
+    },
+    {
+      "file": "luna/agents/delivery_manager.py",
+      "function": "DeliveryManager.execute",
+      "complexity": 21,
+      "branches": 22,
+      "statements": 90
+    },
+    {
+      "file": "luna/capability/audit/security_scanner.py",
+      "function": "SecurityScanner.scan_code",
+      "complexity": 15,
+      "branches": 14,
+      "statements": null
+    },
+    {
+      "file": "luna/cli.py",
+      "function": "doctor",
+      "complexity": 9,
+      "branches": null,
+      "statements": 59
+    },
+    {
+      "file": "luna/cli.py",
+      "function": "evaluate",
+      "complexity": 13,
+      "branches": null,
+      "statements": 65
+    },
+    {
+      "file": "luna/cli.py",
+      "function": "sessions",
+      "complexity": 13,
+      "branches": 17,
+      "statements": null
+    },
+    {
+      "file": "luna/cli.py",
+      "function": "show",
+      "complexity": 21,
+      "branches": 22,
+      "statements": 68
+    },
+    {
+      "file": "luna/cli.py",
+      "function": "test_live_command",
+      "complexity": 12,
+      "branches": null,
+      "statements": 84
+    },
+    {
+      "file": "luna/cli.py",
+      "function": "verify_tests_command",
+      "complexity": 14,
+      "branches": 14,
+      "statements": 58
+    },
+    {
+      "file": "luna/core/docsync/facts.py",
+      "function": "extract_cli_commands",
+      "complexity": 18,
+      "branches": 18,
+      "statements": null
+    },
+    {
+      "file": "luna/core/kb/retrieval.py",
+      "function": "build_context_pack",
+      "complexity": 17,
+      "branches": 17,
+      "statements": 62
+    },
+    {
+      "file": "luna/core/tickets.py",
+      "function": "TicketManager.bind_session",
+      "complexity": 15,
+      "branches": 14,
+      "statements": null
+    },
+    {
+      "file": "luna/execution/dispatcher.py",
+      "function": "LiveHTTPDispatcher.execute_scenario",
+      "complexity": 15,
+      "branches": 16,
+      "statements": null
+    },
+    {
+      "file": "luna/flywheel/harvester.py",
+      "function": "GoldenDataHarvester.is_session_golden",
+      "complexity": 22,
+      "branches": 21,
+      "statements": null
+    },
+    {
+      "file": "luna/phases/b0_planning/models.py",
+      "function": "PlanningSpec.to_markdown",
+      "complexity": 15,
+      "branches": 16,
+      "statements": null
+    },
+    {
+      "file": "luna/phases/b5_breaker/sast.py",
+      "function": "SASTScanner.scan_source",
+      "complexity": 21,
+      "branches": 20,
+      "statements": null
+    }
+  ]
+}

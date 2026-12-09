@@ -93,7 +93,7 @@ Gate 1: B0 Intake ──► 🛑 HITL ──► Gate 2: B0 Planning / Technical 
    - Classify the decision door:
      - **Type-1 One-Way Door** (schema changes, public API/CLI contracts, security boundaries, breaking defaults): **HARD STOP at `HITL_PENDING`**. Do NOT call `edit_file` / `write_file` on source code until the Owner/Lead explicitly replies `approve` (or edits the plan).
      - **Type-2 Two-Way Door** (isolated internal refactor with zero contract change): may proceed only after stating the plan clearly.
-   - **CLI Privilege Rule (CR-002 / A-01):** AI Agents MUST NEVER self-approve Type-1 CRs (`luna cr approve`). Non-interactive CLI blocks Type-1 approval by default (`HUMAN_APPROVAL_REQUIRED`); only record `--human-signoff "<owner ref>"` AFTER the Owner explicitly approves in the conversation.
+   - **CLI Privilege Rule (CR-002 / A-01):** AI Agents MUST NEVER self-approve Type-1 CRs (`luna cr approve`) or Type-1 sessions (`luna approve`). Type-1 approval requires a cryptographic Ed25519 signature via `ApprovalGuard` (passphrase typed on console or `--approval-token` presigned by the Owner via `luna approver presign`); MCP always denies Type-1 approvals (`ENTRY_POINT_FORBIDDEN`), and `--actor`/`--human-signoff` are self-declared audit fields only. Lowering a CR from Type-1 to Type-2 (`luna cr assess <id> --door type_2`) needs the approver's credential too (passphrase, or `--approval-token` from `luna approver presign classify <id>`); a CR cannot be created as Type-2, and MCP can never lower a door.
 4. **Gate 4 — Wave-Based Build, Decompose & Adversarial Verification (`🛑 per Wave`):**
    - Initialize `PlanTask` DAG (`luna task init`) only on verified/approved sessions (infrastructure blocks `SELF_EVALUATED`, `HITL_PENDING`, `FAILED`, `CANCELLED`, `SUPERSEDED`).
    - Execute **one Wave at a time**.
@@ -112,4 +112,4 @@ Gate 1: B0 Intake ──► 🛑 HITL ──► Gate 2: B0 Planning / Technical 
 ## 4. Multi-Agent Pipeline, Governance CLI & MCP Server
 - Use `python -m luna.cli run "<requirement>"` to let `DeliveryManager` orchestrate Intake → Blind Review → Planning → Architecture Review with Bounded Rework & HITL checkpoints.
 - Track tasks and tickets with machine-readable output: `luna task`, `luna cr`, `luna bug` (all support `--json`) and `luna show <session_id> [--debate] [--json]`.
-- Connect IDE Agents directly over MCP `stdio` (requires `pip install "luna-harness[mcp]"`): `python -m luna.cli mcp serve --workspace .` (7 governance/verification tools, `workspace_root` confined, Type-1 CR approval blocked for AI).
+- Connect IDE Agents directly over MCP `stdio` (requires `pip install "luna-harness[mcp]"`): `python -m luna.cli mcp serve --workspace .` (8 governance/verification tools, `workspace_root` confined, Type-1 CR approval blocked for AI).

@@ -1,0 +1,192 @@
+{
+  "$defs": {
+    "DocsCheckOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "drifts": {
+          "items": {
+            "$ref": "#/$defs/DriftItem"
+          },
+          "title": "Drifts",
+          "type": "array"
+        },
+        "facts_hash": {
+          "title": "Facts Hash",
+          "type": "string"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "status",
+        "facts_hash"
+      ],
+      "title": "DocsCheckOutput",
+      "type": "object"
+    },
+    "DocsErrorOutput": {
+      "additionalProperties": false,
+      "description": "`luna docs check|sync|manifest` on a configuration error (exit 2); a shape of its own since CR-001.",
+      "properties": {
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "drifts": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Drifts",
+          "type": "array"
+        },
+        "error_kind": {
+          "title": "Error Kind",
+          "type": "string"
+        },
+        "status": {
+          "const": "error",
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "error_kind",
+        "detail",
+        "drifts"
+      ],
+      "title": "DocsErrorOutput",
+      "type": "object"
+    },
+    "DriftItem": {
+      "additionalProperties": false,
+      "properties": {
+        "actual": {
+          "title": "Actual",
+          "type": "string"
+        },
+        "expected": {
+          "title": "Expected",
+          "type": "string"
+        },
+        "file": {
+          "title": "File",
+          "type": "string"
+        },
+        "kind": {
+          "description": "content_mismatch | unknown_marker",
+          "title": "Kind",
+          "type": "string"
+        },
+        "line": {
+          "title": "Line",
+          "type": "integer"
+        },
+        "marker_id": {
+          "title": "Marker Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "line",
+        "marker_id",
+        "kind",
+        "expected",
+        "actual"
+      ],
+      "title": "DriftItem",
+      "type": "object"
+    },
+    "ErrorEnvelope": {
+      "additionalProperties": false,
+      "description": "`{\"ok\": false, \"error\": {...}}`: every failed command with `--json`, including the shared error boundary.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorObject"
+        },
+        "ok": {
+          "const": false,
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "error"
+      ],
+      "title": "ErrorEnvelope",
+      "type": "object"
+    },
+    "ErrorObject": {
+      "additionalProperties": false,
+      "description": "The error of a failed command: a stable code (docs/ERRORS.md), a message and optional details.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorObject",
+      "type": "object"
+    }
+  },
+  "$id": "luna/cli/docs-check.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/DocsCheckOutput"
+    },
+    {
+      "$ref": "#/$defs/DocsErrorOutput"
+    },
+    {
+      "$ref": "#/$defs/ErrorEnvelope"
+    }
+  ],
+  "title": "luna docs check --json",
+  "x-luna-schema-version": 1
+}

@@ -1,0 +1,356 @@
+{
+  "session_id": "v030-run-demo",
+  "title": "Xây API thanh toán VietQR: tạo đơn, xác nhận webho",
+  "status": "running",
+  "current_phase": "b0_planning",
+  "trust_level": "blind_reviewed",
+  "ticket_id": null,
+  "parent_session_id": null,
+  "superseded_by": null,
+  "supersede_reason": "",
+  "is_synthetic": true,
+  "created_at": "2026-12-05T11:48:41.599419Z",
+  "updated_at": "2026-12-05T11:48:54.267027Z",
+  "completed_phases": [
+    "b0_intake",
+    "b0_planning"
+  ],
+  "artifacts": {
+    "requirement": "Xây API thanh toán VietQR: tạo đơn, xác nhận webhook, hoàn tiền một phần, lưu lịch sử giao dịch",
+    "synthetic": true,
+    "model_diversity": {
+      "intake_vs_reviewer": {
+        "producer": "AntigravityNativeProvider:antigravity-native-demo",
+        "reviewer": "AntigravityNativeProvider:antigravity-native-demo",
+        "diversity_level": "same_model_self_review",
+        "is_same_model": true,
+        "warning": "Cảnh báo Q-05: Producer và Reviewer đang dùng chung model (antigravity-native-demo). Nguy cơ tự thiên vị (self-preference bias). Hãy bật paid tier hoặc cấu hình LUNA_REVIEWER_PROVIDER khác."
+      },
+      "planning_vs_reviewer": {
+        "producer": "AntigravityNativeProvider:antigravity-native-demo",
+        "reviewer": "AntigravityNativeProvider:antigravity-native-demo",
+        "diversity_level": "same_model_self_review",
+        "is_same_model": true,
+        "warning": "Cảnh báo Q-05: Producer và Reviewer đang dùng chung model (antigravity-native-demo). Nguy cơ tự thiên vị (self-preference bias). Hãy bật paid tier hoặc cấu hình LUNA_REVIEWER_PROVIDER khác."
+      }
+    },
+    "intake_analysis": {
+      "topic": "[SYNTHETIC DEMO] VietQR Dynamic Payment Gateway",
+      "dimensions": [
+        {
+          "dimension_key": "scope_context",
+          "dimension_name": "Scope & Context",
+          "score": 4.5,
+          "captured": [
+            "[DEMO] E-Commerce",
+            "[DEMO] VietQR"
+          ],
+          "gaps": []
+        },
+        {
+          "dimension_key": "business_flow",
+          "dimension_name": "Business Flow",
+          "score": 4.2,
+          "captured": [
+            "[DEMO] Payment generation",
+            "[DEMO] Webhook verification"
+          ],
+          "gaps": []
+        },
+        {
+          "dimension_key": "data_validation",
+          "dimension_name": "Data & Validation",
+          "score": 4.5,
+          "captured": [
+            "[DEMO] Amount boundaries",
+            "[DEMO] HMAC-SHA256"
+          ],
+          "gaps": []
+        },
+        {
+          "dimension_key": "integration_api",
+          "dimension_name": "Integration & API",
+          "score": 4.0,
+          "captured": [
+            "[DEMO] Banking Webhook API"
+          ],
+          "gaps": []
+        },
+        {
+          "dimension_key": "security_nfr",
+          "dimension_name": "Security & NFR",
+          "score": 4.5,
+          "captured": [
+            "[DEMO] Zero PII leak",
+            "[DEMO] Idempotency"
+          ],
+          "gaps": []
+        },
+        {
+          "dimension_key": "ui_behavior",
+          "dimension_name": "UI Behavior",
+          "score": 4.0,
+          "captured": [
+            "[DEMO] QR code display"
+          ],
+          "gaps": []
+        }
+      ],
+      "weighted_score": 4.29,
+      "verdict": "PASS",
+      "follow_up_questions": [],
+      "next_steps": [
+        "[SYNTHETIC DEMO] Tiến hành thiết kế kiến trúc kỹ thuật B0 Planning"
+      ]
+    },
+    "independent_review": {
+      "reviewer": "SyntheticDemoReviewer",
+      "target_artifact": "Intake Specification",
+      "approved": true,
+      "score": 4.5,
+      "critical_findings": [],
+      "recommendations": [
+        "[SYNTHETIC DEMO] Dữ liệu mô phỏng offline."
+      ]
+    },
+    "planning_spec": {
+      "feature_name": "[SYNTHETIC DEMO] VietQR Payment Gateway",
+      "architecture_overview": "[SYNTHETIC DEMO] Hexagonal Architecture with isolated Payment Adapter, Webhook Controller, and Core Ledger.",
+      "api_contracts": [
+        {
+          "method": "POST",
+          "endpoint": "/api/v1/payments/vietqr",
+          "description": "[DEMO] Tạo QR động thanh toán đơn hàng",
+          "request_fields": [
+            "order_id",
+            "amount",
+            "customer_name"
+          ],
+          "response_fields": [
+            "qr_code_data",
+            "qr_url",
+            "expire_at"
+          ],
+          "error_codes": [
+            "400",
+            "422",
+            "500"
+          ]
+        },
+        {
+          "method": "POST",
+          "endpoint": "/api/v1/payments/webhook",
+          "description": "[DEMO] Nhận callback thanh toán từ ngân hàng",
+          "request_fields": [
+            "transaction_id",
+            "amount",
+            "signature"
+          ],
+          "response_fields": [
+            "status"
+          ],
+          "error_codes": [
+            "400",
+            "401",
+            "500"
+          ]
+        }
+      ],
+      "data_model_changes": [],
+      "tasks_breakdown": [
+        {
+          "task_id": "TASK-01",
+          "title": "[DEMO] Implement HMAC-SHA256 Signature Validator",
+          "layer": "core",
+          "dependencies": [],
+          "acceptance_criteria": [
+            "Must reject invalid signatures with 401"
+          ]
+        },
+        {
+          "task_id": "TASK-02",
+          "title": "[DEMO] Implement Webhook Idempotency Lock",
+          "layer": "api",
+          "dependencies": [
+            "TASK-01"
+          ],
+          "acceptance_criteria": [
+            "Prevent double-spend on duplicate webhooks"
+          ]
+        }
+      ],
+      "edge_cases": [
+        "[DEMO] Webhook đến trễ sau khi đơn hàng hết hạn"
+      ],
+      "definition_of_done": [
+        "[DEMO] 100% unit tests pass"
+      ]
+    },
+    "planning_review": {
+      "approved": true,
+      "score": 4.6,
+      "architectural_risks": [],
+      "missing_edge_cases": [],
+      "recommendations": [
+        "[SYNTHETIC DEMO] Dữ liệu mô phỏng offline."
+      ]
+    },
+    "bezos_door_classification": {
+      "door_type": "type_1_one_way",
+      "reasons": [
+        "Thay đổi hợp đồng API ngoại vi (2 endpoints: POST /api/v1/payments/vietqr, POST /api/v1/payments/webhook)"
+      ]
+    },
+    "type1_door_approved": true
+  },
+  "gate_results": {
+    "Intake_Readiness_Gate": {
+      "score": 4.29,
+      "verdict": "PASS",
+      "threshold": 3.5,
+      "round": 1
+    },
+    "Planning_Architecture_Gate": {
+      "score": 4.6,
+      "approved": true,
+      "threshold": 3.5,
+      "round": 1
+    }
+  },
+  "rework_history": [
+    {
+      "phase": "b0_intake",
+      "round_number": 1,
+      "producer_score": 4.29,
+      "reviewer_score": 4.5,
+      "approved": true,
+      "critiques": [],
+      "recommendations": [
+        "[SYNTHETIC DEMO] Dữ liệu mô phỏng offline."
+      ],
+      "reflexion_note": "",
+      "circuit_breaker_triggered": false,
+      "stop_reason": "PASSED",
+      "timestamp": "2026-12-05T11:48:41.620107+00:00"
+    },
+    {
+      "phase": "b0_planning",
+      "round_number": 1,
+      "producer_score": 4.6,
+      "reviewer_score": 4.6,
+      "approved": true,
+      "critiques": [],
+      "recommendations": [
+        "[SYNTHETIC DEMO] Dữ liệu mô phỏng offline."
+      ],
+      "reflexion_note": "",
+      "circuit_breaker_triggered": false,
+      "stop_reason": "PASSED",
+      "timestamp": "2026-12-05T11:48:41.635831+00:00"
+    }
+  ],
+  "pending_checkpoint": null,
+  "human_feedback_history": [
+    {
+      "checkpoint_id": "hitl-type1-approval-v030-run-demo",
+      "phase": "b0_planning",
+      "action": "approve",
+      "actor": "Lead",
+      "reason": "Duyệt hợp đồng API thanh toán",
+      "feedback": "",
+      "timestamp": "2026-12-05T11:48:54.265041+00:00"
+    }
+  ],
+  "spec_version": "1.0",
+  "task_executions": {},
+  "audit_log": [
+    {
+      "timestamp": "2026-12-05T11:48:41.599457+00:00",
+      "actor": "DeliveryManager",
+      "action": "PIPELINE_STARTED",
+      "details": {
+        "title": "Xây API thanh toán VietQR: tạo đơn, xác nhận webho",
+        "resumed_completed_phases": [],
+        "is_synthetic": true,
+        "model_diversity": {
+          "intake_vs_reviewer": {
+            "producer": "AntigravityNativeProvider:antigravity-native-demo",
+            "reviewer": "AntigravityNativeProvider:antigravity-native-demo",
+            "diversity_level": "same_model_self_review",
+            "is_same_model": true,
+            "warning": "Cảnh báo Q-05: Producer và Reviewer đang dùng chung model (antigravity-native-demo). Nguy cơ tự thiên vị (self-preference bias). Hãy bật paid tier hoặc cấu hình LUNA_REVIEWER_PROVIDER khác."
+          },
+          "planning_vs_reviewer": {
+            "producer": "AntigravityNativeProvider:antigravity-native-demo",
+            "reviewer": "AntigravityNativeProvider:antigravity-native-demo",
+            "diversity_level": "same_model_self_review",
+            "is_same_model": true,
+            "warning": "Cảnh báo Q-05: Producer và Reviewer đang dùng chung model (antigravity-native-demo). Nguy cơ tự thiên vị (self-preference bias). Hãy bật paid tier hoặc cấu hình LUNA_REVIEWER_PROVIDER khác."
+          }
+        }
+      }
+    },
+    {
+      "timestamp": "2026-12-05T11:48:41.606448+00:00",
+      "actor": "DeliveryManager",
+      "action": "DISPATCH_INTAKE_AGENT",
+      "details": {
+        "round": 1
+      }
+    },
+    {
+      "timestamp": "2026-12-05T11:48:41.612540+00:00",
+      "actor": "DeliveryManager",
+      "action": "DISPATCH_INDEPENDENT_REVIEWER",
+      "details": {
+        "round": 1
+      }
+    },
+    {
+      "timestamp": "2026-12-05T11:48:41.620159+00:00",
+      "actor": "DeliveryManager",
+      "action": "INTAKE_GATE_PASSED",
+      "details": {
+        "next_phase": "b0_planning",
+        "trust_level": "blind_reviewed"
+      }
+    },
+    {
+      "timestamp": "2026-12-05T11:48:41.626916+00:00",
+      "actor": "DeliveryManager",
+      "action": "DISPATCH_PLANNING_AGENT",
+      "details": {
+        "round": 1
+      }
+    },
+    {
+      "timestamp": "2026-12-05T11:48:41.629823+00:00",
+      "actor": "DeliveryManager",
+      "action": "DISPATCH_PLANNING_REVIEWER",
+      "details": {
+        "round": 1
+      }
+    },
+    {
+      "timestamp": "2026-12-05T11:48:41.636501+00:00",
+      "actor": "DeliveryManager",
+      "action": "TYPE_1_ONE_WAY_DOOR_HITL_TRIGGERED",
+      "details": {
+        "door_reasons": [
+          "Thay đổi hợp đồng API ngoại vi (2 endpoints: POST /api/v1/payments/vietqr, POST /api/v1/payments/webhook)"
+        ],
+        "score": 4.6
+      }
+    },
+    {
+      "timestamp": "2026-12-05T11:48:54.265058+00:00",
+      "actor": "Lead",
+      "action": "HITL_APPROVE",
+      "details": {
+        "checkpoint_id": "hitl-type1-approval-v030-run-demo",
+        "gate_type": "type1_door",
+        "reason": "Duyệt hợp đồng API thanh toán"
+      }
+    }
+  ]
+}

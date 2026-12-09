@@ -1,32 +1,23 @@
-"""Universal LLM Provider Abstract Base Class."""
+"""Deprecated import path: `BaseLLMProvider` now lives in `luna.core.ports.llm` (LLM_Port).
 
-from abc import ABC, abstractmethod
-from typing import TypeVar
+The old name keeps working through the module `__getattr__` and emits a
+`DeprecationWarning` on each access (design D24).
+"""
 
-from pydantic import BaseModel
+import warnings
+from importlib import import_module
+from typing import Any
 
-T = TypeVar("T", bound=BaseModel)
+_MOVED: dict[str, str] = {"BaseLLMProvider": "luna.core.ports.llm"}
 
 
-class BaseLLMProvider(ABC):
-    """Abstract interface decoupling the harness from specific LLM vendors."""
-
-    @abstractmethod
-    async def generate(
-        self,
-        prompt: str,
-        system_prompt: str | None = None,
-        temperature: float = 0.2,
-        max_tokens: int = 4096,
-    ) -> str:
-        """Generates plain text response."""
-
-    @abstractmethod
-    async def generate_structured(
-        self,
-        prompt: str,
-        schema: type[T],
-        system_prompt: str | None = None,
-        temperature: float = 0.1,
-    ) -> T:
-        """Generates validated Pydantic model response."""
+def __getattr__(name: str) -> Any:
+    target = _MOVED.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    warnings.warn(
+        f"{__name__}.{name} is deprecated; import it from {target} instead",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return getattr(import_module(target), name)

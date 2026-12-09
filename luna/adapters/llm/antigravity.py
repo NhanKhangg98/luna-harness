@@ -5,13 +5,14 @@ directly without requiring external API keys.
 """
 
 import json
-import os
 from pathlib import Path
 from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-from .base import BaseLLMProvider
+from luna.core.ports.llm import BaseLLMProvider
+from luna.settings import LunaSettings
+from luna.settings_context import current as current_settings
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -31,10 +32,16 @@ class AntigravityNativeProvider(BaseLLMProvider):
         self,
         bridge_file: Path | None = None,
         allow_demo_fallback: bool = False,
+        settings: LunaSettings | None = None,
     ) -> None:
-        self.bridge_file = bridge_file or Path(os.getenv("LUNA_BRIDGE_FILE", ".luna/bridge.json"))
+        self._settings = settings
+        self.bridge_file = bridge_file or self._env().luna_bridge_file
         self.allow_demo_fallback = allow_demo_fallback
         self.model = "antigravity-native-demo" if allow_demo_fallback else "antigravity-native-bridge"
+
+    def _env(self) -> LunaSettings:
+        """Injected settings, else the process environment read now (the payload may be set after construction)."""
+        return self._settings or current_settings()
 
     @property
     def is_synthetic(self) -> bool:
@@ -60,14 +67,14 @@ class AntigravityNativeProvider(BaseLLMProvider):
                 except (json.JSONDecodeError, OSError) as err:
                     raise RuntimeError(f"Failed to read Antigravity bridge file {self.bridge_file}: {err}") from err
 
-            env_payload = os.getenv("LUNA_NATIVE_RESPONSE")
+            env_payload = self._env().luna_native_response
             if env_payload:
                 return env_payload
 
             raise RuntimeError(
-                "AntigravityNativeProvider (fail-closed): Không tìm thấy dữ liệu từ bridge "
-                f"({self.bridge_file}) hoặc biến LUNA_NATIVE_RESPONSE.\n"
-                "Hãy thiết lập GEMINI_API_KEY, cung cấp file bridge thật, hoặc truyền cờ --offline-demo để chạy thử."
+                "AntigravityNativeProvider (fail-closed): no data found from the bridge "
+                f"({self.bridge_file}) or the LUNA_NATIVE_RESPONSE variable.\n"
+                "Set GEMINI_API_KEY, provide a real bridge file, or pass --offline-demo for a trial run."
             )
 
         return (
@@ -101,7 +108,7 @@ class AntigravityNativeProvider(BaseLLMProvider):
                 except (ValidationError, json.JSONDecodeError) as err:
                     raise RuntimeError(f"Failed to validate Antigravity bridge payload against {schema.__name__}: {err}") from err
 
-            env_payload = os.getenv("LUNA_NATIVE_PAYLOAD")
+            env_payload = self._env().luna_native_payload
             if env_payload:
                 try:
                     data = json.loads(env_payload)
@@ -110,17 +117,20 @@ class AntigravityNativeProvider(BaseLLMProvider):
                     raise RuntimeError(f"Failed to parse LUNA_NATIVE_PAYLOAD against {schema.__name__}: {err}") from err
 
             raise RuntimeError(
-                f"AntigravityNativeProvider (fail-closed): Không có payload cho schema {schema.__name__}.\n"
-                f"Không tự động trả dữ liệu giả. Hãy cung cấp GEMINI_API_KEY, {self.bridge_file}, "
-                "LUNA_NATIVE_PAYLOAD, hoặc chạy tường minh với --offline-demo."
+                f"AntigravityNativeProvider (fail-closed): no payload for schema {schema.__name__}.\n"
+                f"Fake data is never returned automatically. Provide GEMINI_API_KEY, {self.bridge_file}, "
+                "LUNA_NATIVE_PAYLOAD, or run explicitly with --offline-demo."
             )
 
-        from luna.agents.planning_reviewer_agent import PlanningReviewVerdict
-        from luna.agents.reviewer_agent import ReviewVerdict
-        from luna.phases.b0_intake.models import DimensionScore, IntakeAnalysisResult, IntakeVerdict
-        from luna.phases.b0_planning.models import APIContract, PlanningSpec, PlanTask
+        # The sample payload is chosen by schema class NAME so this adapter imports nothing from
+        # `luna.agents` (Requirement 18.4, D24). The reviewer payloads are plain dicts validated
+        # by the schema the caller passed in.
+        from luna.phases.b0_intake.models import DimensionScore, IntakeVerdict
+        from luna.phases.b0_planning.models import APIContract, PlanTask
 
-        if schema == IntakeAnalysisResult:
+        schema_name = schema.__name__
+
+        if schema_name == "IntakeAnalysisResult":
             return schema(
                 topic="[SYNTHETIC DEMO] VietQR Dynamic Payment Gateway",
                 dimensions=[
@@ -137,7 +147,7 @@ class AntigravityNativeProvider(BaseLLMProvider):
                 next_steps=["[SYNTHETIC DEMO] Tiến hành thiết kế kiến trúc kỹ thuật B0 Planning"],
             )
 
-        if schema == PlanningSpec:
+        if schema_name == "PlanningSpec":
             return schema(
                 feature_name="[SYNTHETIC DEMO] VietQR Payment Gateway",
                 architecture_overview="[SYNTHETIC DEMO] Hexagonal Architecture with isolated Payment Adapter, Webhook Controller, and Core Ledger.",
@@ -154,25 +164,29 @@ class AntigravityNativeProvider(BaseLLMProvider):
                 definition_of_done=["[DEMO] 100% unit tests pass"],
             )
 
-        if schema == ReviewVerdict:
-            return schema(
-                reviewer="SyntheticDemoReviewer",
-                target_artifact="Intake Specification",
-                approved=True,
-                score=4.5,
-                critical_findings=[],
-                recommendations=["[SYNTHETIC DEMO] Dữ liệu mô phỏng offline."],
+        if schema_name == "ReviewVerdict":
+            return schema.model_validate(
+                {
+                    "reviewer": "SyntheticDemoReviewer",
+                    "target_artifact": "Intake Specification",
+                    "approved": True,
+                    "score": 4.5,
+                    "critical_findings": [],
+                    "recommendations": ["[SYNTHETIC DEMO] Dữ liệu mô phỏng offline."],
+                }
             )
 
-        if schema == PlanningReviewVerdict:
-            return schema(
-                approved=True,
-                score=4.6,
-                architectural_risks=[],
-                missing_edge_cases=[],
-                recommendations=["[SYNTHETIC DEMO] Dữ liệu mô phỏng offline."],
+        if schema_name == "PlanningReviewVerdict":
+            return schema.model_validate(
+                {
+                    "approved": True,
+                    "score": 4.6,
+                    "architectural_risks": [],
+                    "missing_edge_cases": [],
+                    "recommendations": ["[SYNTHETIC DEMO] Dữ liệu mô phỏng offline."],
+                }
             )
 
         raise RuntimeError(
-            f"AntigravityNativeProvider: Không tìm thấy demo fixture cho schema {schema.__name__}."
+            f"AntigravityNativeProvider: no demo fixture found for schema {schema.__name__}."
         )

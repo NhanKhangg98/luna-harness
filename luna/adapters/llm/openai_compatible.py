@@ -16,7 +16,6 @@ Addresses:
 
 import asyncio
 import json
-import os
 import time
 from typing import Any, ClassVar, TypeVar
 
@@ -24,9 +23,10 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from luna.core.events import EventBus, TelemetryRecordedEvent
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.security.dlp import ZeroTrustDLP
-
-from .base import BaseLLMProvider
+from luna.settings import LunaSettings, reveal
+from luna.settings_context import current as current_settings
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -56,16 +56,13 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         event_bus: EventBus | None = None,
         session_id: str = "global",
         client: httpx.AsyncClient | None = None,
+        settings: LunaSettings | None = None,
     ) -> None:
-        # Fallback to OPENAI_API_KEY, DEEPSEEK_API_KEY, or local dummy key for vLLM/Ollama
-        self.api_key = (
-            api_key
-            or os.getenv("OPENAI_API_KEY")
-            or os.getenv("DEEPSEEK_API_KEY")
-            or "dummy-local-key"
-        )
-        self.model = model or os.getenv("OPENAI_MODEL") or os.getenv("DEEPSEEK_MODEL") or "gpt-4o-mini"
-        self.base_url = (base_url or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+        # Fallback to the OpenAI / DeepSeek settings, or a local dummy key for vLLM/Ollama (Requirement 19.2).
+        env = (settings or current_settings()) if not (api_key and model and base_url) else None
+        self.api_key = api_key or (env and (reveal(env.openai_api_key) or reveal(env.deepseek_api_key))) or "dummy-local-key"
+        self.model = model or (env and (env.openai_model or env.deepseek_model)) or "gpt-4o-mini"
+        self.base_url = (base_url or (env and env.openai_base_url) or "https://api.openai.com/v1").rstrip("/")
         self.dlp = dlp or ZeroTrustDLP()
         self.timeout = timeout
         self.max_retries = max(0, max_retries)

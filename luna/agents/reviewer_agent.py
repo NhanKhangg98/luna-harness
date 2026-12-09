@@ -9,8 +9,9 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from luna.adapters.llm.base import BaseLLMProvider
+from luna.core.errors import InternalStateError
 from luna.core.events import EventBus, GateEvaluatedEvent
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.watchdog import WatchdogTimer
 
 from .base import BaseAgent
@@ -88,6 +89,11 @@ class ReviewerAgent(BaseAgent):
             f"missing error handling, security gaps, and ambiguities brutally and honestly."
         )
 
+        if self.llm is None:
+            raise InternalStateError(
+                "ReviewerAgent has no LLM provider",
+                details={"agent": self.name},
+            )
         verdict = await self.llm.generate_structured(
             prompt=prompt,
             schema=ReviewVerdict,

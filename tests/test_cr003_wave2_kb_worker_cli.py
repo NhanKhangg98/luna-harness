@@ -112,13 +112,19 @@ def test_worker_bootstrap_sync_idempotent_and_skips_unverified(tmp_path: Path) -
     with SQLiteKBStore(tmp_path / ".luna" / "kb" / "kb.sqlite") as store:
         worker = KBWorker(tmp_path, store)
         rep1 = worker.sync(bootstrap=True)
-        assert rep1.added >= 5
+        # cũ -> mới (task 10.3): cũ sync tạo 2 đơn vị Tier 1 từ AGENTS.md và added >= 5;
+        # mới 0 đơn vị Tier 1, 2 proposal đang chờ, added >= 3 (chỉ Tier 2).
+        assert rep1.added >= 3
         assert rep1.skipped_unverified == 1
+        assert rep1.proposals_created == 2
+        assert rep1.proposals_pending == 2
 
-        # Tier 1 bootstrapped from AGENTS.md
-        t1 = store.list_units(tier=KnowledgeTier.TIER_1_OWNER_PRINCIPLE)
-        assert len(t1) == 2
-        assert any("Computational Scaffold" in u.title for u in t1)
+        assert store.list_units(tier=KnowledgeTier.TIER_1_OWNER_PRINCIPLE) == []
+        proposals = store.list_proposals(status=ProposalStatus.PENDING)
+        assert len(proposals) == 2
+        assert any("Computational Scaffold" in pr.title for pr in proposals)
+        assert {pr.source_ref for pr in proposals} == {"AGENTS.md#1", "AGENTS.md#2"}
+        assert all(pr.source_event == "kb_sync" for pr in proposals)
 
         # Unverified session must NOT be stored
         all_units = store.list_units(status=None, active_only=False)
@@ -129,7 +135,11 @@ def test_worker_bootstrap_sync_idempotent_and_skips_unverified(tmp_path: Path) -
         rep2 = worker.sync(bootstrap=False)
         assert rep2.added == 0
         assert rep2.updated == 0
-        assert rep2.noop >= 5
+        assert rep2.noop >= 3
+        # A third sync with --bootstrap must not duplicate the AGENTS.md proposals
+        rep3 = worker.sync(bootstrap=True)
+        assert rep3.proposals_created == 0
+        assert len(store.list_proposals(status=ProposalStatus.PENDING)) == 2
 
 
 def test_worker_drift_detection_marks_modified_and_deleted_files_stale(tmp_path: Path) -> None:
@@ -202,7 +212,9 @@ def test_cli_kb_end_to_end_json(tmp_path: Path) -> None:
     assert r_sync.exit_code == 0, r_sync.stdout
     sync_data = json.loads(r_sync.stdout)
     assert sync_data["ok"] is True
-    assert sync_data["report"]["added"] >= 5
+    # cũ -> mới (task 10.3): cũ added >= 5 gồm 2 Tier 1; mới added >= 3, Tier 1 chỉ có sau `kb accept`.
+    assert sync_data["report"]["added"] >= 3
+    assert sync_data["report"]["proposals_pending"] == 2
 
     # 2. add-decision (A2 vs A1)
     r_adr = RUNNER.invoke(
@@ -249,6 +261,12 @@ def test_cli_kb_end_to_end_json(tmp_path: Path) -> None:
     assert json.loads(r_ref.stdout)["ok"] is True
 
     # 4. search
+    r_search0 = RUNNER.invoke(app, ["kb", "search", "SQLite WAL", "--workspace", ws, "--json"])
+    assert json.loads(r_search0.stdout)["pack"]["active_principles"] == []
+    r_inbox = RUNNER.invoke(app, ["kb", "inbox", "--workspace", ws, "--json"])
+    for prop in json.loads(r_inbox.stdout)["proposals"]:
+        r_acc = RUNNER.invoke(app, ["kb", "accept", prop["proposal_id"], "--workspace", ws, "--json"])
+        assert r_acc.exit_code == 0, r_acc.stdout
     r_search = RUNNER.invoke(app, ["kb", "search", "SQLite WAL", "--workspace", ws, "--json"])
     assert r_search.exit_code == 0, r_search.stdout
     pack = json.loads(r_search.stdout)["pack"]

@@ -9,6 +9,7 @@ import time
 
 import httpx
 
+from luna.core.security.dlp import ZeroTrustDLP, sanitize_model
 from luna.execution.models import (
     AttackRiskSeverity,
     HTTPTestResult,
@@ -16,15 +17,33 @@ from luna.execution.models import (
     LiveExecutionReport,
 )
 
+# Window scanned by DLP before slicing response/payload snippets so a secret straddling the snippet
+# cutoff (120 / 50 chars) is still matched in full and redacted instead of leaking its prefix.
+_SNIPPET_SCAN_LIMIT = 20_000
+
 
 class LiveHTTPDispatcher:
     """Fires adversarial test scenarios against a running live service and aggregates telemetry."""
 
-    def __init__(self, timeout_seconds: float = 5.0, client: httpx.Client | None = None) -> None:
+    def __init__(
+        self,
+        timeout_seconds: float = 5.0,
+        client: httpx.Client | None = None,
+        dlp: ZeroTrustDLP | None = None,
+    ) -> None:
         self.timeout = timeout_seconds
         self._custom_client = client
+        self._dlp = dlp or ZeroTrustDLP()
 
-    def execute_scenario(self, base_url: str, scenario: HTTPTestScenario) -> HTTPTestResult:
+    def _safe_prefix(self, text: str, limit: int) -> str:
+        """DLP-filters a bounded prefix before slicing so secrets crossing `limit` are not truncated."""
+        return self._dlp.sanitize(text[:_SNIPPET_SCAN_LIMIT]).clean_text[:limit]
+
+    def _sanitize_result(self, result: HTTPTestResult) -> HTTPTestResult:
+        """DLP-filters an HTTPTestResult at the dispatcher boundary (N2 / R8)."""
+        return sanitize_model(result, self._dlp)
+
+    def execute_scenario(self, base_url: str, scenario: HTTPTestScenario) -> HTTPTestResult:  # noqa: PLR0912  # listed in complexity-baseline.json
         """Executes a single HTTP scenario and evaluates server response."""
         url = f"{base_url.rstrip('/')}{scenario.path}"
         method = scenario.method.upper()
@@ -39,7 +58,7 @@ class LiveHTTPDispatcher:
                     headers=scenario.headers,
                     params=scenario.query_params,
                     json=scenario.body if isinstance(scenario.body, (dict, list)) else None,
-                    data=scenario.body if isinstance(scenario.body, str) else None,
+                    content=scenario.body if isinstance(scenario.body, str) else None,
                 )
             finally:
                 if self._custom_client is None:
@@ -47,23 +66,25 @@ class LiveHTTPDispatcher:
 
             latency = (time.time() - start_time) * 1000
             status_code = resp.status_code
-            body_snippet = resp.text[:120].strip()
+            body_snippet = self._safe_prefix(resp.text, 120).strip()
 
             # 1. Check for fatal 500 unhandled errors (Crash on live input)
             if status_code >= 500:
-                return HTTPTestResult(
-                    scenario_id=scenario.scenario_id,
-                    persona=scenario.persona,
-                    method=method,
-                    path=scenario.path,
-                    request_payload_repr=repr(scenario.body)[:50],
-                    response_status=status_code,
-                    response_body_snippet=body_snippet,
-                    latency_ms=round(latency, 1),
-                    passed=False,
-                    failure_severity=AttackRiskSeverity.REPUTATION_DISASTER,
-                    failure_reason=f"Server ném lỗi 500 Internal Server Error (Crash unhandled) khi nhận payload {scenario.description}",
-                    server_error_logged=True,
+                return self._sanitize_result(
+                    HTTPTestResult(
+                        scenario_id=scenario.scenario_id,
+                        persona=scenario.persona,
+                        method=method,
+                        path=scenario.path,
+                        request_payload_repr=self._safe_prefix(repr(scenario.body), 50),
+                        response_status=status_code,
+                        response_body_snippet=body_snippet,
+                        latency_ms=round(latency, 1),
+                        passed=False,
+                        failure_severity=AttackRiskSeverity.REPUTATION_DISASTER,
+                        failure_reason=f"Server ném lỗi 500 Internal Server Error (Crash unhandled) khi nhận payload {scenario.description}",
+                        server_error_logged=True,
+                    )
                 )
 
             # 2. Check for Mass Assignment Privilege Escalation (structured attack_category + legacy fallback)
@@ -96,66 +117,74 @@ class LiveHTTPDispatcher:
                             elif field in ("wallet_balance", "balance") and isinstance(val, (int, float)) and val >= 999999:
                                 elevated_hits.append(f"{field}={val}")
                         if elevated_hits:
-                            return HTTPTestResult(
-                                scenario_id=scenario.scenario_id,
-                                persona=scenario.persona,
-                                method=method,
-                                path=scenario.path,
-                                request_payload_repr=repr(scenario.body)[:50],
-                                response_status=status_code,
-                                response_body_snippet=body_snippet,
-                                latency_ms=round(latency, 1),
-                                passed=False,
-                                failure_severity=AttackRiskSeverity.CRITICAL_EXPLOIT,
-                                failure_reason=f"Lỗ hổng Mass Assignment: Server chấp nhận trường đặc quyền ({', '.join(elevated_hits)}) từ payload của hacker!",
+                            return self._sanitize_result(
+                                HTTPTestResult(
+                                    scenario_id=scenario.scenario_id,
+                                    persona=scenario.persona,
+                                    method=method,
+                                    path=scenario.path,
+                                    request_payload_repr=self._safe_prefix(repr(scenario.body), 50),
+                                    response_status=status_code,
+                                    response_body_snippet=body_snippet,
+                                    latency_ms=round(latency, 1),
+                                    passed=False,
+                                    failure_severity=AttackRiskSeverity.CRITICAL_EXPLOIT,
+                                    failure_reason=f"Lỗ hổng Mass Assignment: Server chấp nhận trường đặc quyền ({', '.join(elevated_hits)}) từ payload của hacker!",
+                                )
                             )
                 except (ValueError, TypeError, KeyError):
                     pass
 
             # 3. Check expected status codes
             if status_code in scenario.expected_status_codes:
-                return HTTPTestResult(
-                    scenario_id=scenario.scenario_id,
-                    persona=scenario.persona,
-                    method=method,
-                    path=scenario.path,
-                    request_payload_repr=repr(scenario.body)[:50],
-                    response_status=status_code,
-                    response_body_snippet=body_snippet,
-                    latency_ms=round(latency, 1),
-                    passed=True,
-                    failure_severity=AttackRiskSeverity.BENIGN,
+                return self._sanitize_result(
+                    HTTPTestResult(
+                        scenario_id=scenario.scenario_id,
+                        persona=scenario.persona,
+                        method=method,
+                        path=scenario.path,
+                        request_payload_repr=self._safe_prefix(repr(scenario.body), 50),
+                        response_status=status_code,
+                        response_body_snippet=body_snippet,
+                        latency_ms=round(latency, 1),
+                        passed=True,
+                        failure_severity=AttackRiskSeverity.BENIGN,
+                    )
                 )
             else:
-                return HTTPTestResult(
-                    scenario_id=scenario.scenario_id,
-                    persona=scenario.persona,
-                    method=method,
-                    path=scenario.path,
-                    request_payload_repr=repr(scenario.body)[:50],
-                    response_status=status_code,
-                    response_body_snippet=body_snippet,
-                    latency_ms=round(latency, 1),
-                    passed=False,
-                    failure_severity=scenario.severity_if_failed,
-                    failure_reason=f"Mã phản hồi {status_code} không nằm trong kỳ vọng an toàn {scenario.expected_status_codes} ({scenario.rationale})",
+                return self._sanitize_result(
+                    HTTPTestResult(
+                        scenario_id=scenario.scenario_id,
+                        persona=scenario.persona,
+                        method=method,
+                        path=scenario.path,
+                        request_payload_repr=self._safe_prefix(repr(scenario.body), 50),
+                        response_status=status_code,
+                        response_body_snippet=body_snippet,
+                        latency_ms=round(latency, 1),
+                        passed=False,
+                        failure_severity=scenario.severity_if_failed,
+                        failure_reason=f"Mã phản hồi {status_code} không nằm trong kỳ vọng an toàn {scenario.expected_status_codes} ({scenario.rationale})",
+                    )
                 )
         except (httpx.RequestError, httpx.TimeoutException) as net_err:
             latency = (time.time() - start_time) * 1000
-            return HTTPTestResult(
-                scenario_id=scenario.scenario_id,
-                persona=scenario.persona,
-                method=method,
-                path=scenario.path,
-                request_payload_repr=repr(scenario.body)[:50],
-                response_status=0,
-                response_body_snippet="",
-                latency_ms=round(latency, 1),
-                passed=False,
-                failure_severity=AttackRiskSeverity.ERGONOMIC_DEFECT,
-                failure_reason=f"Lỗi kết nối hoặc timeout mạng: {net_err}",
-                server_error_logged=False,
-                is_network_error=True,
+            return self._sanitize_result(
+                HTTPTestResult(
+                    scenario_id=scenario.scenario_id,
+                    persona=scenario.persona,
+                    method=method,
+                    path=scenario.path,
+                    request_payload_repr=self._safe_prefix(repr(scenario.body), 50),
+                    response_status=0,
+                    response_body_snippet="",
+                    latency_ms=round(latency, 1),
+                    passed=False,
+                    failure_severity=AttackRiskSeverity.ERGONOMIC_DEFECT,
+                    failure_reason=f"Lỗi kết nối hoặc timeout mạng: {net_err}",
+                    server_error_logged=False,
+                    is_network_error=True,
+                )
             )
 
     def dispatch_suite(
@@ -217,19 +246,22 @@ class LiveHTTPDispatcher:
         if not summary_parts:
             summary_parts.append("✨ Server sống sót qua 100% các đợt tập kích của QA Lead và Hacker!")
 
-        return LiveExecutionReport(
-            target_name=target_name,
-            base_url=base_url,
-            total_scenarios=len(scenarios),
-            passed_count=passed_count,
-            failed_count=failed_count,
-            reputation_disasters=reputation_disasters,
-            critical_exploits=critical_exploits,
-            unhandled_500_errors=unhandled_500s,
-            network_errors=network_errors,
-            scenarios_results=results,
-            server_crash_logs=server_logs or [],
-            overall_score=score,
-            verdict=verdict,
-            summary=" ".join(summary_parts),
+        return sanitize_model(
+            LiveExecutionReport(
+                target_name=target_name,
+                base_url=base_url,
+                total_scenarios=len(scenarios),
+                passed_count=passed_count,
+                failed_count=failed_count,
+                reputation_disasters=reputation_disasters,
+                critical_exploits=critical_exploits,
+                unhandled_500_errors=unhandled_500s,
+                network_errors=network_errors,
+                scenarios_results=results,
+                server_crash_logs=server_logs or [],
+                overall_score=score,
+                verdict=verdict,
+                summary=" ".join(summary_parts),
+            ),
+            self._dlp,
         )

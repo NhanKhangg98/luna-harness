@@ -1,7 +1,9 @@
 """Headless Write-Path Worker (`KBWorker`) for Luna KB Layer (CR-003).
 
 Single governed write gate for `.luna/kb/kb.sqlite`:
-- Cold-start Bootstrap (`AGENTS.md` -> Tier 1, `docs/` + `.luna/` + `docsync` AST -> Tier 2).
+- Cold-start Bootstrap (`AGENTS.md` -> Tier 1 *proposals* in `kb_inbox`, `docs/` + `.luna/` +
+  `docsync` AST -> Tier 2). No repo content reaches Tier 1 without `luna kb accept` (Requirement 5.4,
+  5.7, D12); CRs read from `.luna/tickets/` are `verified_evidence`, not `human_approved`.
 - Batch Sync (`luna kb sync`) with SHA-256 content-hash deduplication & Drift Detection.
 - Passive EventBus Capture (`HITL_RESOLVED`, `TICKET_TRANSITIONED`, verified `PHASE_COMPLETED`)
   queueing Tier 1 proposals into `kb_inbox` (ZERO silent auto-writes into Tier 1).
@@ -13,12 +15,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
 
+from luna.core.errors import PathEscapeBlockedError
 from luna.core.events import BaseEvent, EventBus, EventType
 from luna.core.kb.models import (
     CompactReport,
@@ -32,6 +35,7 @@ from luna.core.kb.models import (
     WriteDecision,
 )
 from luna.core.kb.ports import BaseKBStore
+from luna.core.security.approval_audit import VERIFIED_CHANNELS
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.watchdog import WatchdogTimer
 
@@ -53,17 +57,20 @@ class SyncReport(BaseModel):
     skipped_unverified: int = 0
     redacted_count: int = 0
     files_scanned: int = 0
+    proposals_created: int = 0
+    proposals_pending: int = 0
+    legacy_tier1_staled: int = 0
     warnings: list[str] = Field(default_factory=list)
 
 
 def _confine_path(workspace_root: Path, candidate: Path) -> Path:
-    """Resolves symlinks and raises ValueError if candidate escapes workspace_root."""
+    """Resolves symlinks and raises PathEscapeBlockedError (a ValueError) if candidate escapes workspace_root."""
     root = workspace_root.resolve()
     resolved = candidate.resolve()
     try:
         resolved.relative_to(root)
     except ValueError as exc:
-        raise ValueError(f"PATH_ESCAPE_BLOCKED: '{candidate}' escapes workspace '{root}'.") from exc
+        raise PathEscapeBlockedError(f"PATH_ESCAPE_BLOCKED: '{candidate}' escapes workspace '{root}'.") from exc
     return resolved
 
 
@@ -151,42 +158,86 @@ class KBWorker:
                 collected.append(resolved)
         return collected
 
-    def _bootstrap_agents_md(self, report: SyncReport) -> None:
+    def _agents_md_principles(self, report: SyncReport) -> list[tuple[int, str, str]]:
+        """Parses the numbered invariants of AGENTS.md: (number, title, body)."""
         agents_path = self.workspace_root / "AGENTS.md"
         if not agents_path.exists():
-            return
+            return []
         try:
             resolved = _confine_path(self.workspace_root, agents_path)
         except ValueError as err:
             report.warnings.append(str(err))
-            return
-
+            return []
         text = resolved.read_text(encoding="utf-8", errors="replace")
-        file_hash = _file_sha256(resolved)
-        matches = list(_NUMBERED_INVARIANT_RE.finditer(text))
-        for m in matches[:10]:
+        out: list[tuple[int, str, str]] = []
+        for m in list(_NUMBERED_INVARIANT_RE.finditer(text))[:10]:
             title = m.group(2).strip().rstrip(":")
             body = re.sub(r"\s+", " ", m.group(3)).strip()
-            if not title or not body:
-                continue
-            unit = KnowledgeUnit(
-                tier=KnowledgeTier.TIER_1_OWNER_PRINCIPLE,
-                doc_type=KnowledgeDocType.PRINCIPLE,
-                trust_level=KnowledgeTrustLevel.HUMAN_APPROVED,
-                title=title,
-                domain="architecture",
-                problem="Core architectural invariant from AGENTS.md",
-                content=body,
-                tags=["invariant", "agents-md", "bootstrap"],
-                source_uri="AGENTS.md",
-                linked_paths=["AGENTS.md"],
-                linked_hash=file_hash,
+            if title and body:
+                out.append((int(m.group(1)), title, body))
+        return out
+
+    def _propose(self, proposal: KBProposal, report: SyncReport) -> None:
+        """Creates a kb_inbox proposal (dedup by content hash; dismissed ones are not re-asked)."""
+        saved, created = self.store.create_proposal(proposal)
+        if created:
+            report.proposals_created += 1
+            self._emit(
+                EventType.KB_PROPOSAL_CREATED,
+                {
+                    "proposal_id": saved.proposal_id,
+                    "title": saved.title,
+                    "source_event": saved.source_event,
+                    "source_ref": saved.source_ref,
+                },
             )
-            try:
-                res = self.store.upsert_unit(unit, actor="human")
-                self._record_write(report, res)
-            except ValueError as err:
-                report.warnings.append(str(err))
+
+    def _bootstrap_agents_md(self, report: SyncReport) -> None:
+        """D12 option a: AGENTS.md principles become Tier 1 proposals, never Tier 1 units."""
+        for number, title, body in self._agents_md_principles(report):
+            self._propose(
+                KBProposal(
+                    proposed_tier=KnowledgeTier.TIER_1_OWNER_PRINCIPLE,
+                    doc_type=KnowledgeDocType.PRINCIPLE,
+                    title=title,
+                    domain="architecture",
+                    problem="Core architectural invariant from AGENTS.md",
+                    content=body,
+                    rationale="Proposed by `luna kb sync` from AGENTS.md; accept with `luna kb accept`.",
+                    source_event="kb_sync",
+                    source_ref=f"AGENTS.md#{number}",
+                ),
+                report,
+            )
+
+    def _retire_legacy_bootstrap_tier1(self, report: SyncReport) -> None:
+        """D12: Tier 1 units written by the old bootstrap (source AGENTS.md, tag `bootstrap`) are
+        marked stale and re-offered as proposals. Idempotent; human-created Tier 1 units untouched."""
+        legacy = [
+            u
+            for u in self.store.list_units(
+                tier=KnowledgeTier.TIER_1_OWNER_PRINCIPLE, status=KnowledgeStatus.ACTIVE, active_only=True, limit=500
+            )
+            if u.source_uri == "AGENTS.md" and "bootstrap" in (u.tags or [])
+        ]
+        for unit in legacy:
+            reason = "Legacy bootstrap Tier 1 from AGENTS.md: needs Owner acceptance (luna kb accept)."
+            if self.store.mark_stale(unit.id, reason=reason, actor="worker"):
+                report.legacy_tier1_staled += 1
+            self._propose(
+                KBProposal(
+                    proposed_tier=KnowledgeTier.TIER_1_OWNER_PRINCIPLE,
+                    doc_type=KnowledgeDocType.PRINCIPLE,
+                    title=unit.title,
+                    domain=unit.domain,
+                    problem=unit.problem,
+                    content=unit.content,
+                    rationale="Re-proposed: this principle was written to Tier 1 by an older `kb sync` without acceptance.",
+                    source_event="kb_sync",
+                    source_ref=f"AGENTS.md#legacy:{unit.id}",
+                ),
+                report,
+            )
 
     def _ingest_markdown_file(self, path: Path, *, domain: str, report: SyncReport) -> None:
         rel = _rel_posix(self.workspace_root, path)
@@ -247,7 +298,9 @@ class KBWorker:
             unit = KnowledgeUnit(
                 tier=KnowledgeTier.TIER_2_SYSTEM_REALITY,
                 doc_type=KnowledgeDocType.DECISION_ADR,
-                trust_level=KnowledgeTrustLevel.HUMAN_APPROVED,
+                # G4 / D12: a ticket file is writable by an agent, so sync cannot tell a real human
+                # approval from a forged file: verified_evidence, never human_approved (5.4).
+                trust_level=KnowledgeTrustLevel.VERIFIED_EVIDENCE,
                 title=f"{ticket_id}: {title}",
                 domain="governance",
                 problem=title,
@@ -258,7 +311,7 @@ class KBWorker:
                 linked_paths=[rel],
                 linked_hash=file_hash,
             )
-            res = self.store.upsert_unit(unit, actor="human")
+            res = self.store.upsert_unit(unit, actor="worker")
             self._record_write(report, res)
         elif ticket_type == "bug" and status in {"VERIFIED", "CLOSED"}:
             evidence = data.get("evidence_refs") or []
@@ -402,6 +455,7 @@ class KBWorker:
 
         def _run_sync() -> SyncReport:
             report = SyncReport()
+            self._retire_legacy_bootstrap_tier1(report)  # every sync (task 10.4), idempotent
             if bootstrap or self.store.status().total_active == 0:
                 self._bootstrap_agents_md(report)
 
@@ -419,6 +473,7 @@ class KBWorker:
 
             self._ingest_docsync_facts(report)
             report.drifted = self.check_drift()
+            report.proposals_pending = len(self.store.list_proposals(limit=10_000))
             return report
 
         return self.watchdog.run_sync_in_subprocess(_run_sync, task_name="kb_worker_sync")
@@ -455,10 +510,15 @@ class KBWorker:
             title = str(payload.get("title", ticket_id)).strip()
             summary = str(payload.get("reason", payload.get("impact_summary", title))).strip()
             if ticket_id.startswith("CR-") and new_status in {"APPROVED", "APPLIED"}:
+                # N3: `human_approved` only when the approval was verified by a signature. Any other channel
+                # (self-declared CLI, MCP, an event without a channel) is `verified_evidence`, as in sync (5.4).
+                approver_verified = str(payload.get("approval_channel", "")) in VERIFIED_CHANNELS
                 unit = KnowledgeUnit(
                     tier=KnowledgeTier.TIER_2_SYSTEM_REALITY,
                     doc_type=KnowledgeDocType.DECISION_ADR,
-                    trust_level=KnowledgeTrustLevel.HUMAN_APPROVED,
+                    trust_level=(
+                        KnowledgeTrustLevel.HUMAN_APPROVED if approver_verified else KnowledgeTrustLevel.VERIFIED_EVIDENCE
+                    ),
                     title=f"{ticket_id}: {title}",
                     domain="governance",
                     problem=title,
@@ -466,7 +526,7 @@ class KBWorker:
                     chosen=summary or title,
                     source_uri=f"event:ticket:{ticket_id}",
                 )
-                self.store.upsert_unit(unit, actor="human")
+                self.store.upsert_unit(unit, actor="human" if approver_verified else "worker")
                 if summary:
                     self._queue_proposal(
                         KBProposal(

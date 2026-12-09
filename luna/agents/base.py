@@ -7,10 +7,13 @@ from abc import ABC, abstractmethod
 from typing import Any
 from uuid import uuid4
 
-from luna.adapters.llm.base import BaseLLMProvider
-from luna.adapters.llm.gemini import GeminiProvider
+from pydantic import BaseModel
+
+from luna.core.errors import LLMProviderRequiredError
 from luna.core.events import BaseEvent, EventBus, EventType
-from luna.core.security.dlp import ZeroTrustDLP
+from luna.core.ports.llm import BaseLLMProvider
+from luna.core.security.dlp import ZeroTrustDLP, sanitize_model
+from luna.core.state import SessionState
 from luna.core.watchdog import WatchdogTimer
 
 
@@ -29,7 +32,14 @@ class BaseAgent(ABC):
         self.agent_id: str = f"{name}-{uuid4().hex[:6]}"
         self.name: str = name
         self.role: str = role
-        self.llm: BaseLLMProvider | None = llm or (GeminiProvider() if require_llm else None)
+        if llm is None and require_llm:
+            # No silent GeminiProvider() default (Requirement 18.6, D24): the entry point
+            # (CLI, MCP) builds the provider and passes it in.
+            raise LLMProviderRequiredError(
+                f"{name} needs an LLM provider; build one at the entry point and pass llm=...",
+                details={"component": name},
+            )
+        self.llm: BaseLLMProvider | None = llm
         self.event_bus: EventBus = event_bus or EventBus()
         self.watchdog: WatchdogTimer = watchdog or WatchdogTimer(default_timeout_seconds=300.0)
 
@@ -72,6 +82,11 @@ class BaseAgent(ABC):
                 task_name=f"{self.name}:{self.role}",
                 timeout_seconds=timeout_seconds,
             )
+
+            # Requirement 8.1 / 8.3 (D14): structured LLM output is DLP-filtered here, at the single
+            # point every agent goes through, before any caller can write it into Session_State.
+            if isinstance(result, BaseModel) and not isinstance(result, SessionState):
+                result = sanitize_model(result)
 
             # Publish Task Completed
             completed_event = BaseEvent(

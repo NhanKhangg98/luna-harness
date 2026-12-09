@@ -6,22 +6,28 @@ Blind Adversarial Review grounded against original requirements, and LangGraph-s
 Checkpoint Persistence + HITL Pause/Resume.
 """
 
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import Enum
-from pathlib import Path
 from typing import Any
 
-from luna.adapters.llm.base import BaseLLMProvider
-from luna.adapters.llm.tiering import AgentRole, ModelTierRegistry
+from luna.application.governance import GovernanceService
+from luna.core.errors import (
+    InternalStateError,
+    LLMProviderRequiredError,
+    require_dependency,
+)
 from luna.core.events import (
+    HITL_REQUIRED_ROLE,
     BaseEvent,
     EventBus,
     EventType,
     HITLRequestedEvent,
-    HITLResolvedEvent,
 )
 from luna.core.kb import BaseKBStore, KBSearchRequest, build_context_pack
+from luna.core.model_diversity import classify_model_diversity
 from luna.core.persistence import SessionStorage
+from luna.core.ports.approver import ApprovalCredential
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.rework import (
     CritiqueItem,
     CritiqueSeverity,
@@ -30,12 +36,23 @@ from luna.core.rework import (
     ReworkCircuitBreaker,
     ReworkRoundRecord,
 )
+from luna.core.security.approval_audit import (
+    CredentialSource,
+    EntryPoint,
+)
+from luna.core.security.approval_guard import ApprovalGuard
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.security.registry_audit import DependencyRegistryAudit
-from luna.core.security.test_integrity import TestIntegrityGuard
+from luna.core.session_models import (
+    DoorClassification,
+    GateResult,
+    KBPreflightSummary,
+    ModelDiversity,
+)
 from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 from luna.core.watchdog import WatchdogTimer
 from luna.phases.b0_intake.models import IntakeAnalysisResult
+from luna.phases.b0_planning.door_signals import type1_signal_reasons
 from luna.phases.b0_planning.models import PlanningSpec
 
 from .base import BaseAgent
@@ -47,7 +64,7 @@ from .reviewer_agent import ReviewerAgent
 
 class BezosDoorType(str, Enum):
     """Classification of decision reversibility (Jeff Bezos 2015 / AI Autonomy Ladder)."""
-    TYPE_1_ONE_WAY = "type_1_one_way"   # Irreversible (DB schema, Public API, Auth) -> Bắt buộc HITL duyệt
+    TYPE_1_ONE_WAY = "type_1_one_way"   # Irreversible (DB schema, Public API, Auth) -> Bắt buộc HITL duyệt, bằng chữ ký
     TYPE_2_TWO_WAY = "type_2_two_way"   # Reversible (Internal code, Refactoring) -> Auto-pass if tests green
 
 
@@ -68,27 +85,50 @@ class DeliveryManager(BaseAgent):
         planning_reviewer_llm: BaseLLMProvider | None = None,
         breaker_llm: BaseLLMProvider | None = None,
         kb_store: BaseKBStore | None = None,
+        approval_guard: ApprovalGuard | None = None,
     ) -> None:
+        # The conductor itself never calls a model; its four sub-agents do. Role tiering
+        # (`ModelTierRegistry.pipeline_providers`) runs at the entry point, not here, so this
+        # agent imports no adapter (Requirement 18.3, D24). A role without its own provider
+        # uses `llm`; a role with neither raises LLM_PROVIDER_REQUIRED.
         super().__init__(
             name="DeliveryManager",
             role="Lead AI Delivery Manager & Pipeline Conductor",
             llm=llm,
             event_bus=event_bus,
             watchdog=watchdog,
+            require_llm=False,
         )
-        self.storage = storage or SessionStorage()
+        roles: dict[str, BaseLLMProvider] = {}
+        missing: list[str] = []
+        for role_name, role_llm in (
+            ("intake_llm", intake_llm),
+            ("reviewer_llm", reviewer_llm),
+            ("planning_llm", planning_llm),
+            ("planning_reviewer_llm", planning_reviewer_llm),
+        ):
+            chosen = role_llm or llm
+            if chosen is None:
+                missing.append(role_name)
+            else:
+                roles[role_name] = chosen
+        if missing:
+            raise LLMProviderRequiredError(
+                "DeliveryManager needs llm=... or a provider for each role: " + ", ".join(missing),
+                details={"component": "DeliveryManager", "missing_roles": missing},
+            )
+        self._storage = storage
         self.threshold = threshold
         self.max_rework_rounds = max(1, max_rework_rounds)
         self.dlp = ZeroTrustDLP()
         self.kb_store = kb_store
+        # Without a guard every Type-1 checkpoint approval is denied (fail-closed).
+        self.approval_guard = approval_guard
 
-        self.intake_llm = intake_llm or ModelTierRegistry.get_provider_for_role(AgentRole.INTAKE, default_llm=llm)
-        self.reviewer_llm = reviewer_llm or ModelTierRegistry.get_provider_for_role(AgentRole.REVIEWER, default_llm=llm)
-        self.planning_llm = planning_llm or ModelTierRegistry.get_provider_for_role(AgentRole.PLANNING, default_llm=llm)
-        self.planning_reviewer_llm = planning_reviewer_llm or ModelTierRegistry.get_provider_for_role(
-            AgentRole.PLANNING_REVIEWER,
-            default_llm=llm,
-        )
+        self.intake_llm = roles["intake_llm"]
+        self.reviewer_llm = roles["reviewer_llm"]
+        self.planning_llm = roles["planning_llm"]
+        self.planning_reviewer_llm = roles["planning_reviewer_llm"]
 
         self.intake_agent = IntakeAgent(
             llm=self.intake_llm,
@@ -115,8 +155,14 @@ class DeliveryManager(BaseAgent):
         )
 
     @staticmethod
-    def classify_decision_door(planning_spec: PlanningSpec) -> tuple[BezosDoorType, list[str]]:
-        """Classifies technical plan into One-Way Door (Type 1) vs Two-Way Door (Type 2)."""
+    def classify_decision_door(planning_spec: PlanningSpec, requirement: str = "") -> tuple[BezosDoorType, list[str]]:
+        """Classifies technical plan into One-Way Door (Type 1) vs Two-Way Door (Type 2).
+
+        Type-1 when the plan lists a data-model or API change, and also on deterministic signals computed in
+        Python (`door_signals`: a db/api task, Auth / schema / public-contract wording, a plan too thin to
+        classify). The signals only ever raise the door; the planning model cannot lower it by leaving its two
+        lists empty.
+        """
         reasons: list[str] = []
         if planning_spec.data_model_changes:
             entities = ", ".join(d.entity_name for d in planning_spec.data_model_changes)
@@ -125,6 +171,8 @@ class DeliveryManager(BaseAgent):
         if planning_spec.api_contracts:
             endpoints = ", ".join(f"{a.method.upper()} {a.endpoint}" for a in planning_spec.api_contracts)
             reasons.append(f"Thay đổi hợp đồng API ngoại vi ({len(planning_spec.api_contracts)} endpoints: {endpoints})")
+
+        reasons.extend(type1_signal_reasons(planning_spec, requirement))
 
         if reasons:
             return BezosDoorType.TYPE_1_ONE_WAY, reasons
@@ -149,6 +197,14 @@ class DeliveryManager(BaseAgent):
                 lines.append(f"- [{q.topic}] {q.question} ({q.reason})")
         return "\n".join(lines)
 
+    @property
+    def storage(self) -> SessionStorage:
+        return require_dependency(self._storage, component="DeliveryManager", name="storage")
+
+    @storage.setter
+    def storage(self, value: SessionStorage | None) -> None:
+        self._storage = value
+
     def _is_any_provider_synthetic(self) -> bool:
         return any(
             bool(getattr(p, "is_synthetic", False))
@@ -165,7 +221,7 @@ class DeliveryManager(BaseAgent):
     ) -> SessionState:
         """Persists a durable HITLCheckpoint and publishes HITLRequestedEvent."""
         session.status = PipelineStatus.HITL_PENDING
-        session.pending_checkpoint = checkpoint.model_dump()
+        session.pending_checkpoint = checkpoint
         session.log_action("DeliveryManager", action_name, details)
 
         hitl_event = HITLRequestedEvent(
@@ -174,6 +230,7 @@ class DeliveryManager(BaseAgent):
             title=checkpoint.title,
             description=checkpoint.description,
             options=checkpoint.options,
+            required_role=HITL_REQUIRED_ROLE,
         )
         await self.event_bus.publish(hitl_event)
         self.storage.save(session)
@@ -189,7 +246,16 @@ class DeliveryManager(BaseAgent):
                 KBSearchRequest(query=requirement_text[:500], top_k=6, max_tokens=1200),
                 dlp=self.dlp,
             )
-        except Exception:  # noqa: BLE001 — fail-safe no-op if KB is unavailable
+        except Exception as exc:  # noqa: BLE001 — Intake continues without a pack, but not silently (5.6)
+            reason = self.dlp.sanitize(f"{type(exc).__name__}: {exc}").clean_text
+            self.event_bus.publish_sync(
+                BaseEvent(
+                    session_id=session.session_id,
+                    event_type=EventType.KB_QUERY_FAILED,
+                    payload={"reason": reason, "phase": PhaseName.INTAKE.value},
+                )
+            )
+            session.log_action("DeliveryManager", "KB_QUERY_FAILED", {"reason": reason})
             return ""
 
         if not pack.kb_initialized:
@@ -199,27 +265,27 @@ class DeliveryManager(BaseAgent):
         if pack.active_principles:
             lines.append("#### Tier 1 — Owner Principles:")
             for p in pack.active_principles:
-                lines.append(f"- {p.title}: {p.snippet[:220]}")
+                lines.append(f"- [trust={p.trust_level}] {p.title}: {p.snippet[:220]}")
         if pack.system_reality:
             lines.append("#### Tier 2 — System Reality & Past Decisions:")
             for h in pack.system_reality:
                 chosen_note = f" [Chosen: {h.chosen}]" if h.chosen else ""
                 rej_note = f" [Rejected: {'; '.join(h.rejected_alternatives)}]" if h.rejected_alternatives else ""
-                lines.append(f"- {h.title}{chosen_note}{rej_note}: {h.snippet[:220]}")
+                lines.append(f"- [trust={h.trust_level}] {h.title}{chosen_note}{rej_note}: {h.snippet[:220]}")
         if pack.revisit_alerts:
             lines.append("#### Revisit Alerts:")
             for a in pack.revisit_alerts:
-                lines.append(f"- {a['title']}: revisit when {a['revisit_when']}")
+                lines.append(f"- [trust={a.get('trust_level', 'unknown')}] {a['title']}: revisit when {a['revisit_when']}")
 
         if len(lines) <= 1:
             return ""
 
-        session.artifacts["kb_preflight_context"] = {
-            "active_principles_count": len(pack.active_principles),
-            "system_reality_count": len(pack.system_reality),
-            "revisit_alerts_count": len(pack.revisit_alerts),
-            "estimated_tokens": pack.estimated_tokens,
-        }
+        session.artifacts.kb_preflight_context = KBPreflightSummary(
+            active_principles_count=len(pack.active_principles),
+            system_reality_count=len(pack.system_reality),
+            revisit_alerts_count=len(pack.revisit_alerts),
+            estimated_tokens=pack.estimated_tokens,
+        )
         return "\n".join(lines)
 
     async def _run_intake_rework_loop(
@@ -238,22 +304,26 @@ class DeliveryManager(BaseAgent):
                 phase_rounds,
                 human_feedback=session.human_feedback_history,
             )
-            combined_ctx = "\n\n".join(p for p in [kb_preflight_ctx, reflexion_ctx] if p)
 
             session.log_action("DeliveryManager", "DISPATCH_INTAKE_AGENT", {"round": round_num})
+            # Reflexion stays inside INPUT; the KB pack goes to its own REFERENCE CONTEXT block (D11).
             intake_payload: str | dict[str, Any] = (
-                {"requirement": requirement_text, "reflexion_context": combined_ctx}
-                if combined_ctx
+                {
+                    "requirement": requirement_text,
+                    "reflexion_context": reflexion_ctx,
+                    "reference_context": kb_preflight_ctx,
+                }
+                if (reflexion_ctx or kb_preflight_ctx)
                 else requirement_text
             )
             intake_result = await self.intake_agent.run_isolated(intake_payload, session_id=session_id)
-            session.artifacts["intake_analysis"] = intake_result.model_dump()
-            session.gate_results["Intake_Readiness_Gate"] = {
-                "score": intake_result.weighted_score,
-                "verdict": intake_result.verdict.value,
-                "threshold": self.threshold,
-                "round": round_num,
-            }
+            session.artifacts.intake_analysis = intake_result.model_dump(mode="json")
+            session.gate_results["Intake_Readiness_Gate"] = GateResult(
+                score=intake_result.weighted_score,
+                verdict=intake_result.verdict.value,
+                threshold=self.threshold,
+                round=round_num,
+            )
 
             session.log_action("DeliveryManager", "DISPATCH_INDEPENDENT_REVIEWER", {"round": round_num})
             prior_debate = ReworkCircuitBreaker.summarize_debate(phase_rounds) if phase_rounds else ""
@@ -264,7 +334,7 @@ class DeliveryManager(BaseAgent):
                 "prior_debate": prior_debate,
             }
             review_verdict = await self.reviewer_agent.run_isolated(review_payload, session_id=session_id)
-            session.artifacts["independent_review"] = review_verdict.model_dump()
+            session.artifacts.independent_review = review_verdict.model_dump(mode="json")
 
             passed = intake_result.verdict.value == "PASS" and review_verdict.approved
             critiques = [
@@ -303,7 +373,7 @@ class DeliveryManager(BaseAgent):
             if should_stop:
                 record.circuit_breaker_triggered = not passed
                 record.stop_reason = stop_reason
-                session.rework_history.extend([r.model_dump() for r in phase_rounds])
+                session.rework_history.extend(r.model_copy(deep=True) for r in phase_rounds)
                 return intake_result, passed, phase_rounds
 
             session.log_action(
@@ -312,8 +382,12 @@ class DeliveryManager(BaseAgent):
                 {"round": round_num, "next_round": round_num + 1, "blocker_count": len(critiques)},
             )
 
-        assert intake_result is not None
-        session.rework_history.extend([r.model_dump() for r in phase_rounds])
+        if intake_result is None:
+            raise InternalStateError(
+                "Intake rework loop finished without producing a result",
+                details={"phase": "intake", "session_id": session_id, "max_rework_rounds": self.max_rework_rounds},
+            )
+        session.rework_history.extend(r.model_copy(deep=True) for r in phase_rounds)
         return intake_result, False, phase_rounds
 
     async def _run_planning_rework_loop(
@@ -347,7 +421,7 @@ class DeliveryManager(BaseAgent):
                 else intake_result
             )
             planning_spec = await self.planning_agent.run_isolated(plan_payload, session_id=session_id)
-            session.artifacts["planning_spec"] = planning_spec.model_dump()
+            session.artifacts.planning_spec = planning_spec.model_dump(mode="json")
 
             session.log_action("DeliveryManager", "DISPATCH_PLANNING_REVIEWER", {"round": round_num})
             prior_debate = ReworkCircuitBreaker.summarize_debate(phase_rounds) if phase_rounds else ""
@@ -357,13 +431,13 @@ class DeliveryManager(BaseAgent):
                 "prior_debate": prior_debate,
             }
             plan_verdict = await self.planning_reviewer_agent.run_isolated(review_payload, session_id=session_id)
-            session.artifacts["planning_review"] = plan_verdict.model_dump()
-            session.gate_results["Planning_Architecture_Gate"] = {
-                "score": plan_verdict.score,
-                "approved": plan_verdict.approved,
-                "threshold": self.threshold,
-                "round": round_num,
-            }
+            session.artifacts.planning_review = plan_verdict.model_dump(mode="json")
+            session.gate_results["Planning_Architecture_Gate"] = GateResult(
+                score=plan_verdict.score,
+                approved=plan_verdict.approved,
+                threshold=self.threshold,
+                round=round_num,
+            )
 
             critiques = [
                 CritiqueItem(
@@ -400,7 +474,7 @@ class DeliveryManager(BaseAgent):
             if should_stop:
                 record.circuit_breaker_triggered = not plan_verdict.approved
                 record.stop_reason = stop_reason
-                session.rework_history.extend([r.model_dump() for r in phase_rounds])
+                session.rework_history.extend(r.model_copy(deep=True) for r in phase_rounds)
                 return planning_spec, plan_verdict, bool(plan_verdict.approved), phase_rounds
 
             session.log_action(
@@ -409,11 +483,15 @@ class DeliveryManager(BaseAgent):
                 {"round": round_num, "next_round": round_num + 1, "blocker_count": len(critiques)},
             )
 
-        assert planning_spec is not None
-        session.rework_history.extend([r.model_dump() for r in phase_rounds])
+        if planning_spec is None:
+            raise InternalStateError(
+                "Planning rework loop finished without producing a spec",
+                details={"phase": "planning", "session_id": session_id, "max_rework_rounds": self.max_rework_rounds},
+            )
+        session.rework_history.extend(r.model_copy(deep=True) for r in phase_rounds)
         return planning_spec, plan_verdict, False, phase_rounds
 
-    async def execute(self, payload: dict[str, Any], session_id: str) -> SessionState:
+    async def execute(self, payload: dict[str, Any], session_id: str) -> SessionState:  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
         """Runs (or resumes from checkpoint) the orchestrated delivery governance pipeline."""
         raw_requirement = str(payload.get("requirement", ""))
         clean_requirement = self.dlp.sanitize(raw_requirement).clean_text
@@ -423,10 +501,10 @@ class DeliveryManager(BaseAgent):
         existing = self.storage.get(session_id)
         if existing:
             session = existing
-            if not clean_requirement and session.artifacts.get("requirement"):
-                clean_requirement = str(session.artifacts["requirement"])
+            if not clean_requirement and session.artifacts.requirement:
+                clean_requirement = session.artifacts.requirement
             elif clean_requirement:
-                session.artifacts["requirement"] = clean_requirement
+                session.artifacts.requirement = clean_requirement
             session.status = PipelineStatus.RUNNING
         else:
             session = SessionState(
@@ -437,17 +515,17 @@ class DeliveryManager(BaseAgent):
                 is_synthetic=self._is_any_provider_synthetic(),
             )
             if clean_requirement:
-                session.artifacts["requirement"] = clean_requirement
+                session.artifacts.requirement = clean_requirement
 
         if self._is_any_provider_synthetic():
             session.is_synthetic = True
-            session.artifacts["synthetic"] = True
+            session.artifacts.synthetic = True
 
-        intake_div = ModelTierRegistry.classify_model_diversity(self.intake_llm, self.reviewer_llm)
-        planning_div = ModelTierRegistry.classify_model_diversity(self.planning_llm, self.planning_reviewer_llm)
-        session.artifacts["model_diversity"] = {
-            "intake_vs_reviewer": intake_div,
-            "planning_vs_reviewer": planning_div,
+        intake_div = classify_model_diversity(self.intake_llm, self.reviewer_llm)
+        planning_div = classify_model_diversity(self.planning_llm, self.planning_reviewer_llm)
+        session.artifacts.model_diversity = {
+            "intake_vs_reviewer": ModelDiversity.model_validate(intake_div),
+            "planning_vs_reviewer": ModelDiversity.model_validate(planning_div),
         }
 
         session.log_action(
@@ -457,7 +535,7 @@ class DeliveryManager(BaseAgent):
                 "title": session.title,
                 "resumed_completed_phases": list(session.completed_phases),
                 "is_synthetic": session.is_synthetic,
-                "model_diversity": session.artifacts["model_diversity"],
+                "model_diversity": session.artifacts.model_diversity,
             },
         )
         self.storage.save(session)
@@ -486,8 +564,9 @@ class DeliveryManager(BaseAgent):
                 )
 
                 if not intake_passed:
-                    review_data = session.artifacts.get("independent_review", {})
-                    findings = review_data.get("critical_findings", [])
+                    review_data = session.artifacts.independent_review or {}
+                    raw_findings = review_data.get("critical_findings")
+                    findings = [str(f) for f in raw_findings] if isinstance(raw_findings, list) else []
                     debate_summary = ReworkCircuitBreaker.summarize_debate(intake_rounds)
                     checkpoint = HITLCheckpoint(
                         checkpoint_id=f"hitl-intake-{session_id}",
@@ -519,7 +598,7 @@ class DeliveryManager(BaseAgent):
                 session.log_action("DeliveryManager", "INTAKE_GATE_PASSED", {"next_phase": PhaseName.PLANNING.value, "trust_level": session.trust_level.value})
                 self.storage.save(session)
             else:
-                intake_result = IntakeAnalysisResult.model_validate(session.artifacts["intake_analysis"])
+                intake_result = IntakeAnalysisResult.model_validate(session.artifacts.intake_analysis)
 
             # PHASE 2: B0 PLANNING (Skip if already completed in checkpoint)
             if PhaseName.PLANNING.value not in session.completed_phases:
@@ -539,11 +618,11 @@ class DeliveryManager(BaseAgent):
                     requirement_text=clean_requirement,
                 )
 
-                door_type, door_reasons = self.classify_decision_door(planning_spec)
-                session.artifacts["bezos_door_classification"] = {
-                    "door_type": door_type.value,
-                    "reasons": door_reasons,
-                }
+                door_type, door_reasons = self.classify_decision_door(planning_spec, clean_requirement)
+                session.artifacts.bezos_door_classification = DoorClassification(
+                    door_type=door_type.value,
+                    reasons=list(door_reasons),
+                )
 
                 registry_audit = DependencyRegistryAudit()
                 detected_pkgs: set[str] = set()
@@ -555,7 +634,7 @@ class DeliveryManager(BaseAgent):
                 unvetted_packages: list[str] = []
                 if detected_pkgs:
                     audit_result = registry_audit.audit_packages(detected_pkgs)
-                    session.artifacts["dependency_registry_audit"] = audit_result.model_dump()
+                    session.artifacts.dependency_registry_audit = audit_result
                     if not audit_result.passed:
                         unvetted_packages = list(audit_result.unvetted_packages)
                         session.log_action(
@@ -566,19 +645,18 @@ class DeliveryManager(BaseAgent):
 
                 # Only snapshot test baseline when caller explicitly specifies a target test_dir
                 # (never implicitly hash cwd 'tests/' — use `luna verify-tests` for standalone verification)
+                # Requirement 7 (D10): an unsigned baseline would be rejected by `verify`, and the
+                # pipeline has no human signer, so it no longer writes one. It only records the skip.
                 explicit_test_dir = payload.get("test_dir")
                 if explicit_test_dir:
-                    test_dir = Path(explicit_test_dir)
-                    if test_dir.exists():
-                        suite_hash = TestIntegrityGuard.compute_suite_hash(test_dir)
-                        file_map = TestIntegrityGuard.get_test_files_map(test_dir)
-                        session.artifacts["baseline_test_suite_hash"] = suite_hash
-                        session.artifacts["baseline_test_files_map"] = file_map
-                        session.log_action(
-                            "DeliveryManager",
-                            "TEST_INTEGRITY_SNAPSHOT_CAPTURED",
-                            {"test_dir": str(test_dir), "suite_hash": suite_hash, "file_count": len(file_map)},
-                        )
+                    session.log_action(
+                        "DeliveryManager",
+                        "TEST_INTEGRITY_SNAPSHOT_SKIPPED",
+                        {
+                            "test_dir": str(explicit_test_dir),
+                            "reason": "No human signer in the pipeline; run `luna verify-tests snapshot` to sign a baseline.",
+                        },
+                    )
 
                 if not plan_passed:
                     debate_summary = ReworkCircuitBreaker.summarize_debate(plan_rounds)
@@ -624,7 +702,7 @@ class DeliveryManager(BaseAgent):
                         details={"unvetted_packages": unvetted_packages},
                     )
 
-                if door_type == BezosDoorType.TYPE_1_ONE_WAY and not session.artifacts.get("type1_door_approved"):
+                if door_type == BezosDoorType.TYPE_1_ONE_WAY and not session.artifacts.type1_door_approved:
                     checkpoint = HITLCheckpoint(
                         checkpoint_id=f"hitl-type1-approval-{session_id}",
                         phase=PhaseName.PLANNING.value,
@@ -649,17 +727,17 @@ class DeliveryManager(BaseAgent):
             session.pending_checkpoint = None
             session.current_phase = PhaseName.BUILD
             session.status = PipelineStatus.COMPLETED
-            door_info = session.artifacts.get("bezos_door_classification", {})
+            door_info = session.artifacts.bezos_door_classification
             session.log_action(
                 "DeliveryManager",
                 "PLANNING_GATE_PASSED_AUTONOMOUS",
-                {"door_type": door_info.get("door_type", "unknown"), "next_phase": PhaseName.BUILD.value},
+                {"door_type": door_info.door_type if door_info else "unknown", "next_phase": PhaseName.BUILD.value},
             )
             await self.event_bus.publish(
                 BaseEvent(
                     session_id=session_id,
                     event_type=EventType.PHASE_COMPLETED,
-                    payload={"phase": PhaseName.PLANNING.value, "status": "passed", "door_type": door_info.get("door_type")},
+                    payload={"phase": PhaseName.PLANNING.value, "status": "passed", "door_type": door_info.door_type if door_info else None},
                 )
             )
             self.storage.save(session)
@@ -678,96 +756,45 @@ class DeliveryManager(BaseAgent):
         action: HITLAction | str,
         reason: str = "",
         feedback: str = "",
-        actor: str = "Lead",
+        *,
+        credential: ApprovalCredential | None = None,
+        entry_point: EntryPoint = "cli",
+        claimed_name: str = "",
+        claimed_signoff: str = "",
+        credential_source: CredentialSource = "signed_key",
+        approver_unavailable: bool = False,
+        now: datetime | None = None,
         resume: bool = True,
     ) -> SessionState:
-        """Resolves a pending HITL checkpoint using 4 standard actions and optionally resumes execution."""
-        session = self.storage.get(session_id)
-        if not session:
-            raise ValueError(f"Không tìm thấy phiên '{session_id}'.")
+        """Resolves a pending HITL checkpoint and optionally resumes execution.
 
-        if session.status != PipelineStatus.HITL_PENDING or not session.pending_checkpoint:
-            raise ValueError(
-                f"Phiên '{session_id}' không ở trạng thái HITL_PENDING (hiện tại: {session.status.value})."
-            )
-
-        resolved_action = action if isinstance(action, HITLAction) else HITLAction(str(action).lower())
-        checkpoint = HITLCheckpoint.model_validate(session.pending_checkpoint)
-        checkpoint.pending = False
-        checkpoint.resolved_action = resolved_action
-        checkpoint.resolved_by = actor
-        checkpoint.resolved_reason = reason
-        checkpoint.human_feedback = self.dlp.sanitize(feedback).clean_text if feedback else ""
-        checkpoint.resolved_at = datetime.now(UTC).isoformat()
-
-        session.human_feedback_history.append(
-            {
-                "checkpoint_id": checkpoint.checkpoint_id,
-                "phase": checkpoint.phase,
-                "action": resolved_action.value,
-                "actor": actor,
-                "reason": reason,
-                "feedback": checkpoint.human_feedback,
-                "timestamp": checkpoint.resolved_at,
-            }
+        The resolution itself (Approval_Guard call before any change, denial audit, the four actions)
+        lives in `GovernanceService.resolve_session_checkpoint` (Requirement 20.1, D26). This method
+        adds only what needs the pipeline: running the session again after approve / feedback / edit.
+        """
+        service = GovernanceService(
+            session_storage=self.storage,
+            approval_guard=self.approval_guard,
+            event_bus=self.event_bus,
+            dlp=self.dlp,
         )
-        session.log_action(
-            actor,
-            f"HITL_{resolved_action.value.upper()}",
-            {
-                "checkpoint_id": checkpoint.checkpoint_id,
-                "gate_type": checkpoint.gate_type,
-                "reason": reason,
-            },
+        resolved = await service.resolve_session_checkpoint(
+            session_id,
+            action,
+            reason,
+            feedback,
+            credential=credential,
+            entry_point=entry_point,
+            claimed_name=claimed_name,
+            claimed_signoff=claimed_signoff,
+            credential_source=credential_source,
+            approver_unavailable=approver_unavailable,
+            now=now,
         )
-
-        await self.event_bus.publish(
-            HITLResolvedEvent(
-                session_id=session_id,
-                checkpoint_id=checkpoint.checkpoint_id,
-                action=resolved_action.value,
-                actor=actor,
-                reason=reason,
-                feedback_text=checkpoint.human_feedback,
-            )
-        )
-
-        if resolved_action == HITLAction.REJECT:
-            session.status = PipelineStatus.CANCELLED
-            session.pending_checkpoint = checkpoint.model_dump()
-            self.storage.save(session)
-            return session
-
-        if resolved_action == HITLAction.APPROVE:
-            if checkpoint.gate_type in ("intake_gate", "intake_self_evaluated"):
-                if session.trust_level != SessionTrustLevel.BLIND_REVIEWED:
-                    session.trust_level = SessionTrustLevel.HUMAN_VERIFIED
-                if "Readiness_Gate_6Dim" in session.gate_results and isinstance(session.gate_results["Readiness_Gate_6Dim"], dict):
-                    session.gate_results["Readiness_Gate_6Dim"]["trust_level"] = session.trust_level.value
-                    session.gate_results["Readiness_Gate_6Dim"]["verified"] = True
-                session.mark_phase_completed(PhaseName.INTAKE)
-            elif checkpoint.gate_type in ("type1_door", "dependency_audit", "planning_gate"):
-                session.artifacts["type1_door_approved"] = True
-                session.mark_phase_completed(PhaseName.PLANNING)
-            session.pending_checkpoint = None
-            session.status = PipelineStatus.RUNNING
-            self.storage.save(session)
-
-        elif resolved_action in (HITLAction.FEEDBACK, HITLAction.EDIT):
-            if checkpoint.human_feedback:
-                prev_req = str(session.artifacts.get("requirement", ""))
-                session.artifacts["requirement"] = (
-                    f"{prev_req}\n\n[BỔ SUNG TỪ {actor.upper()}]: {checkpoint.human_feedback}"
-                    if prev_req
-                    else checkpoint.human_feedback
-                )
-            session.pending_checkpoint = None
-            session.status = PipelineStatus.RUNNING
-            self.storage.save(session)
-
-        if resume:
+        session = resolved.session
+        if resume and resolved.resumable:
             return await self.run_isolated(
-                {"requirement": session.artifacts.get("requirement", ""), "title": session.title},
+                {"requirement": session.artifacts.requirement or "", "title": session.title},
                 session_id=session_id,
             )
         return session

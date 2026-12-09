@@ -3,8 +3,8 @@
 
 from typing import Any
 
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.core.events import EventBus
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.watchdog import WatchdogTimer
 from luna.phases.b0_intake.analyzer import IntakeAnalyzer
 from luna.phases.b0_intake.models import IntakeAnalysisResult
@@ -42,6 +42,10 @@ class IntakeAgent(BaseAgent):
             reflexion = str(payload.get("reflexion_context", "")).strip()
             combined = f"{raw_req}\n\n{reflexion}" if reflexion else raw_req
             topic_hint = payload.get("topic_hint")
-            return await self.analyzer.analyze(combined, session_id=session_id, topic_hint=topic_hint)
+            # KB context travels separately and never enters the INPUT block (Requirement 5, D11).
+            reference = str(payload.get("reference_context", "")).strip()
+            return await self.analyzer.analyze(
+                combined, session_id=session_id, topic_hint=topic_hint, reference_context=reference
+            )
 
         return await self.analyzer.analyze(payload, session_id=session_id)

@@ -1,6 +1,5 @@
 """Unit tests for Multi-Agent Delivery Manager & Isolated Reviewer."""
 
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.agents.base import BaseAgent
 from luna.agents.delivery_manager import DeliveryManager
 from luna.agents.intake_agent import IntakeAgent
@@ -8,13 +7,14 @@ from luna.agents.planning_reviewer_agent import PlanningReviewVerdict
 from luna.agents.reviewer_agent import ReviewerAgent, ReviewVerdict
 from luna.core.events import EventBus, EventType, HITLRequestedEvent
 from luna.core.persistence import SessionStorage
+from luna.core.ports.llm import BaseLLMProvider
 from luna.core.state import PhaseName, PipelineStatus
 from luna.phases.b0_intake.models import (
     DimensionScore,
     IntakeAnalysisResult,
     IntakeVerdict,
 )
-from luna.phases.b0_planning.models import PlanningSpec
+from luna.phases.b0_planning.models import PlanningSpec, PlanTask
 
 
 class MockMultiAgentLLM(BaseLLMProvider):
@@ -102,12 +102,17 @@ class MockMultiAgentLLM(BaseLLMProvider):
                 )
 
         if schema == PlanningSpec:
+            # cũ → mới (2C): cũ plan không có task và tổng quan 28 ký tự, nên ra Type-2 và phiên tự chạy xong;
+            # mới plan mỏng như vậy là Type-1 (không đủ thông tin để phân loại). Mock nay là một plan nội bộ
+            # đầy đủ, để test vẫn kiểm đúng điều nó định kiểm: Type-2 thì phiên tự hoàn tất.
             return PlanningSpec(
                 feature_name="Checkout Feature",
-                architecture_overview="Clean hexagonal architecture",
+                architecture_overview="Clean hexagonal architecture for the checkout feature",
                 api_contracts=[],
                 data_model_changes=[],
-                tasks_breakdown=[],
+                tasks_breakdown=[
+                    PlanTask(task_id="T1", title="Add checkout helper", layer="core", acceptance_criteria=["All tests pass"])
+                ],
                 edge_cases=[],
                 definition_of_done=["All tests pass"],
             )
@@ -126,8 +131,9 @@ class MockMultiAgentLLM(BaseLLMProvider):
 
 def test_agent_inheritance():
     """Verify that IntakeAgent and ReviewerAgent properly inherit from BaseAgent."""
-    intake = IntakeAgent()
-    reviewer = ReviewerAgent()
+    # cũ → mới (task 23.3): cũ dựa vào GeminiProvider() mặc định; mới truyền provider tường minh
+    intake = IntakeAgent(llm=MockMultiAgentLLM(should_pass=True))
+    reviewer = ReviewerAgent(llm=MockMultiAgentLLM(should_pass=True))
     assert isinstance(intake, BaseAgent)
     assert isinstance(reviewer, BaseAgent)
     assert intake.name == "IntakeAgent"
@@ -163,8 +169,8 @@ async def test_delivery_manager_orchestration_pass(tmp_path):
     )
     assert session.status == PipelineStatus.COMPLETED
     assert session.current_phase in (PhaseName.PLANNING, PhaseName.BUILD)
-    assert "intake_analysis" in session.artifacts
-    assert "independent_review" in session.artifacts
+    assert session.artifacts.intake_analysis is not None
+    assert session.artifacts.independent_review is not None
 
     # Verify independent task events emitted
     task_start_events = [e for e in events if e.event_type == EventType.TASK_STARTED]

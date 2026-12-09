@@ -1,0 +1,256 @@
+{
+  "$defs": {
+    "ErrorEnvelope": {
+      "additionalProperties": false,
+      "description": "`{\"ok\": false, \"error\": {...}}`: every failed command with `--json`, including the shared error boundary.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorObject"
+        },
+        "ok": {
+          "const": false,
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "error"
+      ],
+      "title": "ErrorEnvelope",
+      "type": "object"
+    },
+    "ErrorObject": {
+      "additionalProperties": false,
+      "description": "The error of a failed command: a stable code (docs/ERRORS.md), a message and optional details.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorObject",
+      "type": "object"
+    },
+    "KBContextPack": {
+      "description": "4-Tier Decision Context Pack returned by CLI, MCP, and Pre-Flight Injection.",
+      "properties": {
+        "active_principles": {
+          "items": {
+            "$ref": "#/$defs/KBSearchHit"
+          },
+          "title": "Active Principles",
+          "type": "array"
+        },
+        "estimated_tokens": {
+          "default": 0,
+          "title": "Estimated Tokens",
+          "type": "integer"
+        },
+        "external_references": {
+          "additionalProperties": true,
+          "title": "External References",
+          "type": "object"
+        },
+        "inferred_notes": {
+          "items": {
+            "$ref": "#/$defs/KBSearchHit"
+          },
+          "title": "Inferred Notes",
+          "type": "array"
+        },
+        "kb_initialized": {
+          "default": true,
+          "title": "Kb Initialized",
+          "type": "boolean"
+        },
+        "query": {
+          "title": "Query",
+          "type": "string"
+        },
+        "revisit_alerts": {
+          "items": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "title": "Revisit Alerts",
+          "type": "array"
+        },
+        "stale_warnings": {
+          "items": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "title": "Stale Warnings",
+          "type": "array"
+        },
+        "system_reality": {
+          "items": {
+            "$ref": "#/$defs/KBSearchHit"
+          },
+          "title": "System Reality",
+          "type": "array"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "title": "KBContextPack",
+      "type": "object"
+    },
+    "KBSearchHit": {
+      "description": "A single scored knowledge hit inside a Decision Context Pack.",
+      "properties": {
+        "chosen": {
+          "default": "",
+          "title": "Chosen",
+          "type": "string"
+        },
+        "doc_type": {
+          "title": "Doc Type",
+          "type": "string"
+        },
+        "domain": {
+          "title": "Domain",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "problem": {
+          "default": "",
+          "title": "Problem",
+          "type": "string"
+        },
+        "rejected_alternatives": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Rejected Alternatives",
+          "type": "array"
+        },
+        "revisit_when": {
+          "default": "",
+          "title": "Revisit When",
+          "type": "string"
+        },
+        "score": {
+          "title": "Score",
+          "type": "number"
+        },
+        "snippet": {
+          "title": "Snippet",
+          "type": "string"
+        },
+        "source_uri": {
+          "title": "Source Uri",
+          "type": "string"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        },
+        "tier": {
+          "title": "Tier",
+          "type": "integer"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "trust_level": {
+          "title": "Trust Level",
+          "type": "string"
+        },
+        "updated_at": {
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "tier",
+        "doc_type",
+        "trust_level",
+        "status",
+        "title",
+        "domain",
+        "snippet",
+        "source_uri",
+        "updated_at",
+        "score"
+      ],
+      "title": "KBSearchHit",
+      "type": "object"
+    },
+    "KbSearchOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": true,
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "pack": {
+          "$ref": "#/$defs/KBContextPack"
+        }
+      },
+      "required": [
+        "ok",
+        "pack"
+      ],
+      "title": "KbSearchOutput",
+      "type": "object"
+    }
+  },
+  "$id": "luna/cli/kb-search.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/KbSearchOutput"
+    },
+    {
+      "$ref": "#/$defs/ErrorEnvelope"
+    }
+  ],
+  "title": "luna kb search --json",
+  "x-luna-schema-version": 1
+}

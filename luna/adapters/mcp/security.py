@@ -14,7 +14,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from luna.core.security.dlp import ZeroTrustDLP
+from luna.core.errors import REASON_OUTSIDE_WORKSPACE, InvalidInputError, WorkspaceAccessDeniedError
+from luna.core.security.dlp import ZeroTrustDLP, sanitize_data
 
 URI_SCHEME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
@@ -25,7 +26,7 @@ class WorkspaceGuard:
     def __init__(self, workspace_root: Path | str) -> None:
         root = Path(workspace_root).resolve()
         if not root.is_dir():
-            raise ValueError(f"Workspace root does not exist or is not a directory: {root}")
+            raise InvalidInputError(f"Workspace root does not exist or is not a directory: {root}")
         self.workspace_root = root
 
     def resolve_path(
@@ -38,13 +39,13 @@ class WorkspaceGuard:
     ) -> Path:
         """Resolves a path strictly within workspace_root, rejecting traversal and symlink escapes."""
         if not user_path or not user_path.strip():
-            raise ValueError("Path cannot be empty.")
+            raise WorkspaceAccessDeniedError("Path cannot be empty.")
 
         cleaned = user_path.strip()
         if "\x00" in cleaned:
-            raise ValueError("Path contains null byte.")
+            raise WorkspaceAccessDeniedError("Path contains null byte.")
         if URI_SCHEME_PATTERN.match(cleaned):
-            raise ValueError(f"URI schemes are forbidden in local workspace paths: '{cleaned}'.")
+            raise WorkspaceAccessDeniedError(f"URI schemes are forbidden in local workspace paths: '{cleaned}'.")
 
         raw_path = Path(cleaned)
         candidate = raw_path if raw_path.is_absolute() else (self.workspace_root / raw_path)
@@ -52,23 +53,28 @@ class WorkspaceGuard:
         # Resolve symlinks and relative segments (.., .)
         resolved = candidate.resolve()
         if not resolved.is_relative_to(self.workspace_root):
-            raise ValueError(
-                f"Access denied (T-03): Path '{user_path}' resolves outside workspace_root '{self.workspace_root}'."
+            raise WorkspaceAccessDeniedError(
+                f"Access denied (T-03): Path '{user_path}' resolves outside workspace_root '{self.workspace_root}'.",
+                details={
+                    "reason": REASON_OUTSIDE_WORKSPACE,
+                    "path": user_path,
+                    "workspace_root": str(self.workspace_root),
+                },
             )
 
         if must_exist and not resolved.exists():
-            raise ValueError(f"Target path does not exist inside workspace: '{user_path}'.")
+            raise WorkspaceAccessDeniedError(f"Target path does not exist inside workspace: '{user_path}'.")
 
         if expect_dir:
             if must_exist and not resolved.is_dir():
-                raise ValueError(f"Expected a directory inside workspace: '{user_path}'.")
+                raise WorkspaceAccessDeniedError(f"Expected a directory inside workspace: '{user_path}'.")
         else:
             if must_exist and not resolved.is_file():
-                raise ValueError(f"Expected a file inside workspace: '{user_path}'.")
+                raise WorkspaceAccessDeniedError(f"Expected a file inside workspace: '{user_path}'.")
 
         if allowed_suffixes is not None and resolved.suffix.lower() not in allowed_suffixes:
             allowed_str = ", ".join(allowed_suffixes)
-            raise ValueError(
+            raise WorkspaceAccessDeniedError(
                 f"Unsupported file type '{resolved.suffix or '(none)'}'. Allowed: {allowed_str}."
             )
 
@@ -76,14 +82,10 @@ class WorkspaceGuard:
 
 
 def sanitize_for_mcp(value: Any, dlp: ZeroTrustDLP) -> Any:
-    """Recursively sanitizes strings with ZeroTrustDLP before leaving the MCP server."""
-    if isinstance(value, str):
-        return dlp.sanitize(value).clean_text
-    if isinstance(value, list):
-        return [sanitize_for_mcp(item, dlp) for item in value]
-    if isinstance(value, dict):
-        return {k: sanitize_for_mcp(v, dlp) for k, v in value.items()}
-    return value
+    """Recursively sanitizes strings with ZeroTrustDLP before leaving the MCP server.
+
+    Kept as a name for existing callers; delegates to the core `sanitize_data` (D14)."""
+    return sanitize_data(value, dlp)
 
 
 def mcp_ok(data: Any, dlp: ZeroTrustDLP | None = None) -> str:
@@ -99,16 +101,19 @@ def mcp_error(
     *,
     hint: str = "",
     dlp: ZeroTrustDLP | None = None,
+    fields: dict[str, Any] | None = None,
 ) -> str:
-    """Builds a DLP-sanitized structured JSON error envelope (no raw tracebacks — V-02)."""
+    """Builds a DLP-sanitized structured JSON error envelope (no raw tracebacks — V-02).
+
+    `fields` adds structured keys to the error object (e.g. checkpoint_id, status)."""
     active_dlp = dlp or ZeroTrustDLP()
-    payload = {
-        "ok": False,
-        "data": None,
-        "error": {
-            "code": code,
-            "message": active_dlp.sanitize(message).clean_text,
-            "hint": active_dlp.sanitize(hint).clean_text if hint else "",
-        },
+    error: dict[str, Any] = {
+        "code": code,
+        "message": active_dlp.sanitize(message).clean_text,
+        "hint": active_dlp.sanitize(hint).clean_text if hint else "",
     }
+    for key, value in (fields or {}).items():
+        if key not in error:
+            error[key] = sanitize_for_mcp(value, active_dlp)
+    payload = {"ok": False, "data": None, "error": error}
     return json.dumps(payload, ensure_ascii=False)

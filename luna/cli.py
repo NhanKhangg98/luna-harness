@@ -3,14 +3,26 @@
 import asyncio
 import json
 import os
+import sys
 from pathlib import Path
+from typing import Any, NoReturn
 
 import typer
 from dotenv import load_dotenv
 from pydantic import ValidationError
+from rich.markup import escape
 from rich.table import Table
 
-from luna import __version__
+from luna import __version__, settings_context
+from luna.adapters.approval import wiring
+from luna.adapters.cli.approval_flow import (
+    CredentialAttempt,
+    denial_text,
+    obtain_credential,
+    print_approval_request,
+    warn_if_strict_tty_env,
+)
+from luna.adapters.cli.approver_commands import approver_app
 from luna.adapters.cli.console import (
     console,
     console_event_listener,
@@ -20,16 +32,41 @@ from luna.adapters.cli.console import (
     display_tasks_table,
     display_tickets_table,
     print_banner,
+    set_banner_enabled,
 )
 from luna.adapters.cli.docs_commands import docs_app
+from luna.adapters.cli.errors import run_with_error_boundary, wrap_luna_errors
 from luna.adapters.cli.governance_commands import bug_app, cr_app, task_app
+from luna.adapters.cli.init_flow import run_init
+from luna.adapters.cli.json_output import emit_model
 from luna.adapters.cli.kb_commands import kb_app
+from luna.adapters.cli.messages import (
+    DEFAULT_CANCEL_REASON,
+    DEFAULT_REJECT_REASON,
+    REQUIRED_SETTING_HINTS,
+)
+from luna.adapters.cli.output_models import (
+    BreakOutput,
+    CapabilityRegisterOutput,
+    CapabilityRejectEnvelope,
+    CapabilityRejectError,
+    ErrorEnvelope,
+    ErrorObject,
+    SessionDeleteOutput,
+    SessionListOutput,
+    SessionSummary,
+    ShowOutput,
+    TaskCounts,
+    TelemetrySummary,
+)
+from luna.adapters.cli.schema_publisher import schema_drift, write_schema_documents
 from luna.adapters.llm.antigravity import AntigravityNativeProvider
-from luna.adapters.llm.base import BaseLLMProvider
 from luna.adapters.llm.gemini import GeminiProvider
 from luna.adapters.llm.tiering import ModelTierRegistry
 from luna.agents import BusinessQAAgent, RedTeamHackerAgent
 from luna.agents.delivery_manager import DeliveryManager
+from luna.application.intake import IntakeService
+from luna.application.verification import MISSING_BASELINE, VerificationService
 from luna.capability import (
     CapabilityManifest,
     CapabilityRegistry,
@@ -38,15 +75,22 @@ from luna.capability import (
     SecurityScanner,
     validate_capability_id,
 )
-from luna.core.events import EventBus
-from luna.core.persistence import SessionStorage
-from luna.core.rework import HITLAction, HITLCheckpoint, ReworkCircuitBreaker, ReworkRoundRecord
-from luna.core.security.dlp import ZeroTrustDLP
-from luna.core.security.test_integrity import TestIntegrityGuard
-from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
-from luna.core.tasks import TaskExecutionRecord
-from luna.core.tickets import TicketManager, TicketStorage
-from luna.core.watchdog import WatchdogTimer
+from luna.core.errors import HumanApprovalRequiredError
+from luna.core.persistence import SessionStorage, create_session_event_bus
+from luna.core.ports.approver import ApproverUnavailableError
+from luna.core.ports.llm import BaseLLMProvider
+from luna.core.rework import HITLAction, ReworkCircuitBreaker
+from luna.core.security.approval_requests import session_approval_request, session_is_type1_pending
+from luna.core.security.dlp import ZeroTrustDLP, sanitize_data, sanitize_model
+from luna.core.security.test_integrity import (
+    APPROVER_KEY_NOT_REGISTERED,
+    BASELINE_OK,
+    TAMPERED_BASELINE,
+    baseline_object_id,
+)
+from luna.core.session_models import GateResult
+from luna.core.state import PipelineStatus, SessionState, SessionTrustLevel
+from luna.core.tickets import TicketManager
 from luna.execution import (
     APIEndpointSpec,
     AttackRiskSeverity,
@@ -64,9 +108,30 @@ from luna.flywheel import (
 from luna.phases.b0_intake.analyzer import IntakeAnalyzer
 from luna.phases.b0_intake.models import IntakeAnalysisResult
 from luna.phases.b0_planning.models import PlanningSpec
-from luna.phases.b5_breaker import BreakerReport, SASTScanner
+from luna.phases.b5_breaker import SASTScanner
+from luna.settings import LunaSettings, describe_validation_error, reveal
+from luna.settings_context import session_storage, ticket_storage
 
 load_dotenv()
+
+
+def _ensure_utf8_console_streams() -> None:
+    """Prevents `UnicodeEncodeError` on legacy Windows consoles (cp1252) for emoji/Vietnamese help text.
+
+    Only the text layer of stdout/stderr is reconfigured; `luna mcp serve` is unaffected because the
+    MCP SDK wraps `sys.stdout.buffer` with its own UTF-8 writer.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        encoding = (getattr(stream, "encoding", None) or "").replace("-", "").lower()
+        if encoding == "utf8" or not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):  # closed/detached stream — leave as is
+            pass
+
+
+_ensure_utf8_console_streams()
 
 app = typer.Typer(
     name="luna",
@@ -77,12 +142,35 @@ mcp_app = typer.Typer(
     help="🔌 MCP Server Wrapper (stdio local) kết nối IDE Agents vào Control Plane của Luna (T-04/T-05).",
     add_completion=False,
 )
+
+
+@app.callback()
+def _load_settings(
+    ctx: typer.Context,
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="Không in banner ở bất kỳ lệnh nào."),
+) -> None:
+    set_banner_enabled(not quiet)
+    # Loads Luna_Settings once per invocation (Requirement 19.3). An invalid value is reported by
+    # variable name and reason, and the CLI stops before the command runs. No docstring: it would
+    # replace the application help text.
+    try:
+        settings = settings_context.injected() or LunaSettings()
+    except ValidationError as err:
+        console.print("[bold red]❌ Cấu hình không hợp lệ: lệnh không được chạy.[/bold red]")
+        for name, reason in describe_validation_error(err):
+            console.print(f"  • [bold]{name}[/bold]: {reason}", highlight=False, markup=True)
+        raise typer.Exit(code=1) from None
+    settings_context.activate(settings)
+    ctx.call_on_close(lambda: settings_context.activate(None))
+
+
 app.add_typer(task_app, name="task")
 app.add_typer(cr_app, name="cr")
 app.add_typer(bug_app, name="bug")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(docs_app, name="docs")
 app.add_typer(kb_app, name="kb")
+app.add_typer(approver_app, name="approver")
 
 
 @mcp_app.command("serve")
@@ -112,10 +200,54 @@ def mcp_serve_command(
             workspace_root=workspace,
             allow_exec=allow_exec,
             watchdog_timeout=timeout,
+            settings=settings_context.current(),
         )
     except (RuntimeError, ValueError) as err:
         typer.echo(f"ERROR: {err}", err=True)
         raise typer.Exit(code=1) from None
+
+
+@app.command("schema")
+def schema_command(
+    out: Path = typer.Option(Path("schemas"), "--out", "-o", help="Thư mục ghi JSON Schema (mặc định: schemas/)."),
+    check: bool = typer.Option(
+        False, "--check", help="Chỉ so thư mục với schema sinh từ code, không ghi; lệch thì thoát mã 1."
+    ),
+) -> None:
+    """Xuất JSON Schema của đầu ra `--json` từng lệnh, của đối tượng lỗi và của Session_State (Yêu cầu 29)."""
+    if check:
+        drift = schema_drift(out)
+        if drift:
+            console.print(f"[bold red]❌ Schema trong {out} lệch với code ({len(drift)} mục):[/bold red]", highlight=False)
+            for item in drift:
+                console.print(f"  • {item}", highlight=False, markup=False)
+            console.print("Chạy `luna schema` để sinh lại rồi commit.")
+            raise typer.Exit(code=1)
+        console.print(f"[green]✅ Schema trong {out} khớp với code.[/green]", highlight=False)
+        return
+    written = write_schema_documents(out)
+    console.print(f"[green]✅ Đã ghi {len(written)} tệp schema vào {out}.[/green]", highlight=False)
+
+
+@app.command("init")
+def init_command() -> None:
+    """Tạo `.luna/` và `.env` mẫu ở thư mục hiện tại, rồi nêu cấu hình bắt buộc còn thiếu."""
+    report = run_init(Path.cwd(), settings_context.current())
+    console.print(
+        "✅ Đã tạo thư mục .luna/" if report.luna_dir_created else "ℹ Thư mục .luna/ đã có, giữ nguyên."
+    )
+    console.print(
+        "✅ Đã tạo .env từ mẫu (điền giá trị rồi KHÔNG commit tệp này)."
+        if report.env_created
+        else "ℹ .env đã tồn tại, giữ nguyên (không ghi đè)."
+    )
+    if report.missing_required:
+        console.print("\n[bold yellow]Cấu hình bắt buộc còn thiếu để chạy thật:[/bold yellow]")
+        for name in report.missing_required:
+            console.print(f"  • {name}: {REQUIRED_SETTING_HINTS.get(name, 'cần đặt giá trị')}", highlight=False)
+    else:
+        console.print("\n[green]✅ Không thiếu cấu hình bắt buộc.[/green]")
+    console.print("\nChạy thử không cần API key: [bold]luna run \"Yêu cầu mẫu\" --offline-demo[/bold]")
 
 
 @app.command()
@@ -126,7 +258,7 @@ def version() -> None:
 
 
 @app.command()
-def doctor() -> None:
+def doctor() -> None:  # listed in complexity-baseline.json
     """Pre-flight system verification (real checks — eliminates O-05 false sense of control)."""
     import sys
 
@@ -136,7 +268,8 @@ def doctor() -> None:
     critical_failures: list[str] = []
 
     # 1. Check Gemini API Key
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    settings = settings_context.current()
+    gemini_key = reveal(settings.gemini_api_key).strip()
     if gemini_key:
         masked_key = gemini_key[:4] + "..." + gemini_key[-4:] if len(gemini_key) > 8 else "****"
         console.print(f"  ✅ [green]LLM Gateway (Gemini):[/green] GEMINI_API_KEY đã thiết lập ({masked_key})")
@@ -144,34 +277,28 @@ def doctor() -> None:
         console.print("  ⚠️ [yellow]LLM Gateway (Gemini):[/yellow] GEMINI_API_KEY chưa set (fail-closed khi chạy `luna run`, cần key hoặc `luna evaluate`)")
 
     # 2. Check active Gemini 4 Tier Profile & Matrix
-    tier_profile = os.getenv("LUNA_TIER_PROFILE", "paid").strip().lower()
+    tier_profile = settings.luna_tier_profile
     active_tiers = ModelTierRegistry.get_active_tiers(profile=tier_profile)
     tier_summary = ", ".join(f"{r}={cfg['model']}" for r, cfg in active_tiers.items())
-    console.print(f"  ℹ️ [cyan]Model Tier Profile ({tier_profile}):[/cyan] {tier_summary}")
+    console.print(f"  ℹ️ [cyan]Hồ sơ tầng model ({tier_profile}):[/cyan] {tier_summary}")
 
     # 3. Check Antigravity Bridge file realistically (no hardcoded green check!)
-    bridge_path = Path(os.getenv("LUNA_BRIDGE_FILE", ".luna/bridge.json"))
+    bridge_path = settings.luna_bridge_file
     if bridge_path.is_file():
         console.print(f"  ✅ [green]Native IDE Bridge:[/green] Tìm thấy payload tại {bridge_path}")
     else:
         console.print(f"  ℹ️ [dim]Native IDE Bridge:[/dim] Chưa có file {bridge_path} (dùng `luna evaluate <json>` khi chạy qua IDE Agent)")
 
     # 4. Check Watchdog timeout config realistically
-    raw_timeout = os.getenv("LUNA_WATCHDOG_TIMEOUT", "300")
-    try:
-        timeout_val = float(raw_timeout)
-        if timeout_val <= 0:
-            console.print(f"  ❌ [red]Watchdog Engine:[/red] LUNA_WATCHDOG_TIMEOUT={raw_timeout} (<= 0 sẽ tắt bảo vệ chống treo!)")
-            critical_failures.append("Watchdog timeout <= 0")
-        else:
-            console.print(f"  ✅ [green]Watchdog Engine:[/green] Hợp lệ (Timeout cứng = {timeout_val}s)")
-    except ValueError:
-        console.print(f"  ❌ [red]Watchdog Engine:[/red] LUNA_WATCHDOG_TIMEOUT='{raw_timeout}' không phải số hợp lệ")
-        critical_failures.append("Invalid LUNA_WATCHDOG_TIMEOUT")
+    # Luna_Settings rejects a non-numeric or non-positive timeout before any command runs (19.3),
+    # so a value that reaches this point is valid.
+    console.print(
+        f"  ✅ [green]Watchdog Engine:[/green] Hợp lệ (Timeout cứng = {settings.luna_watchdog_timeout}s)"
+    )
 
     # 5. Check Session Storage writability
     try:
-        storage = SessionStorage()
+        storage = session_storage()
         probe_file = storage.storage_dir / ".doctor_write_probe"
         probe_file.write_text("ok", encoding="utf-8")
         probe_file.unlink()
@@ -181,23 +308,24 @@ def doctor() -> None:
         critical_failures.append("Session storage unwritable")
 
     # 6. Check Sandbox Runtime mode
-    sandbox_mode = os.getenv("LUNA_SANDBOX_MODE", "local").strip().lower()
+    sandbox_mode = settings.luna_sandbox_mode
     docker_ok = DockerSandboxRuntime.is_docker_available()
     try:
-        runtime = resolve_sandbox_runtime(sandbox_mode)
+        runtime = resolve_sandbox_runtime(sandbox_mode, settings=settings)
         if runtime.mode_name == "docker-sandbox" and not docker_ok:
-            console.print("  ❌ [red]Execution Sandbox:[/red] LUNA_SANDBOX_MODE=docker nhưng Docker daemon không khả dụng (fail-closed)")
+            console.print("  ❌ [red]Sandbox thực thi:[/red] LUNA_SANDBOX_MODE=docker nhưng Docker daemon không khả dụng (fail-closed)")
             critical_failures.append("Docker unavailable for docker sandbox mode")
         else:
             docker_note = "Docker sẵn sàng" if docker_ok else "Docker chưa bật (dùng local-hardened cho nội bộ)"
-            console.print(f"  ✅ [green]Execution Sandbox:[/green] mode={runtime.mode_name} ({docker_note})")
+            console.print(f"  ✅ [green]Sandbox thực thi:[/green] chế độ={runtime.mode_name} ({docker_note})")
     except ValueError as err:
-        console.print(f"  ❌ [red]Execution Sandbox:[/red] {err}")
+        console.print(f"  ❌ [red]Sandbox thực thi:[/red] {err}")
         critical_failures.append(str(err))
 
     # 7. Check Python Runtime
-    py_ver = sys.version.split()[0]
-    console.print(f"  ✅ [green]Python Runtime:[/green] {py_ver}")
+    console.print(f"  ✅ [green]Môi trường Python:[/green] {sys.version.split()[0]}")
+
+    _print_settings(settings)
 
     if critical_failures:
         console.print(f"\n[bold red]❌ Phát hiện {len(critical_failures)} lỗi cấu hình nghiêm trọng: {', '.join(critical_failures)}[/bold red]")
@@ -206,9 +334,19 @@ def doctor() -> None:
     console.print("\n[bold green]✨ Kiểm toán cấu hình hoàn tất — không phát hiện lỗi chặn vận hành.[/bold green]")
 
 
+def _print_settings(settings: LunaSettings) -> None:
+    """Lists every Luna_Settings entry for `luna doctor`; secrets are masked (Requirement 19.4)."""
+    console.print("\n[bold cyan]⚙️ Cấu hình (Luna_Settings):[/bold cyan]")
+    for line in settings.describe():
+        origin = "đặt" if line.explicit else "mặc định"
+        console.print(
+            f"  • {line.name} = {escape(line.shown)}  [dim]({origin})[/dim]", highlight=False, soft_wrap=True
+        )
+
+
 def _display_hitl_checkpoint(session: SessionState) -> None:
     """Displays pending HITL checkpoint details, debate transcript, and next CLI commands."""
-    cp = session.pending_checkpoint or {}
+    cp = session.pending_checkpoint.model_dump(mode="json") if session.pending_checkpoint else {}
     console.print("\n[bold yellow]🛑 PIPELINE TẠM DỪNG — CHỜ PHÊ DUYỆT CON NGƯỜI (HITL_PENDING)[/bold yellow]")
     console.print(f"  • Session ID: [bold cyan]{session.session_id}[/bold cyan]")
     console.print(f"  • Checkpoint: [bold]{cp.get('checkpoint_id', 'unknown')}[/bold] ({cp.get('gate_type', '')})")
@@ -232,9 +370,15 @@ def _resolve_cli_provider(
     provider_name: str,
     offline_demo: bool = False,
     model: str | None = None,
+    banner: bool = False,
 ) -> BaseLLMProvider:
-    """Fail-closed provider resolution (C1/C2): never silently returns fake data when API key is missing."""
+    """Fail-closed provider resolution (C1/C2): never silently returns fake data when API key is missing.
+
+    `banner=True` prints the banner once resolution has succeeded, so a refused provider shows no banner (25.2).
+    """
     if offline_demo:
+        if banner:
+            print_banner()
         console.print(
             "[bold yellow]⚠️ [SYNTHETIC DEMO MODE] Đang chạy mô phỏng (--offline-demo). "
             "Phiên sẽ gắn nhãn synthetic và bị loại khỏi Golden Dataset.[/bold yellow]"
@@ -243,10 +387,12 @@ def _resolve_cli_provider(
 
     normalized = provider_name.strip().lower()
     if normalized in ("native", "antigravity"):
+        if banner:
+            print_banner()
         return AntigravityNativeProvider(allow_demo_fallback=False)
 
     if normalized in ("auto", "gemini"):
-        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        api_key = reveal(settings_context.current().gemini_api_key).strip()
         if not api_key:
             console.print(
                 "[bold red]❌ Fail-Closed: GEMINI_API_KEY chưa được cấu hình.[/bold red]\n"
@@ -256,10 +402,30 @@ def _resolve_cli_provider(
                 "  3. Truyền tường minh `--offline-demo` để xem mô phỏng."
             )
             raise typer.Exit(code=1)
+        if banner:
+            print_banner()
         return GeminiProvider(api_key=api_key, model=model)
 
     console.print(f"[red]❌ Provider không hợp lệ: '{provider_name}'. Dùng 'auto', 'gemini', hoặc 'native'.[/red]")
     raise typer.Exit(code=1)
+
+
+def _make_delivery_manager(llm: BaseLLMProvider, **kwargs: Any) -> DeliveryManager:
+    """Composition root for the pipeline (Requirement 18.3, D24).
+
+    Role tiering used to run inside `DeliveryManager.__init__` through the adapter
+    `ModelTierRegistry`; it now runs here so `luna.agents` imports no adapter. Each role
+    gets `ModelTierRegistry.get_provider_for_role(role, default_llm=llm)` exactly as before.
+    """
+    roles = ModelTierRegistry.pipeline_providers(llm)
+    return DeliveryManager(
+        llm=llm,
+        intake_llm=roles["intake_llm"],
+        reviewer_llm=roles["reviewer_llm"],
+        planning_llm=roles["planning_llm"],
+        planning_reviewer_llm=roles["planning_reviewer_llm"],
+        **kwargs,
+    )
 
 
 @app.command()
@@ -298,7 +464,6 @@ def intake(
     ),
 ) -> None:
     """Phân tích yêu cầu đầu vào theo 6 chiều và kiểm tra Gate Readiness."""
-    print_banner()
 
     # Read from file if path exists
     content = input_text
@@ -309,24 +474,23 @@ def intake(
 
     llm_provider = _resolve_cli_provider(provider_name, offline_demo=offline_demo)
 
-    async def _run() -> None:
-        storage = SessionStorage()
+    async def _run() -> int:
+        storage = session_storage()
         session = SessionState(title=content[:50].strip() + ("..." if len(content) > 50 else ""))
         if session_id:
             session.session_id = session_id
+            # Deliberate overwrite of an existing session: carry its current revision (task 7.4).
+            existing = storage.get(session_id)
+            if existing is not None:
+                session.revision = existing.revision
 
-        event_bus = EventBus()
+        event_bus = create_session_event_bus(storage, lambda: session.session_id)
         event_bus.subscribe(console_event_listener)
-
-        def _storage_event_listener(event):
-            storage.append_event(session.session_id, event)
-
-        event_bus.subscribe(_storage_event_listener)
 
         if hasattr(llm_provider, "bind_telemetry"):
             llm_provider.bind_telemetry(event_bus, session.session_id)
 
-        watchdog = WatchdogTimer(default_timeout_seconds=float(os.getenv("LUNA_WATCHDOG_TIMEOUT", "300")))
+        watchdog = settings_context.watchdog()
         analyzer = IntakeAnalyzer(llm=llm_provider, event_bus=event_bus, threshold=threshold)
 
         with console.status("[bold magenta]🌙 Luna Agent đang phân tích 6 chiều yêu cầu...[/bold magenta]"):
@@ -341,16 +505,16 @@ def intake(
         dlp = ZeroTrustDLP()
         session.title = dlp.sanitize(session.title).clean_text or "Untitled Intake"
         session.status = PipelineStatus.COMPLETED if result.verdict.value == "PASS" else PipelineStatus.RUNNING
-        session.artifacts["requirement"] = dlp.sanitize(content).clean_text
+        session.artifacts.requirement = dlp.sanitize(content).clean_text
         if getattr(llm_provider, "is_synthetic", False):
             session.is_synthetic = True
-            session.artifacts["synthetic"] = True
-        session.artifacts["intake_analysis"] = result.model_dump()
-        session.gate_results["Readiness_Gate_6Dim"] = {
-            "score": result.weighted_score,
-            "verdict": result.verdict.value,
-            "threshold": threshold,
-        }
+            session.artifacts.synthetic = True
+        session.artifacts.intake_analysis = sanitize_data(result.model_dump(mode="json"))  # 8.1: DLP before storing
+        session.gate_results["Readiness_Gate_6Dim"] = GateResult(
+            score=result.weighted_score,
+            verdict=result.verdict.value,
+            threshold=threshold,
+        )
         session.log_action("IntakeAnalyzer", "B0_INTAKE_ANALYZED", {"verdict": result.verdict.value, "score": result.weighted_score})
         saved_path = storage.save(session)
         console.print(f"[dim]📁 Đã lưu trạng thái phiên: {session.session_id} ([bold]{saved_path}[/bold])[/dim]")
@@ -360,9 +524,8 @@ def intake(
             console.print(f"[dim]{_format_telemetry_line(tel_summary)}[/dim]")
 
         if save_to:
-            save_to.parent.mkdir(parents=True, exist_ok=True)
-            save_to.write_text(result.to_markdown(), encoding="utf-8")
-            console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_to.resolve()}[/bold][/green]")
+            saved_report = await asyncio.to_thread(_write_text_creating_parents, save_to, result.to_markdown())
+            console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{saved_report}[/bold][/green]")
 
         return 1 if result.verdict.value == "FAIL" else 0
 
@@ -372,7 +535,7 @@ def intake(
 
 
 @app.command()
-def evaluate(
+def evaluate(  # listed in complexity-baseline.json
     payload: str = typer.Argument(
         ...,
         help="Chuỗi JSON hoặc đường dẫn file .json chứa dữ liệu trích xuất 6 chiều từ Antigravity/Native Agent",
@@ -411,8 +574,6 @@ def evaluate(
     ),
 ) -> None:
     """Tính toán tất định điểm Readiness Gate từ dữ liệu trích xuất của Antigravity (0 cần API Key)."""
-    import json
-    print_banner()
 
     # Read from file or raw JSON string
     raw_json = payload
@@ -426,91 +587,31 @@ def evaluate(
         extracted_result = IntakeAnalysisResult.model_validate(data)
     except (json.JSONDecodeError, ValidationError) as err:
         console.print(f"[red]❌ Dữ liệu đầu vào không hợp lệ với schema IntakeAnalysisResult: {err}[/red]")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from err
 
-    storage = SessionStorage()
-    dlp = ZeroTrustDLP()
-    clean_topic = dlp.sanitize(extracted_result.topic).clean_text or "Untitled Intake"
-    session = SessionState(title=clean_topic)
-    if session_id:
-        session.session_id = session_id
-
-    ticket_manager: TicketManager | None = None
-    if ticket:
-        ticket_manager = TicketManager(storage=TicketStorage(), session_storage=storage)
-        try:
-            bound_cr = ticket_manager.bind_session(
-                ticket,
-                session.session_id,
-                supersede_session_id=supersede,
-                reason=supersede_reason,
-                actor="NativeScaffold",
-            )
-            session.ticket_id = bound_cr.ticket_id
-            if supersede:
-                session.parent_session_id = supersede.strip()
-        except ValueError as err:
-            console.print(f"[bold red]🛑 {err}[/bold red]")
-            raise typer.Exit(code=1) from None
-
-    event_bus = EventBus()
-    event_bus.subscribe(console_event_listener)
-
-    def _storage_event_listener(event):
-        storage.append_event(session.session_id, event)
-
-    event_bus.subscribe(_storage_event_listener)
-
-    analyzer = IntakeAnalyzer(event_bus=event_bus, threshold=threshold)
-
-    # DETERMINISTIC RE-CALCULATION ONLY (NO LLM CALL):
-    result = analyzer.evaluate_verdict_sync(extracted_result, session_id=session.session_id)
+    # Scoring, labelling and persistence live in IntakeService (Requirement 20.1); no model is called.
+    service = IntakeService(
+        session_storage=session_storage(),
+        ticket_storage=ticket_storage() if ticket else None,
+        actor="NativeScaffold",
+    )
+    try:
+        evaluation = service.evaluate(
+            extracted_result,
+            session_id=session_id,
+            threshold=threshold,
+            ticket_id=ticket,
+            supersede_session_id=supersede,
+            supersede_reason=supersede_reason,
+            listeners=(console_event_listener,),
+        )
+    except ValueError as err:  # refused CR binding or an invalid session id
+        console.print(f"[bold red]🛑 {err}[/bold red]")
+        raise typer.Exit(code=1) from None
+    result, session = evaluation.result, evaluation.session
 
     display_intake_result(result)
-
-    # Update and persist session with explicit SELF_EVALUATED trust label (CR-002)
-    session.trust_level = SessionTrustLevel.SELF_EVALUATED
-    session.artifacts["intake_analysis"] = result.model_dump()
-    session.gate_results["Readiness_Gate_6Dim"] = {
-        "score": result.weighted_score,
-        "verdict": result.verdict.value,
-        "threshold": threshold,
-        "trust_level": SessionTrustLevel.SELF_EVALUATED.value,
-        "verified": False,
-    }
-    if result.verdict.value == "PASS":
-        checkpoint = HITLCheckpoint(
-            checkpoint_id=f"intake-self-eval-{session.session_id}",
-            phase=PhaseName.INTAKE.value,
-            gate_type="intake_self_evaluated",
-            title="B0 Intake Self-Evaluated (Unverified) — Chờ Owner Xác Nhận",
-            description=(
-                f"Phiên '{session.session_id}' đạt {result.weighted_score:.2f}/{threshold:.2f} qua `luna evaluate` "
-                "(chưa qua Blind Reviewer độc lập). Dừng tại HITL_PENDING — chỉ mở khóa Gate 2 sau khi Owner xác nhận "
-                "hoặc chạy `luna run` qua Blind Reviewer."
-            ),
-        )
-        session.status = PipelineStatus.HITL_PENDING
-        session.pending_checkpoint = checkpoint.model_dump()
-    elif result.verdict.value == "FAIL":
-        session.status = PipelineStatus.FAILED
-        session.pending_checkpoint = None
-    else:
-        session.status = PipelineStatus.RUNNING
-        session.pending_checkpoint = None
-
-    session.log_action(
-        "NativeScaffold",
-        "B0_EVALUATED_DETERMINISTICALLY",
-        {
-            "verdict": result.verdict.value,
-            "score": result.weighted_score,
-            "trust_level": session.trust_level.value,
-            "verified": False,
-        },
-    )
-    saved_path = storage.save(session)
-    console.print(f"[dim]📁 Đã lưu trạng thái phiên: {session.session_id} ([bold]{saved_path}[/bold])[/dim]")
+    console.print(f"[dim]📁 Đã lưu trạng thái phiên: {session.session_id} ([bold]{evaluation.saved_path}[/bold])[/dim]")
     console.print(
         "[bold yellow]⚠️ Nhãn tin cậy: SELF-EVALUATED / UNVERIFIED "
         "(không ngang hàng Blind Reviewer của DeliveryManager).[/bold yellow]"
@@ -531,7 +632,7 @@ def evaluate(
 
 
 @app.command()
-def sessions(
+def sessions(  # noqa: PLR0912  # listed in complexity-baseline.json
     delete: str | None = typer.Option(
         None,
         "--delete",
@@ -546,24 +647,22 @@ def sessions(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Danh sách hoặc xóa phiên làm việc đã lưu (solves C-02 & A-01)."""
-    if not json_output:
-        print_banner()
-    storage = SessionStorage()
+    storage = session_storage()
 
     if delete is not None:
         try:
             existing = storage.get(delete)
         except ValueError as err:
             if json_output:
-                typer.echo(json.dumps({"ok": False, "error": {"code": "INVALID_SESSION_ID", "message": str(err)}}, ensure_ascii=False))
+                _emit_error("INVALID_SESSION_ID", str(err))
             else:
                 console.print(f"[red]❌ {err}[/red]")
-            raise typer.Exit(code=1)
+            raise typer.Exit(code=1) from err
 
         if existing is None:
             msg = f"Không tìm thấy phiên làm việc '{delete}'."
             if json_output:
-                typer.echo(json.dumps({"ok": False, "error": {"code": "NOT_FOUND", "message": msg}}, ensure_ascii=False))
+                _emit_error("NOT_FOUND", msg, details={"session_id": delete, "kind": "session"})
             else:
                 console.print(f"[red]❌ {msg}[/red]")
             raise typer.Exit(code=1)
@@ -571,7 +670,7 @@ def sessions(
         blockers: list[str] = []
         if existing.status == PipelineStatus.HITL_PENDING:
             blockers.append("status=HITL_PENDING")
-        open_tickets = TicketStorage().list_open_for_session(existing.session_id)
+        open_tickets = ticket_storage().list_open_for_session(existing.session_id)
         if open_tickets:
             open_ids = ", ".join(t.ticket_id for t in open_tickets)
             blockers.append(f"open_tickets=[{open_ids}]")
@@ -582,23 +681,36 @@ def sessions(
                 f"{'; '.join(blockers)}. Truyền `--force` nếu bạn chắc chắn muốn xóa."
             )
             if json_output:
-                typer.echo(json.dumps({"ok": False, "error": {"code": "DELETE_BLOCKED", "message": msg}}, ensure_ascii=False))
+                _emit_error("DELETE_BLOCKED", msg)
             else:
                 console.print(f"[bold red]🛑 {msg}[/bold red]")
             raise typer.Exit(code=1)
 
         storage.delete(existing.session_id)
         if json_output:
-            typer.echo(json.dumps({"ok": True, "deleted": existing.session_id, "forced": force}, ensure_ascii=False))
+            emit_model(SessionDeleteOutput(ok=True, deleted=existing.session_id, forced=force), indent=None)
         else:
             console.print(f"[green]🗑️ Đã xóa phiên làm việc [bold]{existing.session_id}[/bold].[/green]")
         return
 
     all_sessions = storage.list_sessions()
     if json_output:
-        typer.echo(json.dumps({"ok": True, "count": len(all_sessions), "sessions": all_sessions}, indent=2, ensure_ascii=False))
+        summaries = [SessionSummary(**{key: str(value) for key, value in item.items()}) for item in all_sessions]
+        emit_model(SessionListOutput(ok=True, count=len(summaries), sessions=summaries), indent=2)
     else:
         display_sessions_list(all_sessions)
+
+
+def _emit_error(code: str, message: str, *, details: dict[str, Any] | None = None) -> None:
+    """`{"ok": false, "error": {...}}` on one line, the shape these commands always printed (29.2)."""
+    emit_model(ErrorEnvelope(ok=False, error=ErrorObject(code=code, message=message, details=details)), indent=None)
+
+
+def _write_text_creating_parents(path: Path, text: str) -> Path:
+    """Blocking helper kept out of async code: writes `text` to `path` and returns the resolved path."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path.resolve()
 
 
 def _aggregate_session_telemetry(events: list[dict]) -> dict | None:
@@ -649,53 +761,53 @@ def _format_telemetry_line(summary: dict) -> str:
 
 
 @app.command()
-def show(
+def show(  # noqa: C901, PLR0912, PLR0915  # listed in complexity-baseline.json
     session_id: str = typer.Argument(..., help="Session ID cần xem chi tiết"),
     debate: bool = typer.Option(False, "--debate", "-d", help="Hiển thị chi tiết biên bản phản biện và các vòng rework"),
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Xem chi tiết trạng thái, tiến độ PlanTask, CR/BUG mở và lịch sử audit của một phiên làm việc."""
-    if not json_output:
-        print_banner()
-    storage = SessionStorage()
+    storage = session_storage()
     try:
         session = storage.get(session_id)
     except ValueError as err:
         if json_output:
-            typer.echo(json.dumps({"ok": False, "error": {"code": "INVALID_SESSION_ID", "message": str(err)}}, ensure_ascii=False))
+            _emit_error("INVALID_SESSION_ID", str(err))
         else:
             console.print(f"[red]❌ {err}[/red]")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from err
 
     if not session:
         if json_output:
-            typer.echo(json.dumps({"ok": False, "error": {"code": "NOT_FOUND", "message": f"Session '{session_id}' not found."}}, ensure_ascii=False))
+            _emit_error("NOT_FOUND", f"Session '{session_id}' not found.", details={"session_id": session_id, "kind": "session"})
         else:
             console.print(f"[red]❌ Không tìm thấy phiên làm việc với ID: [bold]{session_id}[/bold][/red]")
         raise typer.Exit(code=1)
 
     events = storage.get_events(session_id)
     tel_summary = _aggregate_session_telemetry(events)
-    tracked_tasks = [TaskExecutionRecord.model_validate(raw) for raw in session.task_executions.values()]
-    open_tickets = TicketStorage().list_open_for_session(session.session_id)
+    tracked_tasks = list(session.task_executions.values())
+    open_tickets = ticket_storage().list_open_for_session(session.session_id)
 
     if json_output:
-        done_count = sum(1 for t in tracked_tasks if t.status.value == "DONE")
-        payload = {
-            "ok": True,
-            "session": session.model_dump(mode="json"),
-            "task_summary": {
-                "total": len(tracked_tasks),
-                "done": done_count,
-                "in_progress": sum(1 for t in tracked_tasks if t.status.value == "IN_PROGRESS"),
-                "blocked": sum(1 for t in tracked_tasks if t.status.value == "BLOCKED"),
-                "pending": sum(1 for t in tracked_tasks if t.status.value == "PENDING"),
-            },
-            "open_tickets": [t.model_dump(mode="json") for t in open_tickets],
-            "telemetry": tel_summary,
-            "event_count": len(events),
-        }
-        typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+        def _count(status: str) -> int:
+            return sum(1 for t in tracked_tasks if t.status.value == status)
+
+        output = ShowOutput(
+            ok=True,
+            session=session,
+            task_summary=TaskCounts(
+                total=len(tracked_tasks),
+                done=_count("DONE"),
+                in_progress=_count("IN_PROGRESS"),
+                blocked=_count("BLOCKED"),
+                pending=_count("PENDING"),
+            ),
+            open_tickets=open_tickets,
+            telemetry=TelemetrySummary.model_validate(tel_summary) if tel_summary else None,
+            event_count=len(events),
+        )
+        emit_model(output, indent=2)  # Session_State passes the DLP_Filter on the way out (8.4)
         return
 
     console.print(f"[bold cyan]🔍 Chi tiết phiên: {session.session_id}[/bold cyan]")
@@ -717,14 +829,14 @@ def show(
             lineage_parts.append(f"SupersededBy={session.superseded_by}")
         console.print(f"  • Lineage: [cyan]{' | '.join(lineage_parts)}[/cyan]")
     console.print(f"  • Phase hiện tại: [blue]{session.current_phase.value}[/blue] (Đã hoàn tất: {', '.join(session.completed_phases) or 'chưa có'})")
-    if session.is_synthetic or session.artifacts.get("synthetic"):
+    if session.is_synthetic or session.artifacts.synthetic:
         console.print("  • Nhãn dữ liệu: [bold yellow]SYNTHETIC / OFFLINE DEMO[/bold yellow]")
     console.print(f"  • Cập nhật: [dim]{session.updated_at.isoformat()}[/dim]")
 
     if session.gate_results:
-        console.print("\n[bold]Quality Gates:[/bold]")
+        console.print("\n[bold]Cổng chất lượng:[/bold]")
         for gate_name, gate_info in session.gate_results.items():
-            console.print(f"  • {gate_name}: {gate_info}")
+            console.print(f"  • {gate_name}: {gate_info.model_dump(mode='json')}")
 
     if session.pending_checkpoint and session.status == PipelineStatus.HITL_PENDING:
         _display_hitl_checkpoint(session)
@@ -744,13 +856,13 @@ def show(
 
     if debate and session.rework_history:
         console.print("\n[bold magenta]🗣️ BIÊN BẢN PHẢN BIỆN & REWORK HISTORY:[/bold magenta]")
-        rounds = [ReworkRoundRecord.model_validate(r) for r in session.rework_history]
+        rounds = list(session.rework_history)
         console.print(ReworkCircuitBreaker.summarize_debate(rounds))
 
     if tel_summary:
-        console.print("\n[bold cyan]📊 Telemetry (Token Usage & Estimated Cost):[/bold cyan]")
+        console.print("\n[bold cyan]📊 Telemetry (token đã dùng và chi phí ước tính):[/bold cyan]")
         console.print(f"  • {_format_telemetry_line(tel_summary)}")
-        console.print(f"  • Models: {', '.join(tel_summary['models']) or '-'} | Avg latency: {tel_summary['avg_latency_ms']}ms")
+        console.print(f"  • Model: {', '.join(tel_summary['models']) or '-'} | Độ trễ trung bình: {tel_summary['avg_latency_ms']}ms")
 
     if events:
         console.print(f"\n[bold]Sự kiện đã ghi ({len(events)} events):[/bold]")
@@ -763,20 +875,20 @@ def _render_pipeline_outcome(session: SessionState, save_plan: Path | None = Non
     console.print(f"\n[bold green]🏁 Quá trình điều phối kết thúc! Trạng thái: {session.status.value}[/bold green]")
     console.print(f"  • Phase đạt được: [bold cyan]{session.current_phase.value}[/bold cyan]")
 
-    diversity = session.artifacts.get("model_diversity", {})
+    diversity = session.artifacts.model_diversity or {}
     for pair_name, info in diversity.items():
-        if isinstance(info, dict) and info.get("warning"):
-            console.print(f"  [yellow]⚠️ [{pair_name}] {info['warning']}[/yellow]")
+        if info.warning:
+            console.print(f"  [yellow]⚠️ [{pair_name}] {info.warning}[/yellow]")
 
-    if "planning_spec" in session.artifacts:
-        spec = PlanningSpec.model_validate(session.artifacts["planning_spec"])
+    if session.artifacts.planning_spec is not None:
+        spec = PlanningSpec.model_validate(session.artifacts.planning_spec)
         display_planning_result(spec)
         if save_plan:
             save_plan.parent.mkdir(parents=True, exist_ok=True)
             save_plan.write_text(spec.to_markdown(), encoding="utf-8")
             console.print(f"\n[green]💾 Đã lưu artifact kế hoạch tại: [bold]{save_plan.resolve()}[/bold][/green]")
 
-    tel_summary = _aggregate_session_telemetry(SessionStorage().get_events(session.session_id))
+    tel_summary = _aggregate_session_telemetry(session_storage().get_events(session.session_id))
     if tel_summary:
         console.print(f"\n[dim]{_format_telemetry_line(tel_summary)}[/dim]")
 
@@ -786,6 +898,49 @@ def _render_pipeline_outcome(session: SessionState, save_plan: Path | None = Non
     if session.status in (PipelineStatus.FAILED, PipelineStatus.CANCELLED):
         return 1
     return 0
+
+
+async def _drive_interactive_hitl(
+    manager: DeliveryManager,
+    storage: SessionStorage,
+    sess: SessionState,
+    target_session_id: str,
+    approver,
+) -> SessionState:
+    """`luna run -i`: asks the user at each HITL checkpoint until the session leaves HITL_PENDING."""
+    while sess.status == PipelineStatus.HITL_PENDING:
+        _display_hitl_checkpoint(sess)
+        choice = typer.prompt("\nChọn hành động [approve / feedback / reject]", default="feedback").strip().lower()
+        if choice in ("a", "approve"):
+            reason = typer.prompt("Lý do phê duyệt / override (bắt buộc cho audit trail)")
+            attempt: CredentialAttempt | None = None
+            if session_is_type1_pending(sess):
+                attempt = obtain_credential(
+                    session_approval_request(sess), token_option=None, approver=approver
+                )
+            try:
+                sess = await manager.resolve_hitl(
+                    target_session_id,
+                    HITLAction.APPROVE,
+                    reason=reason,
+                    credential=attempt.credential if attempt else None,
+                    entry_point="cli",
+                    credential_source=attempt.source if attempt else "signed_key",
+                    approver_unavailable=attempt.unavailable if attempt else False,
+                    resume=True,
+                )
+            except HumanApprovalRequiredError as denied:
+                console.print(f"[bold red]❌ {denial_text(denied, attempt)}[/bold red]", highlight=False)
+                reloaded = storage.get(target_session_id)
+                if reloaded is not None:
+                    sess = reloaded
+        elif choice in ("r", "reject"):
+            reason = typer.prompt("Lý do từ chối / hủy phiên", default=DEFAULT_CANCEL_REASON)
+            sess = await manager.resolve_hitl(target_session_id, HITLAction.REJECT, reason=reason, resume=False)
+        else:
+            fb = typer.prompt("Nhập thông tin bổ sung / chỉ thị sửa cho Agent")
+            sess = await manager.resolve_hitl(target_session_id, HITLAction.FEEDBACK, feedback=fb, resume=True)
+    return sess
 
 
 @app.command()
@@ -818,22 +973,20 @@ def run(
     interactive: bool = typer.Option(False, "--interactive", "-i", help="Hỏi đáp trực tiếp trên terminal khi gặp HITL_PENDING"),
 ) -> None:
     """Delivery Manager điều phối luồng Multi-Agent với Bounded Rework, Blind Review và HITL Checkpoint."""
-    print_banner()
 
     content = requirement
     path = Path(requirement)
+    llm = _resolve_cli_provider(provider, offline_demo=offline_demo, banner=True)
     if path.is_file():
         console.print(f"[dim]Đọc yêu cầu từ file: {path.resolve()}[/dim]")
         content = path.read_text(encoding="utf-8")
 
-    llm = _resolve_cli_provider(provider, offline_demo=offline_demo)
-
     async def _run() -> SessionState:
-        storage = SessionStorage()
+        storage = session_storage()
         target_session_id = session_id or f"luna-{os.urandom(4).hex()}"
 
         if ticket:
-            tm = TicketManager(storage=TicketStorage(), session_storage=storage)
+            tm = TicketManager(storage=ticket_storage(), session_storage=storage)
             tm.bind_session(
                 ticket,
                 target_session_id,
@@ -842,16 +995,17 @@ def run(
                 actor="DeliveryManager",
             )
 
-        event_bus = EventBus()
+        event_bus = create_session_event_bus(storage, target_session_id)
         event_bus.subscribe(console_event_listener)
-        event_bus.subscribe(lambda ev: storage.append_event(target_session_id, ev))
 
-        manager = DeliveryManager(
-            llm=llm,
+        approver = wiring.make_approver() if interactive else None
+        manager = _make_delivery_manager(
+            llm,
             event_bus=event_bus,
             storage=storage,
             threshold=threshold,
             max_rework_rounds=max_rework,
+            approval_guard=wiring.make_guard(approver) if interactive else None,
         )
 
         with console.status("[bold magenta]🌙 Delivery Manager đang điều phối các Agent (Bounded Rework + Blind Review)...[/bold magenta]"):
@@ -866,18 +1020,8 @@ def run(
                 sess.parent_session_id = supersede.strip()
             storage.save(sess)
 
-        while interactive and sess.status == PipelineStatus.HITL_PENDING:
-            _display_hitl_checkpoint(sess)
-            choice = typer.prompt("\nChọn hành động [approve / feedback / reject]", default="feedback").strip().lower()
-            if choice in ("a", "approve"):
-                reason = typer.prompt("Lý do phê duyệt / override (bắt buộc cho audit trail)")
-                sess = await manager.resolve_hitl(target_session_id, HITLAction.APPROVE, reason=reason, resume=True)
-            elif choice in ("r", "reject"):
-                reason = typer.prompt("Lý do từ chối / hủy phiên", default="Hủy bởi Lead")
-                sess = await manager.resolve_hitl(target_session_id, HITLAction.REJECT, reason=reason, resume=False)
-            else:
-                fb = typer.prompt("Nhập thông tin bổ sung / chỉ thị sửa cho Agent")
-                sess = await manager.resolve_hitl(target_session_id, HITLAction.FEEDBACK, feedback=fb, resume=True)
+        if interactive:
+            sess = await _drive_interactive_hitl(manager, storage, sess, target_session_id, approver)
         return sess
 
     try:
@@ -895,33 +1039,59 @@ def run(
 def approve_command(
     session_id: str = typer.Argument(..., help="Session ID đang ở trạng thái HITL_PENDING"),
     reason: str = typer.Option(..., "--reason", "-r", help="Lý do phê duyệt hoặc override (bắt buộc cho audit trail)"),
-    actor: str = typer.Option("Lead", "--actor", help="Người phê duyệt"),
+    actor: str | None = typer.Option(
+        None, "--actor", help="Tên tự khai của người phê duyệt (chỉ ghi vào trường tự khai)"
+    ),
+    approval_token: str | None = typer.Option(
+        None,
+        "--approval-token",
+        help="Presigned_Approval_Token do người duyệt ký sẵn (`luna approver presign session <id>`)",
+    ),
     provider: str = typer.Option("auto", "--provider", "-p", help="LLM Provider khi resume sang pha kế"),
     offline_demo: bool = typer.Option(False, "--offline-demo", help="Chạy resume ở chế độ synthetic demo"),
     no_resume: bool = typer.Option(False, "--no-resume", help="Chỉ ghi nhận phê duyệt, chưa chạy tiếp ngay"),
 ) -> None:
     """Phê duyệt HITL checkpoint (Type-1 Bezos Door / Override) và tiếp tục pipeline từ đúng điểm dừng."""
-    print_banner()
-    storage = SessionStorage()
+    storage = session_storage()
     existing = storage.get(session_id)
     if not existing:
         console.print(f"[red]❌ Không tìm thấy phiên: {session_id}[/red]")
         raise typer.Exit(code=1)
 
-    event_bus = EventBus()
+    event_bus = create_session_event_bus(storage, session_id)
     event_bus.subscribe(console_event_listener)
-    event_bus.subscribe(lambda ev: storage.append_event(session_id, ev))
 
-    cp_gate_type = (existing.pending_checkpoint or {}).get("gate_type", "")
+    cp_gate_type = existing.pending_checkpoint.gate_type if existing.pending_checkpoint else ""
     effective_no_resume = no_resume or (cp_gate_type == "intake_self_evaluated")
     use_demo = offline_demo or existing.is_synthetic
     llm = AntigravityNativeProvider(allow_demo_fallback=True) if effective_no_resume else _resolve_cli_provider(provider, offline_demo=use_demo)
-    manager = DeliveryManager(llm=llm, event_bus=event_bus, storage=storage)
+    warn_if_strict_tty_env()
+    approver = wiring.make_approver()
+    manager = _make_delivery_manager(llm, event_bus=event_bus, storage=storage, approval_guard=wiring.make_guard(approver))
+
+    attempt: CredentialAttempt | None = None
+    if existing.status == PipelineStatus.HITL_PENDING and session_is_type1_pending(existing):
+        attempt = obtain_credential(
+            session_approval_request(existing), token_option=approval_token, approver=approver
+        )
 
     try:
         session = asyncio.run(
-            manager.resolve_hitl(session_id, HITLAction.APPROVE, reason=reason, actor=actor, resume=not effective_no_resume)
+            manager.resolve_hitl(
+                session_id,
+                HITLAction.APPROVE,
+                reason=reason,
+                credential=attempt.credential if attempt else None,
+                entry_point="cli",
+                claimed_name=actor or "",
+                credential_source=attempt.source if attempt else "signed_key",
+                approver_unavailable=attempt.unavailable if attempt else False,
+                resume=not effective_no_resume,
+            )
         )
+    except HumanApprovalRequiredError as denied:
+        console.print(f"[bold red]❌ {denial_text(denied, attempt)}[/bold red]", highlight=False)
+        raise typer.Exit(code=1) from None
     except Exception as exc:  # noqa: BLE001 — CLI boundary
         console.print(f"[bold red]❌ Không thể phê duyệt phiên {session_id}:[/bold red] {exc}")
         raise typer.Exit(code=1) from None
@@ -940,24 +1110,22 @@ def feedback_command(
     offline_demo: bool = typer.Option(False, "--offline-demo", help="Chạy ở chế độ synthetic demo"),
 ) -> None:
     """Gửi phản hồi bổ sung vào HITL checkpoint và tự động rework lại ĐÚNG pha bị dừng."""
-    print_banner()
-    storage = SessionStorage()
+    storage = session_storage()
     existing = storage.get(session_id)
     if not existing:
         console.print(f"[red]❌ Không tìm thấy phiên: {session_id}[/red]")
         raise typer.Exit(code=1)
 
-    event_bus = EventBus()
+    event_bus = create_session_event_bus(storage, session_id)
     event_bus.subscribe(console_event_listener)
-    event_bus.subscribe(lambda ev: storage.append_event(session_id, ev))
 
     use_demo = offline_demo or existing.is_synthetic
     llm = _resolve_cli_provider(provider, offline_demo=use_demo)
-    manager = DeliveryManager(llm=llm, event_bus=event_bus, storage=storage)
+    manager = _make_delivery_manager(llm, event_bus=event_bus, storage=storage)
 
     try:
         session = asyncio.run(
-            manager.resolve_hitl(session_id, HITLAction.FEEDBACK, feedback=message, actor=actor, resume=True)
+            manager.resolve_hitl(session_id, HITLAction.FEEDBACK, feedback=message, claimed_name=actor, resume=True)
         )
     except Exception as exc:  # noqa: BLE001 — CLI boundary
         console.print(f"[bold red]❌ Không thể gửi feedback cho phiên {session_id}:[/bold red] {exc}")
@@ -971,23 +1139,23 @@ def feedback_command(
 @app.command("reject")
 def reject_command(
     session_id: str = typer.Argument(..., help="Session ID cần từ chối / hủy"),
-    reason: str = typer.Option("Từ chối bởi Lead", "--reason", "-r", help="Lý do từ chối"),
-    actor: str = typer.Option("Lead", "--actor", help="Người quyết định"),
+    reason: str = typer.Option(DEFAULT_REJECT_REASON, "--reason", "-r", help="Lý do từ chối"),
+    actor: str | None = typer.Option(
+        None, "--actor", help="Tên tự khai của người quyết định (chỉ ghi vào trường tự khai)"
+    ),
 ) -> None:
     """Từ chối HITL checkpoint và chuyển phiên sang trạng thái CANCELLED."""
-    print_banner()
-    storage = SessionStorage()
-    event_bus = EventBus()
-    event_bus.subscribe(lambda ev: storage.append_event(session_id, ev))
-    manager = DeliveryManager(
-        llm=AntigravityNativeProvider(allow_demo_fallback=True),
+    storage = session_storage()
+    event_bus = create_session_event_bus(storage, session_id)
+    manager = _make_delivery_manager(
+        AntigravityNativeProvider(allow_demo_fallback=True),
         event_bus=event_bus,
         storage=storage,
     )
 
     try:
         session = asyncio.run(
-            manager.resolve_hitl(session_id, HITLAction.REJECT, reason=reason, actor=actor, resume=False)
+            manager.resolve_hitl(session_id, HITLAction.REJECT, reason=reason, claimed_name=actor or "", resume=False)
         )
     except Exception as exc:  # noqa: BLE001 — CLI boundary
         console.print(f"[bold red]❌ Không thể từ chối phiên {session_id}:[/bold red] {exc}")
@@ -1003,8 +1171,7 @@ def resume_command(
     offline_demo: bool = typer.Option(False, "--offline-demo", help="Chạy ở chế độ synthetic demo"),
 ) -> None:
     """Tiếp tục chạy một phiên từ đúng pha chưa hoàn tất (không chạy lại các pha đã PASS)."""
-    print_banner()
-    storage = SessionStorage()
+    storage = session_storage()
     existing = storage.get(session_id)
     if not existing:
         console.print(f"[red]❌ Không tìm thấy phiên: {session_id}[/red]")
@@ -1014,18 +1181,17 @@ def resume_command(
         _display_hitl_checkpoint(existing)
         raise typer.Exit(code=2)
 
-    event_bus = EventBus()
+    event_bus = create_session_event_bus(storage, session_id)
     event_bus.subscribe(console_event_listener)
-    event_bus.subscribe(lambda ev: storage.append_event(session_id, ev))
 
     use_demo = offline_demo or existing.is_synthetic
     llm = _resolve_cli_provider(provider, offline_demo=use_demo)
-    manager = DeliveryManager(llm=llm, event_bus=event_bus, storage=storage)
+    manager = _make_delivery_manager(llm, event_bus=event_bus, storage=storage)
 
     try:
         session = asyncio.run(
             manager.run_isolated(
-                {"requirement": existing.artifacts.get("requirement", ""), "title": existing.title},
+                {"requirement": existing.artifacts.requirement or "", "title": existing.title},
                 session_id=session_id,
             )
         )
@@ -1046,10 +1212,9 @@ def harvest_command(
     limit: int = typer.Option(5, "--limit", "-n", help="Số lượng repo tối đa"),
 ) -> None:
     """Thu hoạch kho mã nguồn mở GitHub chất lượng cao theo bài toán kỹ thuật (Phase 2)."""
-    print_banner()
     console.print(f"[bold cyan]🔍 Đang tìm kiếm ứng viên trên GitHub cho bài toán: '[bold white]{query}[/bold white]'...[/bold cyan]")
 
-    harvester = GitHubHarvester(min_stars=min_stars)
+    harvester = GitHubHarvester(min_stars=min_stars, settings=settings_context.current())
     candidates = harvester.search_repositories_sync(query=query, language=language, limit=limit)
 
     if not candidates:
@@ -1083,7 +1248,6 @@ def audit_code_command(
     license_spdx: str = typer.Option("MIT", "--license", "-l", help="Mã giấy phép bản quyền (SPDX)"),
 ) -> None:
     """Kiểm toán an ninh, lỗ hổng, secret leak và giấy phép trước khi đưa vào Private Registry."""
-    print_banner()
     if not file_path.is_file():
         console.print(f"[red]❌ File không tồn tại: {file_path}[/red]")
         raise typer.Exit(code=1)
@@ -1122,7 +1286,6 @@ def audit_code_command(
 @app.command("registry-list")
 def registry_list_command() -> None:
     """Liệt kê các công cụ/capabilities đã được kiểm toán an toàn trong Private Registry (solves S-04, C-04)."""
-    print_banner()
     registry = CapabilityRegistry()
     caps = registry.list_all()
 
@@ -1166,15 +1329,11 @@ def register_capability_command(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
 ) -> None:
     """Kiểm toán bắt buộc (LicenseAuditor + SecurityScanner) và đăng ký capability vào Private Registry (S-04)."""
-    if not json_output:
-        print_banner()
 
     def _reject(code: str, msg: str, extra: dict | None = None) -> None:
         if json_output:
-            err_body: dict = {"code": code, "message": msg}
-            if extra:
-                err_body.update(extra)
-            typer.echo(json.dumps({"ok": False, "error": err_body}, indent=2, ensure_ascii=False))
+            error = CapabilityRejectError(code=code, message=msg, **(extra or {}))
+            emit_model(CapabilityRejectEnvelope(ok=False, error=error), indent=2)
         else:
             console.print(f"[bold red]❌ {msg}[/bold red]")
         raise typer.Exit(code=1)
@@ -1207,7 +1366,7 @@ def register_capability_command(
             {
                 "score": verdict.score,
                 "verdict": verdict.verdict,
-                "findings": [f.model_dump() for f in verdict.findings],
+                "findings": verdict.findings,
             },
         )
 
@@ -1236,17 +1395,7 @@ def register_capability_command(
     saved_dir = registry.register(manifest)
 
     if json_output:
-        typer.echo(
-            json.dumps(
-                {
-                    "ok": True,
-                    "capability": manifest.model_dump(mode="json"),
-                    "path": str(saved_dir),
-                },
-                indent=2,
-                ensure_ascii=False,
-            )
-        )
+        emit_model(CapabilityRegisterOutput(ok=True, capability=manifest, path=str(saved_dir)))
     else:
         console.print(
             f"[bold green]✅ Đã kiểm toán & đăng ký capability [cyan]{manifest.capability_id}[/cyan] "
@@ -1255,29 +1404,31 @@ def register_capability_command(
         )
 
 
-def _load_existing_session_or_exit(session_id: str) -> tuple[SessionStorage, SessionState]:
-    """Fail-closed helper: validates session_id and requires an existing persisted session."""
-    storage = SessionStorage()
+def _load_existing_session_or_exit(
+    session_id: str, *, json_output: bool = False
+) -> tuple[SessionStorage, SessionState]:
+    """Fail-closed helper: validates session_id and requires an existing persisted session.
+
+    With `json_output` the refusal is the JSON error object (29.2), not a console line.
+    """
+    storage = session_storage()
     try:
         existing = storage.get(session_id)
     except ValueError as err:
-        console.print(f"[red]❌ Session ID không hợp lệ: {err}[/red]")
+        if json_output:
+            _emit_error("INVALID_SESSION_ID", str(err), details={"session_id": session_id})
+        else:
+            console.print(f"[red]❌ Session ID không hợp lệ: {err}[/red]")
         raise typer.Exit(code=1) from None
     if existing is None:
-        console.print(f"[red]❌ Fail-closed: Không tìm thấy phiên '{session_id}' trong {storage.storage_dir}.[/red]")
+        if json_output:
+            _emit_error(
+                "NOT_FOUND", f"Session '{session_id}' not found.", details={"session_id": session_id, "kind": "session"}
+            )
+        else:
+            console.print(f"[red]❌ Fail-closed: Không tìm thấy phiên '{session_id}' trong {storage.storage_dir}.[/red]")
         raise typer.Exit(code=1)
     return storage, existing
-
-
-def _dlp_sanitize_data(value, dlp: ZeroTrustDLP):
-    """Recursively DLP-sanitizes string fields before persisting reports into SessionState."""
-    if isinstance(value, str):
-        return dlp.sanitize(value).clean_text
-    if isinstance(value, list):
-        return [_dlp_sanitize_data(v, dlp) for v in value]
-    if isinstance(value, dict):
-        return {k: _dlp_sanitize_data(v, dlp) for k, v in value.items()}
-    return value
 
 
 @app.command("break")
@@ -1290,206 +1441,172 @@ def break_command(
         help="Gắn báo cáo SAST/Breaker vào phiên đã có (fail-closed nếu phiên chưa tồn tại)",
     ),
     save_report: Path | None = typer.Option(None, "--save-report", "-s", help="Đường dẫn lưu file markdown báo cáo"),
+    json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc (gồm rules_checked, rule_groups)"),
 ) -> None:
     """QA Breaker độc lập: Quét SAST Security Gate theo nguồn tính điểm thống nhất (Phase 3)."""
-    print_banner()
     if not file_path.is_file():
-        console.print(f"[red]❌ File không tồn tại: {file_path}[/red]")
+        if json_output:
+            emit_model(ErrorEnvelope(ok=False, error=ErrorObject(code="NOT_FOUND", message=f"File not found: {file_path}")))
+        else:
+            console.print(f"[red]❌ File không tồn tại: {file_path}[/red]")
         raise typer.Exit(code=1)
 
-    target_storage: SessionStorage | None = None
-    target_session: SessionState | None = None
     if session_id:
-        target_storage, target_session = _load_existing_session_or_exit(session_id)
+        _load_existing_session_or_exit(session_id, json_output=json_output)  # fail closed before scanning
 
-    console.print(f"[bold cyan]🔨 Đang khởi chạy QA Lead Breaker để phân tích SAST file: [white]{file_path.name}[/white]...[/bold cyan]")
+    if not json_output:
+        console.print(f"[bold cyan]🔨 Đang khởi chạy QA Lead Breaker để phân tích SAST file: [white]{file_path.name}[/white]...[/bold cyan]")
 
-    sast_findings = SASTScanner.scan_file(file_path)
-
-    # Single Source of Truth deterministic scoring (M-03)
-    score, verdict, critical_count, high_count, _ = SASTScanner.calculate_robustness_score(
-        sast_findings,
-        threshold=threshold,
+    # Scan, score and session attachment live in VerificationService (Requirement 20.1).
+    outcome = VerificationService(session_storage=session_storage(), actor="BreakerCLI").sast_scan(
+        file_path, threshold=threshold, session_id=session_id
     )
+    report, sast_findings = outcome.report, outcome.findings
+    critical_count, high_count = report.sast_critical_count, report.sast_high_count
+    rules_checked = SASTScanner.rules_checked()
+    rule_groups = SASTScanner.rule_groups()
+    groups_text = ", ".join(f"{name}: {count}" for name, count in rule_groups.items())
 
-    report = BreakerReport(
-        target_name=file_path.stem,
-        fuzz_cases_total=0,
-        fuzz_cases_passed=0,
-        fuzz_cases_failed=0,
-        sast_findings=sast_findings,
-        sast_critical_count=critical_count,
-        sast_high_count=high_count,
-        robustness_score=score,
-        verdict=verdict,
-        summary=f"SAST phát hiện {len(sast_findings)} lỗ hổng ({critical_count} Critical, {high_count} High).",
-    )
-
-    console.print("\n🔍 [bold]KẾT QUẢ KIỂM THỬ PHÁ HOẠI (ADVERSARIAL BREAKER REPORT)[/bold]")
-    console.print(f"  • Điểm Bền Vững (Robustness Score): [bold]{report.robustness_score}/5.0[/bold] (Ngưỡng PASS: {threshold})")
-    verdict_color = "green" if report.verdict == "PASS" else ("yellow" if report.verdict == "WARN" else "red")
-    console.print(f"  • Trạng Thái Gate: [{verdict_color}][bold]{report.verdict}[/bold][/{verdict_color}]")
-
-    if sast_findings:
-        table = Table(title="⚠️ LỖ HỔNG BẢO MẬT PHÁT HIỆN QUA SAST")
-        table.add_column("Mức Độ", style="bold")
-        table.add_column("Mã Lỗi", style="yellow")
-        table.add_column("Dòng", justify="right")
-        table.add_column("Tiêu Đề", style="white")
-        table.add_column("Khuyến Nghị", style="dim")
-
-        for f in sast_findings:
-            sev_color = "red" if f.severity == "CRITICAL" else ("yellow" if f.severity == "HIGH" else "cyan")
-            table.add_row(
-                f"[{sev_color}]{f.severity}[/{sev_color}]",
-                f.rule_id,
-                str(f.line_number) if f.line_number else "-",
-                f.title,
-                f.recommendation,
-            )
-        console.print(table)
-    else:
-        console.print("[green]✨ 0 lỗ hổng bảo mật SAST! Code vượt qua rào cản phân tích tĩnh an toàn.[/green]")
-
-    if target_storage and target_session:
-        dlp = ZeroTrustDLP()
-        target_session.artifacts["breaker_report"] = _dlp_sanitize_data(report.model_dump(), dlp)
-        target_session.gate_results["Adversarial_Breaker_Gate"] = {
-            "score": report.robustness_score,
-            "verdict": report.verdict,
-            "threshold": threshold,
-            "target": file_path.name,
-        }
-        target_session.log_action(
-            "BreakerCLI",
-            "BREAKER_REPORT_ATTACHED",
-            {"target": file_path.name, "score": report.robustness_score, "verdict": report.verdict},
-        )
-        saved_path = target_storage.save(target_session)
-        console.print(f"[green]📎 Đã đính kèm breaker_report vào phiên {target_session.session_id} ({saved_path})[/green]")
+    if not json_output:
+        _print_breaker_report(report, sast_findings, threshold=threshold, rules_checked=rules_checked, groups_text=groups_text)
+        _print_sast_findings(sast_findings, rules_checked=rules_checked, groups_text=groups_text)
+        if outcome.session is not None:
+            console.print(f"[green]📎 Đã đính kèm breaker_report vào phiên {outcome.session.session_id}[/green]")
 
     if save_report:
         save_report.parent.mkdir(parents=True, exist_ok=True)
         save_report.write_text(report.to_markdown(), encoding="utf-8")
-        console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_report.resolve()}[/bold][/green]")
+        if not json_output:
+            console.print(f"\n[green]💾 Đã lưu artifact báo cáo tại: [bold]{save_report.resolve()}[/bold][/green]")
+
+    if json_output:
+        emit_model(
+            BreakOutput(
+                ok=True,
+                file=file_path.as_posix(),
+                robustness_score=report.robustness_score,
+                verdict=report.verdict,
+                threshold=threshold,
+                rules_checked=rules_checked,
+                rule_groups=rule_groups,
+                critical_count=critical_count,
+                high_count=high_count,
+                findings=sast_findings,
+            )
+        )
 
     if report.verdict == "FAIL":
         raise typer.Exit(code=1)
 
 
+def _print_sast_findings(sast_findings, *, rules_checked: int, groups_text: str) -> None:
+    """Prints the SAST findings table, or the scope statement when nothing was found."""
+    if not sast_findings:
+        console.print(
+            f"[green]✨ Không phát hiện theo {rules_checked} rule đã kiểm ({groups_text}). "
+            "Đây là bộ rule regex/AST giới hạn, không phải bảo đảm an toàn tuyệt đối.[/green]"
+        )
+        return
+    table = Table(title="\u26a0\ufe0f LỖ HỔNG BẢO MẬT PHÁT HIỆN QUA SAST")
+    table.add_column("Mức Độ", style="bold")
+    table.add_column("Mã Lỗi", style="yellow")
+    table.add_column("Dòng", justify="right")
+    table.add_column("Tiêu Đề", style="white")
+    table.add_column("Khuyến Nghị", style="dim")
+
+    for f in sast_findings:
+        sev_color = "red" if f.severity == "CRITICAL" else ("yellow" if f.severity == "HIGH" else "cyan")
+        table.add_row(
+            f"[{sev_color}]{f.severity}[/{sev_color}]",
+            f.rule_id,
+            str(f.line_number) if f.line_number else "-",
+            f.title,
+            f.recommendation,
+        )
+    console.print(table)
+
+
+def _print_breaker_report(report, findings, *, threshold: float, rules_checked: int, groups_text: str) -> None:
+    console.print("\n🔍 [bold]KẾT QUẢ KIỂM THỬ PHÁ HOẠI (ADVERSARIAL BREAKER REPORT)[/bold]")
+    console.print(
+        f"  • Điểm Bền Vững (Robustness Score): [bold]{report.robustness_score}/5.0[/bold] (Ngưỡng PASS: {threshold}) "
+        f"— theo {rules_checked} rule đã kiểm ({groups_text})"
+    )
+    verdict_color = "green" if report.verdict == "PASS" else ("yellow" if report.verdict == "WARN" else "red")
+    console.print(f"  • Trạng Thái Gate: [{verdict_color}][bold]{report.verdict}[/bold][/{verdict_color}]")
+
+
 @app.command("verify-tests")
 def verify_tests_command(
-    action: str = typer.Argument(..., help="Hành động: 'snapshot' (chụp SHA-256 baseline) hoặc 'verify' (đối chiếu chống sửa test Q-07)"),
+    action: str = typer.Argument(..., help="Hành động: 'snapshot' (chụp và ký baseline) hoặc 'verify' (đối chiếu chống sửa test Q-07)"),
     test_dir: Path = typer.Argument(..., help="Đường dẫn thư mục test mục tiêu (ví dụ: tests)"),
     session_id: str | None = typer.Option(
         None,
         "--session-id",
-        help="Lưu hoặc đọc baseline hash từ phiên đã có trong .luna/sessions/ (fail-closed nếu không tồn tại)",
+        help="Lưu hoặc đọc baseline đã ký từ phiên đã có trong .luna/sessions/ (fail-closed nếu không tồn tại)",
     ),
     expected_hash: str | None = typer.Option(
         None,
         "--hash",
-        help="SHA-256 baseline truyền trực tiếp khi chạy 'verify'",
+        hidden=True,
+        help="Đã bỏ: baseline không ký do người gọi tự truyền không còn được chấp nhận",
     ),
     baseline_file: Path = typer.Option(
         Path(".luna/test_baseline.json"),
         "--baseline-file",
-        help="Đường dẫn file JSON lưu baseline khi không dùng --session-id",
+        help="File JSON lưu baseline đã ký khi không dùng --session-id (CI: commit tệp này, chỉ chạy verify)",
     ),
 ) -> None:
-    """Chụp và kiểm chứng tính toàn vẹn mật mã SHA-256 của bộ test (Chống gian lận sửa test Q-07)."""
-    print_banner()
+    """Chụp, ký và kiểm chứng tính toàn vẹn SHA-256 của bộ test (chống gian lận sửa test Q-07).
+
+    `snapshot` cần người duyệt gõ passphrase để ký Baseline (Baseline_Signature, Yêu cầu 7).
+    `verify` chỉ chấp nhận Baseline có chữ ký hợp lệ của khoá đã đăng ký.
+    """
     normalized_action = action.strip().lower()
     if normalized_action not in ("snapshot", "verify"):
         console.print("[red]❌ Hành động không hợp lệ. Chỉ chấp nhận 'snapshot' hoặc 'verify'.[/red]")
+        raise typer.Exit(code=1)
+
+    if expected_hash is not None:
+        console.print(
+            "[red]❌ Tùy chọn --hash đã bị bỏ: baseline không ký do người gọi tự truyền không chứng minh được gì. "
+            "Người duyệt chạy `luna verify-tests snapshot <dir> --baseline-file luna-test-baseline.json` (ký bằng "
+            "passphrase), commit tệp đó, rồi CI chạy `luna verify-tests verify <dir> --baseline-file ...`.[/red]"
+        )
         raise typer.Exit(code=1)
 
     if not test_dir.is_dir():
         console.print(f"[red]❌ Thư mục test không tồn tại: {test_dir}[/red]")
         raise typer.Exit(code=1)
 
-    target_storage: SessionStorage | None = None
-    target_session: SessionState | None = None
     if session_id:
-        target_storage, target_session = _load_existing_session_or_exit(session_id)
+        _load_existing_session_or_exit(session_id)  # fail closed with a clear message
+
+    test_dir_id = baseline_object_id(test_dir)
+    service = VerificationService(session_storage=session_storage(), actor="TestIntegrityCLI")
 
     if normalized_action == "snapshot":
-        suite_hash = TestIntegrityGuard.compute_suite_hash(test_dir)
-        file_map = TestIntegrityGuard.get_test_files_map(test_dir)
-        if target_storage and target_session:
-            target_session.artifacts["baseline_test_suite_hash"] = suite_hash
-            target_session.artifacts["baseline_test_files_map"] = file_map
-            target_session.log_action(
-                "TestIntegrityCLI",
-                "TEST_INTEGRITY_SNAPSHOT_CAPTURED",
-                {"test_dir": str(test_dir), "suite_hash": suite_hash, "file_count": len(file_map)},
-            )
-            saved_path = target_storage.save(target_session)
-            console.print(
-                f"[green]🔒 Đã chụp baseline SHA-256 ({len(file_map)} file test) vào phiên {target_session.session_id}:[/green] [bold]{suite_hash}[/bold]\n"
-                f"[dim]   File phiên: {saved_path}[/dim]"
-            )
-        else:
-            baseline_file.parent.mkdir(parents=True, exist_ok=True)
-            baseline_payload = {
-                "test_dir": str(test_dir.resolve()),
-                "suite_hash": suite_hash,
-                "files_map": file_map,
-            }
-            baseline_file.write_text(json.dumps(baseline_payload, indent=2, ensure_ascii=False), encoding="utf-8")
-            console.print(
-                f"[green]🔒 Đã chụp baseline SHA-256 ({len(file_map)} file test):[/green] [bold]{suite_hash}[/bold]\n"
-                f"[dim]   Lưu tại: {baseline_file.resolve()}[/dim]"
-            )
+        _snapshot_signed_baseline(service, test_dir, test_dir_id, session_id, baseline_file)
         return
 
-    # Action: verify
-    resolved_hash = expected_hash
-    resolved_file_map: dict[str, str] | None = None
-
-    if resolved_hash is None:
-        if target_session:
-            resolved_hash = target_session.artifacts.get("baseline_test_suite_hash")
-            resolved_file_map = target_session.artifacts.get("baseline_test_files_map")
-        elif baseline_file.is_file():
-            try:
-                raw_data = json.loads(baseline_file.read_text(encoding="utf-8"))
-                resolved_hash = raw_data.get("suite_hash")
-                resolved_file_map = raw_data.get("files_map")
-            except (json.JSONDecodeError, OSError) as err:
-                console.print(f"[red]❌ Không đọc được file baseline {baseline_file}: {err}[/red]")
-                raise typer.Exit(code=1) from None
-
-    if not resolved_hash:
+    # Action: verify — only a signed baseline counts (D10).
+    outcome = service.verify_baseline(
+        test_dir, test_dir_id, wiring.make_guard(wiring.make_approver()), session_id=session_id, baseline_file=baseline_file
+    )
+    if outcome.status == MISSING_BASELINE:
+        detail = f" ({outcome.detail})" if outcome.detail else ""
         console.print(
-            "[red]❌ Fail-closed: Chưa có baseline hash để đối chiếu. "
-            "Hãy chạy `luna verify-tests snapshot <dir>` trước hoặc truyền `--hash` / `--session-id`.[/red]"
+            "[red]❌ Fail-closed: Chưa có baseline đã ký để đối chiếu" + escape(detail) + ". "
+            "Người duyệt chạy `luna verify-tests snapshot <dir>` trước (cần passphrase).[/red]"
         )
         raise typer.Exit(code=1)
+    if outcome.status != BASELINE_OK or outcome.result is None or outcome.signature is None:
+        _reject_baseline(outcome.signature)
 
-    result = TestIntegrityGuard.verify(
-        test_dir=test_dir,
-        expected_hash=resolved_hash,
-        expected_file_map=resolved_file_map,
-    )
-
-    if target_storage and target_session:
-        target_session.gate_results["Test_Integrity_Gate"] = {
-            "passed": result.is_valid,
-            "expected_hash": result.expected_hash,
-            "actual_hash": result.actual_hash,
-            "tampered_files": result.tampered_files,
-        }
-        target_session.log_action(
-            "TestIntegrityCLI",
-            "TEST_INTEGRITY_VERIFIED",
-            {"passed": result.is_valid, "actual_hash": result.actual_hash},
-        )
-        target_storage.save(target_session)
-
+    result, check = outcome.result, outcome.signature
     if result.is_valid:
         console.print(f"[bold green]{result.message}[/bold green]")
-        console.print(f"  • SHA-256: [cyan]{result.actual_hash}[/cyan]")
+        console.print(f"  • SHA-256: [cyan]{result.actual_hash}[/cyan] | Baseline ký bởi {check.approver_label} ({check.key_fingerprint})")
         return
 
     console.print(f"[bold red]{result.message}[/bold red]")
@@ -1500,8 +1617,83 @@ def verify_tests_command(
     raise typer.Exit(code=1)
 
 
+def _snapshot_signed_baseline(
+    service: VerificationService, test_dir: Path, test_dir_id: str, session_id: str | None, baseline_file: Path
+) -> None:
+    """`verify-tests snapshot`: the approver signs the suite hash; the service stores it (session or file)."""
+    try:
+        signed = service.snapshot_baseline(
+            test_dir,
+            test_dir_id,
+            wiring.make_approver(),
+            session_id=session_id,
+            baseline_file=baseline_file,
+            announce=print_approval_request,
+        )
+    except (ApproverUnavailableError, OSError, ValueError) as err:
+        detail = getattr(err, "message", str(err))
+        console.print(
+            f"[red]❌ Không ký được Baseline ({detail}). Không ghi gì; Baseline đang có giữ nguyên. "
+            "Cần người duyệt gõ passphrase trên console; chưa có khoá thì chạy `luna approver keygen` "
+            "rồi `luna approver register`.[/red]",
+            highlight=False,
+        )
+        raise typer.Exit(code=1) from None
+    count = len(signed.files_map)
+    if signed.session is not None:
+        console.print(
+            f"[green]🔒 Đã ký baseline SHA-256 ({count} file test) vào phiên {signed.session.session_id}:[/green] [bold]{signed.suite_hash}[/bold]\n"
+            f"[dim]   Key_Fingerprint: {signed.key_fingerprint} | File phiên: {signed.saved_to}[/dim]"
+        )
+        return
+    console.print(
+        f"[green]🔒 Đã ký baseline SHA-256 ({count} file test):[/green] [bold]{signed.suite_hash}[/bold]\n"
+        f"[dim]   Key_Fingerprint: {signed.key_fingerprint} | Lưu tại: {signed.saved_to.resolve()}[/dim]"
+    )
+
+
+def _reject_baseline(check) -> NoReturn:
+    """Prints why an unsigned or altered baseline was refused (the gate result is already stored) and exits 1."""
+    status = check.status if check is not None else TAMPERED_BASELINE
+    reason = check.denial_reason if check is not None else ""
+    if status == APPROVER_KEY_NOT_REGISTERED:
+        console.print(
+            f"[bold red]🛑 {APPROVER_KEY_NOT_REGISTERED}: không có khoá công khai đã đăng ký khớp chữ ký Baseline "
+            f"({reason}). Không kiểm được nên không có PASS. Kiểm luna-approvers.json.[/bold red]"
+        )
+    else:
+        console.print(
+            f"[bold red]🛑 {TAMPERED_BASELINE}: Baseline thiếu chữ ký, chữ ký sai hoặc nội dung đã bị sửa "
+            f"({reason}).[/bold red]"
+        )
+    raise typer.Exit(code=1)
+
+def _print_live_defects(report) -> None:
+    """`test-live`: table of the scenarios that failed or broke the server."""
+    if report.failed_count > 0:
+        console.print("\n[bold red]⚠️ DANH SÁCH CÁC ĐÒN TẤN CÔNG ĐÃ HẠ GỤC HOẶC GÂY LỖI SERVER:[/bold red]")
+        defect_table = Table()
+        defect_table.add_column("Persona", style="magenta")
+        defect_table.add_column("Severity", style="bold")
+        defect_table.add_column("Method / Path", style="cyan")
+        defect_table.add_column("Status", justify="center")
+        defect_table.add_column("Lý Do Thất Bại & Khuyến Nghị", style="white")
+
+        for r in report.scenarios_results:
+            if not r.passed:
+                sev_col = "red" if r.failure_severity in (AttackRiskSeverity.CRITICAL_EXPLOIT, AttackRiskSeverity.REPUTATION_DISASTER) else "yellow"
+                defect_table.add_row(
+                    r.persona.value,
+                    f"[{sev_col}]{r.failure_severity.value}[/{sev_col}]",
+                    f"{r.method} {r.path}",
+                    str(r.response_status),
+                    r.failure_reason,
+                )
+        console.print(defect_table)
+
+
 @app.command("test-live")
-def test_live_command(
+def test_live_command(  # noqa: PLR0915  # listed in complexity-baseline.json
     entrypoint: str = typer.Argument(..., help="File script Python hoặc module server (ví dụ: 'server.py' hoặc 'main:app')"),
     port: int | None = typer.Option(None, "--port", "-p", help="Cổng TCP chạy server (nếu để trống, PortManager tự cấp phát cổng ngẫu nhiên khả dụng)"),
     timeout: float = typer.Option(5.0, "--timeout", "-t", help="Timeout (giây) tối đa cho mỗi HTTP request thử nghiệm"),
@@ -1515,11 +1707,9 @@ def test_live_command(
     save_report: Path | None = typer.Option(None, "--save-report", "-s", help="Đường dẫn lưu file markdown báo cáo nghiệm thu"),
 ) -> None:
     """Khởi chạy Live Service Sandbox, quét OpenAPI, tập kích bằng Business QA & Red Team Hacker."""
-    print_banner()
-    target_storage: SessionStorage | None = None
     target_session: SessionState | None = None
     if session_id:
-        target_storage, target_session = _load_existing_session_or_exit(session_id)
+        _, target_session = _load_existing_session_or_exit(session_id)
 
     console.print(f"[bold cyan]🚀 Đang khởi động môi trường Live Execution Sandbox ({sandbox}) cho mục tiêu: [bold white]{entrypoint}[/bold white]...[/bold cyan]")
 
@@ -1533,6 +1723,12 @@ def test_live_command(
     try:
         with console.status("[bold magenta]⏳ Đang khởi động tiến trình server và kiểm tra TCP socket...[/bold magenta]"):
             instance = runner.start()
+        dropped_env = list(getattr(runner, "dropped_env_names", []) or [])
+        if dropped_env:
+            console.print(
+                f"[yellow]⚠️ Sandbox đã loại {len(dropped_env)} biến môi trường nhạy cảm khỏi tiến trình con: "
+                f"{', '.join(dropped_env)} (không in giá trị).[/yellow]"
+            )
 
         console.print(f"[bold green]✅ Server đã trực chiến thành công![/bold green] (PID: {instance.pid}, URL: [bold underline cyan]{instance.base_url}[/bold underline cyan], Khởi động trong: {instance.startup_time_seconds}s)")
 
@@ -1563,15 +1759,20 @@ def test_live_command(
 
         # 3. Live Dispatching
         console.print(f"\n[bold yellow]⚡ Bắt đầu bắn đạn thật ({len(all_scenarios)} requests) vào live service...[/bold yellow]")
-        dispatcher = LiveHTTPDispatcher(timeout_seconds=timeout)
         dlp = ZeroTrustDLP()
+        dispatcher = LiveHTTPDispatcher(timeout_seconds=timeout, dlp=dlp)
         safe_logs = [dlp.sanitize(line).clean_text for line in runner.server_logs]
-        report = dispatcher.dispatch_suite(
-            base_url=instance.base_url,
-            scenarios=all_scenarios,
-            target_name=entrypoint,
-            server_logs=safe_logs,
-            threshold=threshold,
+        # N2: LiveHTTPDispatcher filters at the ingestion boundary for all callers; filtering the returned
+        # model once more at the CLI boundary is idempotent and also protects against custom/patched dispatchers.
+        report = sanitize_model(
+            dispatcher.dispatch_suite(
+                base_url=instance.base_url,
+                scenarios=all_scenarios,
+                target_name=entrypoint,
+                server_logs=safe_logs,
+                threshold=threshold,
+            ),
+            dlp,
         )
 
         # 4. Display Results
@@ -1597,43 +1798,12 @@ def test_live_command(
         table.add_row("🌐 Lỗi Kết Nối / Timeout Mạng", str(report.network_errors), "[red]ERROR[/red]" if report.network_errors > 0 else "[green]CLEAN[/green]")
         console.print(table)
 
-        if report.failed_count > 0:
-            console.print("\n[bold red]⚠️ DANH SÁCH CÁC ĐÒN TẤN CÔNG ĐÃ HẠ GỤC HOẶC GÂY LỖI SERVER:[/bold red]")
-            defect_table = Table()
-            defect_table.add_column("Persona", style="magenta")
-            defect_table.add_column("Severity", style="bold")
-            defect_table.add_column("Method / Path", style="cyan")
-            defect_table.add_column("Status", justify="center")
-            defect_table.add_column("Lý Do Thất Bại & Khuyến Nghị", style="white")
+        _print_live_defects(report)
 
-            for r in report.scenarios_results:
-                if not r.passed:
-                    sev_col = "red" if r.failure_severity in (AttackRiskSeverity.CRITICAL_EXPLOIT, AttackRiskSeverity.REPUTATION_DISASTER) else "yellow"
-                    defect_table.add_row(
-                        r.persona.value,
-                        f"[{sev_col}]{r.failure_severity.value}[/{sev_col}]",
-                        f"{r.method} {r.path}",
-                        str(r.response_status),
-                        r.failure_reason,
-                    )
-            console.print(defect_table)
-
-        if target_storage and target_session:
-            target_session.artifacts["live_execution_report"] = _dlp_sanitize_data(report.model_dump(), dlp)
-            target_session.gate_results["Live_Execution_Gate"] = {
-                "score": report.overall_score,
-                "verdict": report.verdict,
-                "threshold": threshold,
-                "target": entrypoint,
-                "unhandled_500_errors": report.unhandled_500_errors,
-                "network_errors": report.network_errors,
-            }
-            target_session.log_action(
-                "LiveExecutionCLI",
-                "LIVE_EXECUTION_REPORT_ATTACHED",
-                {"target": entrypoint, "score": report.overall_score, "verdict": report.verdict},
+        if target_session is not None:
+            saved_path = VerificationService(session_storage=session_storage(), dlp=dlp, actor="LiveExecutionCLI").attach_live_report(
+                target_session, report, target=entrypoint, threshold=threshold
             )
-            saved_path = target_storage.save(target_session)
             console.print(f"[green]📎 Đã đính kèm live_execution_report vào phiên {target_session.session_id} ({saved_path})[/green]")
 
         if save_report:
@@ -1648,7 +1818,7 @@ def test_live_command(
         if isinstance(exc, typer.Exit):
             raise
         console.print(f"\n[bold red]❌ Quá trình Live Testing gặp lỗi sự cố:[/bold red] {exc}")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from exc
     finally:
         runner.stop()
         console.print("[dim]🛑 Đã tắt sạch tiến trình live service trong sandbox an toàn.[/dim]")
@@ -1660,7 +1830,6 @@ def harvest_golden_command(
     output_dir: Path = typer.Option(Path(".luna/golden_dataset"), "--output", "-o", help="Thư mục lưu trữ các mẫu dữ liệu vàng"),
 ) -> None:
     """Tự động thu hoạch các phiên chạy đạt Quality Gate (PASS) thành bộ dữ liệu vàng SFT (Phase 5)."""
-    print_banner()
     console.print("[bold cyan]🌾 Đang quét kho phiên làm việc (.luna/sessions) để thu hoạch Golden Trajectories...[/bold cyan]")
 
     harvester = GoldenDataHarvester(output_dir=output_dir, min_quality_score=min_score)
@@ -1688,7 +1857,6 @@ def export_dataset_command(
     eval_ratio: float = typer.Option(0.1, "--eval-ratio", "-r", help="Tỷ lệ chia tập kiểm thử (Validation split)"),
 ) -> None:
     """Đóng gói dữ liệu vàng thành file JSONL (train/eval) và tự động tạo script Fine-Tuning 1-click (Phase 5)."""
-    print_banner()
     console.print(f"[bold cyan]📦 Đang đóng gói tập dữ liệu huấn luyện SFT (Format: [bold white]{format_type.upper()}[/bold white])...[/bold cyan]")
 
     harvester = GoldenDataHarvester()
@@ -1721,18 +1889,18 @@ def benchmark_model_command(
     save_report: Path | None = typer.Option(None, "--save-report", "-s", help="Đường dẫn lưu file markdown báo cáo"),
 ) -> None:
     """Đánh giá đối chứng model (Fine-Tuned hoặc Frontier) trực tiếp với bộ 90 nỗi đau (Phase 5)."""
-    print_banner()
     console.print(f"[bold cyan]🎯 Đang khởi động bộ kiểm chuẩn đối chứng 90-Pain cho model: [bold white]{model}[/bold white] ({provider})...[/bold cyan]")
 
     from luna.adapters.llm.openai_compatible import OpenAICompatibleProvider
 
+    llm: BaseLLMProvider
     if provider in ("openai", "vllm", "ollama", "deepseek"):
         target_url = base_url or ("http://localhost:8000/v1" if provider == "vllm" else "http://localhost:11434/v1")
-        llm = OpenAICompatibleProvider(api_key=os.getenv("OPENAI_API_KEY", "dummy"), model=model, base_url=target_url)
+        llm = OpenAICompatibleProvider(api_key=reveal(settings_context.current().openai_api_key) or "dummy", model=model, base_url=target_url)
     elif provider == "antigravity":
         llm = AntigravityNativeProvider(allow_demo_fallback=False)
     else:
-        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        api_key = reveal(settings_context.current().gemini_api_key).strip()
         if not api_key:
             console.print(
                 "[bold red]❌ Fail-Closed: GEMINI_API_KEY chưa được cấu hình.[/bold red]\n"
@@ -1780,5 +1948,14 @@ def benchmark_model_command(
         raise typer.Exit(code=1)
 
 
+# Wave A catch point: LunaError escaping any command prints its code and exits 1 (6.5, 11.6).
+wrap_luna_errors(app)
+
+
+def main() -> None:
+    """Console-script entry point (`luna = "luna.cli:main"`): the Typer app inside the one error boundary (22.3)."""
+    run_with_error_boundary(app)
+
+
 if __name__ == "__main__":
-    app()
+    main()

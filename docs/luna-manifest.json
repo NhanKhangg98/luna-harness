@@ -1,6 +1,10 @@
 {
   "cli_commands": [
     "approve",
+    "approver keygen",
+    "approver presign",
+    "approver register",
+    "approver show",
     "audit-code",
     "benchmark",
     "break",
@@ -27,6 +31,7 @@
     "feedback",
     "harvest",
     "harvest-golden",
+    "init",
     "intake",
     "kb accept",
     "kb add-decision",
@@ -43,6 +48,7 @@
     "reject",
     "resume",
     "run",
+    "schema",
     "sessions",
     "show",
     "task add",
@@ -56,15 +62,18 @@
     "version"
   ],
   "event_types": [
+    "approval_denied",
     "gate_evaluated",
     "hitl_requested",
     "hitl_resolved",
     "kb_drift_detected",
     "kb_proposal_created",
+    "kb_query_failed",
     "kb_unit_upserted",
     "mcp_tool_invoked",
     "phase_completed",
     "phase_started",
+    "session_state_changed",
     "task_completed",
     "task_failed",
     "task_started",
@@ -73,8 +82,8 @@
     "ticket_created",
     "ticket_transitioned"
   ],
-  "facts_hash": "d50f5de23bbcf81890a90d6e45e933eeefe54fbe3d741afe7b56e5e5d23afdd5",
-  "luna_version": "0.3.0",
+  "facts_hash": "a5c96f96989be90b4216b71e690ac35518ba78f0f906f393ec0b8cf548d98414",
+  "luna_version": "0.5.0",
   "mcp_tools": [
     "luna_evaluate_intake",
     "luna_kb_search",
@@ -88,6 +97,7 @@
   "modules": [
     "adapters",
     "agents",
+    "application",
     "capability",
     "core",
     "execution",

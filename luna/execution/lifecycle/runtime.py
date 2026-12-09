@@ -7,6 +7,7 @@ Addresses:
   for untrusted / CI / Enterprise environments (fail-closed when Docker is requested but unavailable).
 """
 
+import logging
 import os
 import shutil
 import signal
@@ -21,6 +22,8 @@ from uuid import uuid4
 
 from luna.execution.lifecycle.port_manager import PortManager
 from luna.execution.models import ServiceConfig, ServiceInstance
+from luna.settings import DEFAULT_DOCKER_IMAGE, LunaSettings
+from luna.settings_context import current as current_settings
 
 SAFE_HOST_ENV_ALLOWLIST: frozenset[str] = frozenset({
     "PATH",
@@ -51,12 +54,45 @@ SENSITIVE_ENV_MARKERS: tuple[str, ...] = (
 )
 
 
+logger = logging.getLogger(__name__)
+
+
+def _is_sensitive_name(name: str) -> bool:
+    upper = name.upper()
+    return any(marker in upper for marker in SENSITIVE_ENV_MARKERS)
+
+
+def filter_extra_env(
+    extra_env: dict[str, str] | None,
+    allowlist: list[str] | tuple[str, ...] | frozenset[str] | None = None,
+) -> tuple[dict[str, str], list[str]]:
+    """Applies the sensitive-name filter to `extra_env` (Requirement 9, D15).
+
+    Returns (kept, dropped_names). A name listed in `allowlist` is kept even if it looks
+    sensitive (9.3). Dropped names are logged at warning level; values never are (9.2).
+    """
+    allowed = {a.strip() for a in (allowlist or []) if a and a.strip()}
+    kept: dict[str, str] = {}
+    dropped: list[str] = []
+    for name, value in (extra_env or {}).items():
+        if _is_sensitive_name(name) and name not in allowed:
+            dropped.append(name)
+        else:
+            kept[name] = value
+    if dropped:
+        logger.warning("Sandbox dropped sensitive extra_env names (values withheld): %s", ", ".join(sorted(dropped)))
+    return kept, sorted(dropped)
+
+
 def build_sanitized_env(
     port: int,
     host: str,
     extra_env: dict[str, str] | None = None,
+    allowlist: list[str] | tuple[str, ...] | frozenset[str] | None = None,
 ) -> dict[str, str]:
-    """Constructs a minimal allowlisted environment stripping all host secrets/API keys."""
+    """Constructs a minimal allowlisted environment stripping all host secrets/API keys.
+
+    `extra_env` goes through the same sensitive-name filter as inherited variables (9.1)."""
     sanitized: dict[str, str] = {}
     for key in SAFE_HOST_ENV_ALLOWLIST:
         val = os.environ.get(key)
@@ -71,8 +107,8 @@ def build_sanitized_env(
     sanitized["PORT"] = str(port)
     sanitized["HOST"] = host
     sanitized["PYTHONUNBUFFERED"] = "1"
-    if extra_env:
-        sanitized.update(extra_env)
+    kept, _ = filter_extra_env(extra_env, allowlist)
+    sanitized.update(kept)
     return sanitized
 
 
@@ -91,6 +127,8 @@ class BaseSandboxRuntime(ABC):
     """Port interface for running a target service under controlled isolation."""
 
     mode_name: str = "abstract"
+    #: Names removed from `extra_env` by the last start/command build (never values).
+    dropped_env_names: list[str] = []  # noqa: RUF012 - replaced per instance before use
 
     @property
     @abstractmethod
@@ -139,7 +177,8 @@ class HardenedLocalRuntime(BaseSandboxRuntime):
             else:
                 cmd = [sys.executable, entrypoint]
 
-        env = build_sanitized_env(port=port, host=host, extra_env=config.env_vars)
+        kept_env, self.dropped_env_names = filter_extra_env(config.env_vars, config.env_allowlist)
+        env = build_sanitized_env(port=port, host=host, extra_env=kept_env, allowlist=config.env_allowlist)
         start_time = time.time()
         cwd = Path(config.working_dir).resolve()
 
@@ -153,7 +192,7 @@ class HardenedLocalRuntime(BaseSandboxRuntime):
             "bufsize": 1,
         }
         if os.name == "nt":
-            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]  # win32-only constant
         else:
             popen_kwargs["start_new_session"] = True
 
@@ -225,14 +264,14 @@ class HardenedLocalRuntime(BaseSandboxRuntime):
                     self.process.wait(timeout=1.0)
             else:
                 try:
-                    os.killpg(os.getpgid(pid), signal.SIGTERM)
+                    os.killpg(os.getpgid(pid), signal.SIGTERM)  # type: ignore[attr-defined]  # POSIX-only: killpg, getpgid
                 except ProcessLookupError:
                     pass
                 try:
                     self.process.wait(timeout=2.0)
                 except subprocess.TimeoutExpired:
                     try:
-                        os.killpg(os.getpgid(pid), signal.SIGKILL)
+                        os.killpg(os.getpgid(pid), signal.SIGKILL)  # type: ignore[attr-defined]  # POSIX-only: killpg, getpgid
                     except ProcessLookupError:
                         pass
                     self.process.wait(timeout=1.0)
@@ -257,7 +296,7 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
         pids_limit: int = 128,
         network_mode: str = "bridge",
     ) -> None:
-        self.image = image or os.getenv("LUNA_DOCKER_IMAGE", "python:3.12-slim")
+        self.image: str = image or DEFAULT_DOCKER_IMAGE
         self.memory_limit = memory_limit
         self.cpu_limit = cpu_limit
         self.pids_limit = pids_limit
@@ -310,7 +349,8 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
         if self.network_mode != "none":
             cmd.extend(["-p", f"127.0.0.1:{port}:{port}"])
 
-        for k, v in config.env_vars.items():
+        kept_env, self.dropped_env_names = filter_extra_env(config.env_vars, config.env_allowlist)
+        for k, v in kept_env.items():
             cmd.extend(["-e", f"{k}={v}"])
 
         cmd.append(self.image)
@@ -328,8 +368,8 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
     def start(self, config: ServiceConfig) -> ServiceInstance:
         if not self.is_docker_available():
             raise RuntimeError(
-                "DockerSandboxRuntime (fail-closed): LUNA_SANDBOX_MODE=docker được yêu cầu nhưng Docker daemon "
-                "không khả dụng. Từ chối tự động hạ xuống chạy trực tiếp trên host."
+                "DockerSandboxRuntime (fail-closed): LUNA_SANDBOX_MODE=docker was requested but the Docker daemon "
+                "is unavailable. Refusing to silently fall back to running directly on the host."
             )
 
         if not config.port:
@@ -403,11 +443,13 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
             self.instance.is_alive = False
 
 
-def resolve_sandbox_runtime(mode: str | None = None) -> BaseSandboxRuntime:
-    """Resolves the configured sandbox runtime adapter via `LUNA_SANDBOX_MODE`."""
-    selected = (mode or os.getenv("LUNA_SANDBOX_MODE", "local")).strip().lower()
+def resolve_sandbox_runtime(mode: str | None = None, *, settings: LunaSettings | None = None) -> BaseSandboxRuntime:
+    """Resolves the configured sandbox runtime adapter (`LUNA_SANDBOX_MODE`, `LUNA_DOCKER_IMAGE` via Luna_Settings)."""
+    settings = settings or current_settings()
+    raw_mode = mode or settings.luna_sandbox_mode
+    selected = raw_mode.strip().lower()
     if selected in ("docker", "docker-sandbox"):
-        return DockerSandboxRuntime()
+        return DockerSandboxRuntime(image=settings.luna_docker_image)
     if selected in ("local", "local-hardened"):
         return HardenedLocalRuntime()
     raise ValueError(f"Unknown LUNA_SANDBOX_MODE '{selected}'. Use 'local' or 'docker'.")

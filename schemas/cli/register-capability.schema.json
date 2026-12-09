@@ -1,0 +1,375 @@
+{
+  "$defs": {
+    "CapabilityManifest": {
+      "description": "Vetted capability manifest stored in the Private Registry (SBOM metadata).",
+      "properties": {
+        "audit_score": {
+          "default": 5.0,
+          "title": "Audit Score",
+          "type": "number"
+        },
+        "audit_verdict": {
+          "default": "PASS",
+          "title": "Audit Verdict",
+          "type": "string"
+        },
+        "capability_id": {
+          "description": "Unique capability slug, e.g. vietqr-helper",
+          "title": "Capability Id",
+          "type": "string"
+        },
+        "commit_sha": {
+          "title": "Commit Sha",
+          "type": "string"
+        },
+        "content_hash": {
+          "description": "SHA-256 hash of capability payload",
+          "title": "Content Hash",
+          "type": "string"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "entrypoint_code": {
+          "description": "Source code or adapter function",
+          "title": "Entrypoint Code",
+          "type": "string"
+        },
+        "license": {
+          "title": "License",
+          "type": "string"
+        },
+        "license_class": {
+          "$ref": "#/$defs/LicenseClassification"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "parameters_schema": {
+          "additionalProperties": true,
+          "description": "JSON schema for parameters accepted by the capability",
+          "title": "Parameters Schema",
+          "type": "object"
+        },
+        "source_repo": {
+          "title": "Source Repo",
+          "type": "string"
+        },
+        "task_profiles": {
+          "description": "Task domains where this capability is active (e.g. ['payment', 'banking'])",
+          "items": {
+            "type": "string"
+          },
+          "title": "Task Profiles",
+          "type": "array"
+        },
+        "version": {
+          "default": "1.0.0",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "capability_id",
+        "name",
+        "description",
+        "source_repo",
+        "commit_sha",
+        "license",
+        "license_class",
+        "entrypoint_code",
+        "content_hash"
+      ],
+      "title": "CapabilityManifest",
+      "type": "object"
+    },
+    "CapabilityRegisterOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "capability": {
+          "$ref": "#/$defs/CapabilityManifest"
+        },
+        "ok": {
+          "const": true,
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "capability",
+        "path"
+      ],
+      "title": "CapabilityRegisterOutput",
+      "type": "object"
+    },
+    "CapabilityRejectEnvelope": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/CapabilityRejectError"
+        },
+        "ok": {
+          "const": false,
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "error"
+      ],
+      "title": "CapabilityRejectEnvelope",
+      "type": "object"
+    },
+    "CapabilityRejectError": {
+      "additionalProperties": false,
+      "description": "`register-capability` adds the audit result next to the code when it refuses a capability.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "findings": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/SecurityFinding"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Findings"
+        },
+        "license": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "License"
+        },
+        "license_class": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "License Class"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verdict"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "CapabilityRejectError",
+      "type": "object"
+    },
+    "ErrorEnvelope": {
+      "additionalProperties": false,
+      "description": "`{\"ok\": false, \"error\": {...}}`: every failed command with `--json`, including the shared error boundary.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorObject"
+        },
+        "ok": {
+          "const": false,
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "error"
+      ],
+      "title": "ErrorEnvelope",
+      "type": "object"
+    },
+    "ErrorObject": {
+      "additionalProperties": false,
+      "description": "The error of a failed command: a stable code (docs/ERRORS.md), a message and optional details.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorObject",
+      "type": "object"
+    },
+    "LicenseClassification": {
+      "description": "License categories for enterprise commercial viability.",
+      "enum": [
+        "PERMISSIVE",
+        "COPYLEFT_WEAK",
+        "COPYLEFT_STRONG",
+        "PROPRIETARY",
+        "UNKNOWN"
+      ],
+      "title": "LicenseClassification",
+      "type": "string"
+    },
+    "SecurityFinding": {
+      "description": "Specific vulnerability or security defect discovered during audit.",
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "file_path": {
+          "default": "",
+          "title": "File Path",
+          "type": "string"
+        },
+        "line_number": {
+          "default": 0,
+          "title": "Line Number",
+          "type": "integer"
+        },
+        "rule_id": {
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "severity": {
+          "default": "HIGH",
+          "title": "Severity",
+          "type": "string"
+        },
+        "snippet": {
+          "default": "",
+          "title": "Snippet",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule_id",
+        "description"
+      ],
+      "title": "SecurityFinding",
+      "type": "object"
+    }
+  },
+  "$id": "luna/cli/register-capability.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/CapabilityRegisterOutput"
+    },
+    {
+      "$ref": "#/$defs/CapabilityRejectEnvelope"
+    },
+    {
+      "$ref": "#/$defs/ErrorEnvelope"
+    }
+  ],
+  "title": "luna register-capability --json",
+  "x-luna-schema-version": 1
+}

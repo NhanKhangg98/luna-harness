@@ -1,0 +1,25 @@
+{
+  "ticket_id": "BUG-001",
+  "ticket_type": "bug",
+  "title": "Webhook trả 500 khi chữ ký rỗng",
+  "description": "Header X-Signature rỗng gây KeyError",
+  "severity": "HIGH",
+  "status": "OPEN",
+  "session_id": "v030-run-demo",
+  "repro_steps": "Gửi POST /webhook không có header",
+  "root_cause": "",
+  "evidence_refs": [],
+  "resolution": "",
+  "created_at": "2026-12-05T11:49:45.999496Z",
+  "updated_at": "2026-12-05T11:49:45.999513Z",
+  "history": [
+    {
+      "timestamp": "2026-12-05T11:49:45.999507+00:00",
+      "actor": "User",
+      "action": "BUG_CREATED",
+      "details": {
+        "severity": "HIGH"
+      }
+    }
+  ]
+}

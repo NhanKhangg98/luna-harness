@@ -76,7 +76,11 @@ def test_delivery_manager_heterogeneous_agents():
         base_url="https://api.deepseek.com/v1",
     )
     with patch.dict(os.environ, {"LUNA_TIER_PROFILE": "paid"}, clear=False):
-        dm = DeliveryManager(reviewer_llm=custom_reviewer)
+        # cũ → mới (task 23.3): cũ DeliveryManager tự gọi ModelTierRegistry cho các vai còn thiếu;
+        # mới điểm khởi tạo dựng provider theo vai (pipeline_providers) rồi truyền vào.
+        providers = ModelTierRegistry.pipeline_providers()
+        providers["reviewer_llm"] = custom_reviewer
+        dm = DeliveryManager(**providers)
 
         assert dm.reviewer_agent.llm == custom_reviewer
         assert dm.reviewer_agent.llm.model == "deepseek-r1"

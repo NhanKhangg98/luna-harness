@@ -1,0 +1,217 @@
+{
+  "$defs": {
+    "BugOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": true,
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "ticket": {
+          "$ref": "#/$defs/BugTicket"
+        }
+      },
+      "required": [
+        "ok",
+        "ticket"
+      ],
+      "title": "BugOutput",
+      "type": "object"
+    },
+    "BugSeverity": {
+      "enum": [
+        "CRITICAL",
+        "HIGH",
+        "MEDIUM",
+        "LOW"
+      ],
+      "title": "BugSeverity",
+      "type": "string"
+    },
+    "BugStatus": {
+      "enum": [
+        "OPEN",
+        "TRIAGED",
+        "IN_PROGRESS",
+        "VERIFIED",
+        "CLOSED"
+      ],
+      "title": "BugStatus",
+      "type": "string"
+    },
+    "BugTicket": {
+      "description": "Structured Bug Ticket (BUG-xxx) for post-merge or out-of-scope defects.",
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "evidence_refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence Refs",
+          "type": "array"
+        },
+        "history": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "History",
+          "type": "array"
+        },
+        "repro_steps": {
+          "default": "",
+          "title": "Repro Steps",
+          "type": "string"
+        },
+        "resolution": {
+          "default": "",
+          "title": "Resolution",
+          "type": "string"
+        },
+        "root_cause": {
+          "default": "",
+          "title": "Root Cause",
+          "type": "string"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Id"
+        },
+        "severity": {
+          "$ref": "#/$defs/BugSeverity",
+          "default": "MEDIUM"
+        },
+        "status": {
+          "$ref": "#/$defs/BugStatus",
+          "default": "OPEN"
+        },
+        "ticket_id": {
+          "title": "Ticket Id",
+          "type": "string"
+        },
+        "ticket_type": {
+          "$ref": "#/$defs/TicketType",
+          "default": "bug"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket_id",
+        "title",
+        "description"
+      ],
+      "title": "BugTicket",
+      "type": "object"
+    },
+    "ErrorEnvelope": {
+      "additionalProperties": false,
+      "description": "`{\"ok\": false, \"error\": {...}}`: every failed command with `--json`, including the shared error boundary.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorObject"
+        },
+        "ok": {
+          "const": false,
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "error"
+      ],
+      "title": "ErrorEnvelope",
+      "type": "object"
+    },
+    "ErrorObject": {
+      "additionalProperties": false,
+      "description": "The error of a failed command: a stable code (docs/ERRORS.md), a message and optional details.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorObject",
+      "type": "object"
+    },
+    "TicketType": {
+      "enum": [
+        "cr",
+        "bug"
+      ],
+      "title": "TicketType",
+      "type": "string"
+    }
+  },
+  "$id": "luna/cli/bug-verify.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/BugOutput"
+    },
+    {
+      "$ref": "#/$defs/ErrorEnvelope"
+    }
+  ],
+  "title": "luna bug verify --json",
+  "x-luna-schema-version": 1
+}

@@ -1,0 +1,250 @@
+{
+  "$defs": {
+    "CRStatus": {
+      "enum": [
+        "OPEN",
+        "IMPACT_ASSESSED",
+        "HITL_PENDING",
+        "APPROVED",
+        "REJECTED",
+        "APPLIED"
+      ],
+      "title": "CRStatus",
+      "type": "string"
+    },
+    "ChangeRequest": {
+      "description": "Structured Change Request (CR-xxx) for mid-flight scope or architecture changes.",
+      "properties": {
+        "affected_task_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Affected Task Ids",
+          "type": "array"
+        },
+        "approval_channel": {
+          "default": "",
+          "title": "Approval Channel",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "decision_actor": {
+          "default": "",
+          "title": "Decision Actor",
+          "type": "string"
+        },
+        "decision_claimed_name": {
+          "default": "",
+          "title": "Decision Claimed Name",
+          "type": "string"
+        },
+        "decision_reason": {
+          "default": "",
+          "title": "Decision Reason",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "door_type": {
+          "$ref": "#/$defs/DoorType",
+          "default": "type_1"
+        },
+        "history": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "History",
+          "type": "array"
+        },
+        "human_signoff_ref": {
+          "default": "",
+          "title": "Human Signoff Ref",
+          "type": "string"
+        },
+        "impact_summary": {
+          "default": "",
+          "title": "Impact Summary",
+          "type": "string"
+        },
+        "session_history": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Session History",
+          "type": "array"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Id"
+        },
+        "spec_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Spec Version"
+        },
+        "status": {
+          "$ref": "#/$defs/CRStatus",
+          "default": "OPEN"
+        },
+        "ticket_id": {
+          "title": "Ticket Id",
+          "type": "string"
+        },
+        "ticket_type": {
+          "$ref": "#/$defs/TicketType",
+          "default": "cr"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket_id",
+        "title",
+        "description"
+      ],
+      "title": "ChangeRequest",
+      "type": "object"
+    },
+    "ChangeRequestOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": true,
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "ticket": {
+          "$ref": "#/$defs/ChangeRequest"
+        }
+      },
+      "required": [
+        "ok",
+        "ticket"
+      ],
+      "title": "ChangeRequestOutput",
+      "type": "object"
+    },
+    "DoorType": {
+      "enum": [
+        "type_1",
+        "type_2"
+      ],
+      "title": "DoorType",
+      "type": "string"
+    },
+    "ErrorEnvelope": {
+      "additionalProperties": false,
+      "description": "`{\"ok\": false, \"error\": {...}}`: every failed command with `--json`, including the shared error boundary.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorObject"
+        },
+        "ok": {
+          "const": false,
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "error"
+      ],
+      "title": "ErrorEnvelope",
+      "type": "object"
+    },
+    "ErrorObject": {
+      "additionalProperties": false,
+      "description": "The error of a failed command: a stable code (docs/ERRORS.md), a message and optional details.",
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "details": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "ErrorObject",
+      "type": "object"
+    },
+    "TicketType": {
+      "enum": [
+        "cr",
+        "bug"
+      ],
+      "title": "TicketType",
+      "type": "string"
+    }
+  },
+  "$id": "luna/cli/cr-apply.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ChangeRequestOutput"
+    },
+    {
+      "$ref": "#/$defs/ErrorEnvelope"
+    }
+  ],
+  "title": "luna cr apply --json",
+  "x-luna-schema-version": 1
+}

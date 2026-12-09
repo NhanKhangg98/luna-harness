@@ -4,37 +4,43 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "luna-harness"
-version = "0.3.0"
+version = "0.5.0"
 description = "Lukas Native AI Harness — Headless Deterministic Governance, Verification & Bounded Rework Control Plane"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "pydantic>=2.10.0",
-    "pydantic-settings>=2.0.0",
-    "fastapi>=0.115.0",
-    "uvicorn>=0.30.0",
-    "httpx>=0.27.0",
-    "rich>=13.8.0",
-    "typer>=0.12.0",
-    "python-dotenv>=1.0.0",
-    "pyyaml>=6.0.0",
-    "filelock>=3.13.0",
+    "pydantic>=2.10.0,<3",
+    # Luna_Settings (luna/settings.py, Requirement 19) is built on pydantic-settings.
+    "pydantic-settings>=2.0.0,<3",
+    # uvicorn is not imported: `luna test-live main:app` starts the target with `python -m uvicorn`.
+    "uvicorn>=0.30.0,<1",
+    "httpx>=0.27.0,<1",
+    "rich>=13.8.0,<16",
+    "typer>=0.12.0,<1",
+    # luna/adapters/cli/errors.py imports click.exceptions (Typer depends on click; it is declared because Luna imports it).
+    "click>=8.0.0,<9",
+    "python-dotenv>=1.0.0,<2",
+    "filelock>=3.13.0,<5",
+    "cryptography>=42,<52",
 ]
 
 [project.optional-dependencies]
 mcp = [
-    "mcp>=1.20.0",
+    "mcp>=1.20.0,<2",
 ]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
     "pytest-cov>=7.0.0",
     "ruff>=0.5.0",
-    "mcp>=1.20.0",
+    "mypy>=1.10,<3",
+    "hypothesis>=6,<7",
+    "import-linter>=2,<3",
+    "mcp>=1.20.0,<2",
 ]
 
 [project.scripts]
-luna = "luna.cli:app"
+luna = "luna.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["luna*"]
@@ -44,8 +50,67 @@ line-length = 100
 target-version = "py311"
 
 [tool.ruff.lint]
-ignore = ["B008"]
+select = [
+    "E", "F", "W",
+    "I", "B", "UP", "ASYNC",
+    "RUF006", "RUF012", "RUF100",
+    "C901", "PLR0912", "PLR0915",
+    "TID",
+]
+ignore = [
+    "B008",
+    # E501: the 100-column limit was never enforced here (1237 existing lines); not part of Requirement 14.1.
+    "E501",
+    # UP042 would turn `(str, Enum)` into StrEnum, which changes str()/format() output at 25 sites.
+    "UP042",
+]
+# Codes of rules that are not enabled but whose `# noqa` comments are kept as documentation.
+external = ["BLE001", "SIM115"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
+[tool.ruff.lint.per-file-ignores]
+# Size and complexity limits apply to the package, not to test code.
+"tests/**" = ["C901", "PLR0912", "PLR0915"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.mypy]
+ignore_missing_imports = true
+
+# Import_Contract (Requirement 18.2 to 18.4). Run with `lint-imports`; CI runs it as a step.
+# Forbidden contracts also reject indirect chains, so a hidden path through another package fails too.
+[tool.importlinter]
+root_package = "luna"
+
+[[tool.importlinter.contracts]]
+name = "luna.core imports no other luna package (18.2)"
+type = "forbidden"
+source_modules = ["luna.core"]
+forbidden_modules = [
+    "luna.adapters",
+    "luna.agents",
+    "luna.application",
+    "luna.capability",
+    "luna.cli",
+    "luna.execution",
+    "luna.flywheel",
+    "luna.phases",
+    "luna.settings",
+    "luna.settings_context",
+]
+
+[[tool.importlinter.contracts]]
+name = "luna.phases and luna.agents do not import luna.adapters (18.3)"
+type = "forbidden"
+source_modules = ["luna.phases", "luna.agents"]
+forbidden_modules = ["luna.adapters"]
+
+[[tool.importlinter.contracts]]
+name = "luna.adapters does not import luna.agents (18.4)"
+type = "forbidden"
+source_modules = ["luna.adapters"]
+forbidden_modules = ["luna.agents"]

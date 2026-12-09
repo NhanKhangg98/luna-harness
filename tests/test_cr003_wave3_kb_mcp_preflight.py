@@ -22,6 +22,7 @@ from luna.core.kb import (
     SQLiteKBStore,
 )
 from luna.core.state import SessionState
+from tests.llm_fakes import NoCallLLM
 
 
 def _extract_mcp_json(raw_result: Any) -> dict[str, Any]:
@@ -133,7 +134,8 @@ def test_delivery_manager_preflight_kb_injection_preserves_raw_requirement(tmp_p
             revisit_when="Multi-tenant SaaS scale",
         )
 
-        dm = DeliveryManager(kb_store=store)
+        # cũ → mới (task 23.3): cũ dựa vào GeminiProvider() mặc định; mới truyền provider tường minh (NoCallLLM: pre-flight KB không gọi model)
+        dm = DeliveryManager(llm=NoCallLLM(), kb_store=store)
         session = SessionState(session_id="s-preflight", title="Test")
         original_req = "Design KB storage"
 
@@ -141,7 +143,12 @@ def test_delivery_manager_preflight_kb_injection_preserves_raw_requirement(tmp_p
         assert "Infrastructure Over Prompt" in kb_ctx
         assert "Chosen: SQLite WAL" in kb_ctx
         assert "Multi-tenant SaaS scale" in kb_ctx
-        assert session.artifacts["kb_preflight_context"]["active_principles_count"] == 1
+        assert session.artifacts.kb_preflight_context.active_principles_count == 1
+        # mở rộng (task 10.2): mỗi mục của pack mang nhãn mức tin cậy
+        item_lines = [ln for ln in kb_ctx.splitlines() if ln.startswith("- ") and "revisit when" not in ln]
+        assert item_lines
+        assert all(ln.startswith("- [trust=") for ln in item_lines)
+        assert "- [trust=human_approved] Infrastructure Over Prompt" in kb_ctx
         # Blind review invariant: original requirement string remains untouched
         assert original_req == "Design KB storage"
 
@@ -169,7 +176,9 @@ async def test_adversarial_mcp_kb_dlp_and_corrupt_fail_closed(tmp_path: Path) ->
         await mcp.call_tool("luna_kb_search", {"query": f"leak {secret}", "top_k": 999, "max_tokens": 99999})
     )
     assert res["ok"] is False
-    assert res["error"]["code"] == "KB_SEARCH_ERROR"
+    # cũ → mới (task 27.4): cũ mã tự đặt KB_SEARCH_ERROR cho mọi lỗi KB; mới tool dùng chung ánh xạ lỗi với CLI,
+    # nên KB hỏng báo mã miền KB_DB_CORRUPT (cùng mã `luna kb status` báo).
+    assert res["error"]["code"] == "KB_DB_CORRUPT"
     assert secret not in json.dumps(res)
 
 
@@ -179,8 +188,15 @@ def test_adversarial_delivery_manager_preflight_noop_when_kb_missing_or_broken()
             raise RuntimeError("Simulated DB crash")
 
     session = SessionState(session_id="s-noop", title="Test")
-    dm_none = DeliveryManager(kb_store=None)
+    # cũ → mới (task 23.3): cũ dựa vào GeminiProvider() mặc định; mới truyền provider tường minh
+    dm_none = DeliveryManager(llm=NoCallLLM(), kb_store=None)
     assert dm_none._build_preflight_kb_context("Build API", session) == ""
 
-    dm_broken = DeliveryManager(kb_store=_BrokenKBStore())  # type: ignore[arg-type]
+    # cũ -> mới (task 10.2): cũ KB hỏng trả chuỗi rỗng, không dấu vết; mới vẫn trả chuỗi rỗng và có
+    # một event KB_QUERY_FAILED kèm lý do.
+    dm_broken = DeliveryManager(llm=NoCallLLM(), kb_store=_BrokenKBStore())  # type: ignore[arg-type]
     assert dm_broken._build_preflight_kb_context("Build API", session) == ""
+    failed = [e for e in dm_broken.event_bus.history if e.event_type.value == "kb_query_failed"]
+    assert len(failed) == 1
+    assert "Simulated DB crash" in failed[0].payload["reason"]
+    assert [e for e in dm_none.event_bus.history if e.event_type.value == "kb_query_failed"] == []

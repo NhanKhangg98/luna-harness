@@ -6,14 +6,25 @@ All commands support `--json` for CI/Agent consumption with zero stdout pollutio
 
 from __future__ import annotations
 
-import json
-import os
 from pathlib import Path
 
 import typer
+from pydantic import BaseModel
 from rich.table import Table
 
 from luna.adapters.cli.console import console
+from luna.adapters.cli.json_output import emit_model
+from luna.adapters.cli.output_models import (
+    KbAcceptOutput,
+    KbCompactOutput,
+    KbDismissOutput,
+    KbInboxOutput,
+    KbSearchOutput,
+    KbStatusOutput,
+    KbSyncOutput,
+    KbWriteOutput,
+)
+from luna.application.parsing import parse_enum
 from luna.core.kb import (
     KBSearchRequest,
     KBWorker,
@@ -22,6 +33,7 @@ from luna.core.kb import (
     SQLiteKBStore,
     build_context_pack,
 )
+from luna.settings_context import current as current_settings
 
 kb_app = typer.Typer(
     help="🧠 Knowledge Base 4 tầng (System Judgment KB — Worker CRUD, Inbox & Contextual Search, CR-003).",
@@ -30,14 +42,15 @@ kb_app = typer.Typer(
 
 
 def _resolve_kb_path(workspace: Path) -> Path:
-    env_db = os.getenv("LUNA_KB_PATH")
-    if env_db:
-        return Path(env_db)
+    configured = current_settings().luna_kb_path
+    if configured is not None:
+        return configured
     return workspace.resolve() / ".luna" / "kb" / "kb.sqlite"
 
 
-def _emit_json(payload: dict) -> None:
-    typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+def _emit(model: BaseModel) -> None:
+    # KB records were DLP-filtered when stored and packed (S-05); printed as before, without a second pass.
+    emit_model(model, indent=2, dlp=False)
 
 
 @kb_app.command("sync")
@@ -48,19 +61,12 @@ def kb_sync_command(
 ) -> None:
     """Đồng bộ theo lô (Batch Sync) docs/, .luna/plans/, tickets/, AST facts và kiểm tra drift."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            worker = KBWorker(workspace_root=workspace, store=store)
-            report = worker.sync(bootstrap=bootstrap)
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ KB Sync thất bại:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        worker = KBWorker(workspace_root=workspace, store=store)
+        report = worker.sync(bootstrap=bootstrap)
 
     if json_out:
-        _emit_json({"ok": True, "db_path": str(db_path), "report": report.model_dump()})
+        _emit(KbSyncOutput(ok=True, db_path=str(db_path), report=report))
         return
 
     console.print(
@@ -68,6 +74,14 @@ def kb_sync_command(
         f"  ADD: {report.added} | UPDATE: {report.updated} | SUPERSEDE: {report.superseded} | "
         f"NOOP: {report.noop} | DRIFTED: {report.drifted} | SKIPPED_UNVERIFIED: {report.skipped_unverified}"
     )
+    console.print(
+        f"  📥 Proposal đang chờ duyệt: [bold]{report.proposals_pending}[/bold] "
+        f"(mới: {report.proposals_created}) — xem bằng `luna kb inbox`, duyệt bằng `luna kb accept <id>`."
+    )
+    if report.legacy_tier1_staled:
+        console.print(
+            f"  [yellow]⚠️ {report.legacy_tier1_staled} đơn vị Tier 1 cũ từ AGENTS.md đã chuyển stale và được đề xuất lại.[/yellow]"
+        )
     if report.warnings:
         for w in report.warnings:
             console.print(f"  [yellow]⚠️ {w}[/yellow]")
@@ -86,26 +100,19 @@ def kb_search_command(
 ) -> None:
     """Truy vấn Decision Context Pack phân 4 tầng (Contextual BM25 + Authority Precedence)."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            req = KBSearchRequest(
-                query=query,
-                domain=domain,
-                tiers=tier or None,
-                top_k=top_k,
-                include_stale=include_stale,
-                max_tokens=max_tokens,
-            )
-            pack = build_context_pack(store, req)
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ KB Search thất bại:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        req = KBSearchRequest(
+            query=query,
+            domain=domain,
+            tiers=tier or None,
+            top_k=top_k,
+            include_stale=include_stale,
+            max_tokens=max_tokens,
+        )
+        pack = build_context_pack(store, req)
 
     if json_out:
-        _emit_json({"ok": True, "pack": pack.model_dump()})
+        _emit(KbSearchOutput(ok=True, pack=pack))
         return
 
     table = Table(title=f"🧠 KB Decision Context Pack — '{pack.query}' (~{pack.estimated_tokens} tokens)")
@@ -122,11 +129,11 @@ def kb_search_command(
 
     console.print(table)
     if pack.revisit_alerts:
-        console.print("[bold yellow]🔔 Revisit Alerts:[/bold yellow]")
+        console.print("[bold yellow]🔔 Cảnh báo cần xem lại:[/bold yellow]")
         for a in pack.revisit_alerts:
             console.print(f"  • {a['title']}: {a['revisit_when']}")
     if pack.stale_warnings:
-        console.print("[bold red]⚠️ Stale Warnings:[/bold red]")
+        console.print("[bold red]⚠️ Cảnh báo dữ liệu cũ:[/bold red]")
         for w in pack.stale_warnings:
             console.print(f"  • {w['title']} ({w['source_uri']}): {w['warning']}")
 
@@ -139,19 +146,12 @@ def kb_inbox_command(
 ) -> None:
     """Xem hộp thư đề xuất nguyên tắc thụ động (kb_inbox) chờ Owner duyệt 1 chạm."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        st_enum = ProposalStatus(status.strip().lower())
-        with SQLiteKBStore(db_path) as store:
-            proposals = store.list_proposals(status=st_enum)
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ Lỗi đọc KB Inbox:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    st_enum = parse_enum(ProposalStatus, status, "status")
+    with SQLiteKBStore(db_path) as store:
+        proposals = store.list_proposals(status=st_enum)
 
     if json_out:
-        _emit_json({"ok": True, "count": len(proposals), "proposals": [p.model_dump(mode="json") for p in proposals]})
+        _emit(KbInboxOutput(ok=True, count=len(proposals), proposals=proposals))
         return
 
     table = Table(title=f"📥 KB Inbox ({st_enum.value}: {len(proposals)})")
@@ -173,29 +173,16 @@ def kb_accept_command(
 ) -> None:
     """Duyệt 1 chạm một proposal trong kb_inbox để nâng thành tri thức human_approved."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            prop, write_res = store.resolve_proposal(
-                proposal_id,
-                accept=True,
-                target_tier=KnowledgeTier(tier),
-                actor="human",
-            )
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ Không thể duyệt proposal:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        prop, write_res = store.resolve_proposal(
+            proposal_id,
+            accept=True,
+            target_tier=parse_enum(KnowledgeTier, str(tier), "tier"),
+            actor="human",
+        )
 
     if json_out:
-        _emit_json(
-            {
-                "ok": True,
-                "proposal": prop.model_dump(mode="json"),
-                "write_result": write_res.model_dump(mode="json") if write_res else None,
-            }
-        )
+        _emit(KbAcceptOutput(ok=True, proposal=prop, write_result=write_res))
         return
 
     uid = write_res.unit.id if write_res else ""
@@ -211,18 +198,11 @@ def kb_dismiss_command(
 ) -> None:
     """Bỏ qua một proposal trong kb_inbox (không hỏi lại bản trùng)."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            prop, _ = store.resolve_proposal(proposal_id, accept=False, actor="human", reason=reason)
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ Không thể bỏ qua proposal:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        prop, _ = store.resolve_proposal(proposal_id, accept=False, actor="human", reason=reason)
 
     if json_out:
-        _emit_json({"ok": True, "proposal": prop.model_dump(mode="json")})
+        _emit(KbDismissOutput(ok=True, proposal=prop))
         return
     console.print(f"[yellow]🗑️ Đã bỏ qua proposal {proposal_id}.[/yellow]")
 
@@ -241,27 +221,20 @@ def kb_add_decision_command(
 ) -> None:
     """Ghi nhận nhanh một quyết định ADR (Tầng 2, human_approved) kèm phương án loại & revisit trigger."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            worker = KBWorker(workspace_root=workspace, store=store)
-            res = worker.add_decision(
-                title=title,
-                problem=problem,
-                chosen=chosen,
-                rejected_alternatives=rejected or [],
-                revisit_when=revisit_when,
-                domain=domain,
-                content=content,
-            )
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ Lỗi ghi ADR:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        worker = KBWorker(workspace_root=workspace, store=store)
+        res = worker.add_decision(
+            title=title,
+            problem=problem,
+            chosen=chosen,
+            rejected_alternatives=rejected or [],
+            revisit_when=revisit_when,
+            domain=domain,
+            content=content,
+        )
 
     if json_out:
-        _emit_json({"ok": True, "write_result": res.model_dump(mode="json")})
+        _emit(KbWriteOutput(ok=True, write_result=res))
         return
     console.print(f"[bold green]✅ ADR [{res.decision.value}]: {res.unit.id} — {res.unit.title}[/bold green]")
 
@@ -278,27 +251,20 @@ def kb_add_ref_command(
 ) -> None:
     """Nạp tài liệu tham khảo ngoài thị trường vào Tầng 4 (gắn nhãn untrusted_reference)."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            worker = KBWorker(workspace_root=workspace, store=store)
-            res = worker.add_external_ref(
-                title=title,
-                content=content,
-                source_uri=source,
-                domain=domain,
-                problem=problem,
-            )
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ Lỗi nạp tham khảo ngoài:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        worker = KBWorker(workspace_root=workspace, store=store)
+        res = worker.add_external_ref(
+            title=title,
+            content=content,
+            source_uri=source,
+            domain=domain,
+            problem=problem,
+        )
 
     if json_out:
-        _emit_json({"ok": True, "write_result": res.model_dump(mode="json")})
+        _emit(KbWriteOutput(ok=True, write_result=res))
         return
-    console.print(f"[bold green]✅ External Ref [{res.decision.value}]: {res.unit.id} (Tier 4)[/bold green]")
+    console.print(f"[bold green]✅ Tham chiếu ngoài [{res.decision.value}]: {res.unit.id} (Tier 4)[/bold green]")
 
 
 @kb_app.command("compact")
@@ -308,19 +274,12 @@ def kb_compact_command(
 ) -> None:
     """Nén & dọn dẹp KB: tạo backup snapshot, archive Tier 3 hết hạn, tối ưu FTS5."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            worker = KBWorker(workspace_root=workspace, store=store)
-            report = worker.compact()
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ Lỗi KB Compact:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        worker = KBWorker(workspace_root=workspace, store=store)
+        report = worker.compact()
 
     if json_out:
-        _emit_json({"ok": True, "report": report.model_dump()})
+        _emit(KbCompactOutput(ok=True, report=report))
         return
     console.print(
         f"[bold green]✅ KB Compact hoàn tất[/bold green]\n"
@@ -336,23 +295,16 @@ def kb_status_command(
 ) -> None:
     """Hiển thị tình trạng sức khỏe & thống kê các tầng tri thức trong KB."""
     db_path = _resolve_kb_path(workspace)
-    try:
-        with SQLiteKBStore(db_path) as store:
-            st = store.status()
-    except Exception as exc:  # noqa: BLE001
-        if json_out:
-            _emit_json({"ok": False, "error": str(exc)})
-        else:
-            console.print(f"[bold red]❌ Lỗi đọc KB Status:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    with SQLiteKBStore(db_path) as store:
+        st = store.status()
 
     if json_out:
-        _emit_json({"ok": True, "status": st.model_dump()})
+        _emit(KbStatusOutput(ok=True, status=st))
         return
 
     console.print(
-        f"[bold cyan]🧠 LUNA KB STATUS[/bold cyan] ({st.db_path}, mode={st.journal_mode})\n"
-        f"  Active: {st.total_active} {st.by_tier}\n"
-        f"  Stale: {st.stale_count} | Superseded: {st.superseded_count} | "
-        f"Archived: {st.archived_count} | Inbox Pending: {st.pending_proposals}"
+        f"[bold cyan]🧠 TRẠNG THÁI LUNA KB[/bold cyan] ({st.db_path}, chế độ={st.journal_mode})\n"
+        f"  Đang hoạt động: {st.total_active} {st.by_tier}\n"
+        f"  Cũ: {st.stale_count} | Bị thay thế: {st.superseded_count} | "
+        f"Lưu trữ: {st.archived_count} | Đề xuất chờ duyệt: {st.pending_proposals}"
     )
