@@ -329,3 +329,108 @@ Pre-mortem S1: (1) N3 đổi tier của KB làm test KB đang có đổi kỳ v�
 Xem lại khi: Owner muốn merge `main` trước (chọn S4), hoặc đợt 1 lộ việc BL-04/N1 phải sửa cùng lúc.
 
 **Kết quả (2026-12-08):** Owner chọn **S1**. Đã làm đợt 1 trên nhánh `fix/backlog-post-0.4.0` (tách từ `release/remediation-a-d` @ `d9564f0`, 9 commit, chưa push), mỗi mục một commit có test và thử đột biến, bộ kiểm đầy đủ xanh ở từng commit (cuối: 2845 passed): BL-05 `4693a70`, BL-02 `c5e88c4`, BL-08 `f4d0e92`, BL-13 `61f21eb`, BL-03 `961317a`, N3 `f4bc53c`, N2 `7610b51`, BL-21b `517d7ef`, BL-04a `6960605`. Khác với gói: (1) N2 không chỉ cần test: đo thật thấy `--save-report` và bảng console của `test-live` in nguyên khoá và email, nên đã sửa mã (lọc báo cáo một lần sau dispatch); (2) BL-13 cần hai bước: chỉ giới hạn `{0,16384}` vẫn 0,56 s ở 80k ký tự, nên thêm điều kiện dừng trước `-----BEGIN ` kế tiếp (80k: 1,06 s xuống 0,016 s); (3) BL-21b: không phát hiện rò rỉ, đã thêm canary; (4) mục mới BL-23 (`sanitize` bậc hai theo số match). Còn mở, chờ gói riêng: N1, BL-04 phần b (sáu hàm `actor="Lead"`), BL-18. Giữ: BL-17. Đóng: N4 (ngoài repo). Chưa merge, tag hay push.
+
+## 2026-12-08 — luna-harness: ai quyết định một thay đổi là Type-1 hay Type-2 (H1, H2 của bản review b4de85b)
+
+**Gói này nói về một lỗ hổng phân loại đã sửa trong cùng đợt này** (BL-24 và BL-25 ở [backlog.md](backlog.md); CHANGELOG mục 0.5.0). Nó giữ nguyên các bước tái hiện để người review kiểm lại bằng chính chúng.
+- Qua MCP, không credential: `cr create door_type=type_2` → `assess` → `approve` → `apply` đều `ok=True`. CR kết thúc `APPLIED`, kênh duyệt `mcp`. Cũng chạy được với CR tạo mặc định (type_1) rồi `assess door_type=type_2` khi CR còn `OPEN`.
+- Qua CLI, không MCP: `luna cr create --door type_2` → `assess` → `approve` → `apply` đều exit 0, kênh `cli_unverified`.
+- Đã chặn đúng: CR đã `assess` thành `HITL_PENDING` rồi assess lại với type_2 bị `VALIDATION_ERROR`; approve CR Type-1 qua MCP bị `HUMAN_APPROVAL_REQUIRED`.
+- Với CR, `door_type` chỉ làm ba việc: Type-1 thì `assess` đẩy sang `HITL_PENDING`, `approve` gọi guard, và `--impact` bắt buộc (`tickets.py:583, 607, 665, 672`). Giá trị này là tự khai: `create_cr` và `assess_cr` nhận thẳng, không kiểm gì.
+- Với phiên, `classify_decision_door` (`delivery_manager.py:157`) chỉ nhìn `data_model_changes` và `api_contracts` của plan do LLM điền. Hai danh sách rỗng thì ra Type-2 và phiên đi thẳng tới `PLANNING_GATE_PASSED_AUTONOMOUS`, không có checkpoint nào. Comment dòng 66 ghi "DB schema, Public API, Auth" nhưng không có nhánh nào cho Auth.
+- Mô hình đe dọa của spec (`requirements.md:40`) nói Agent_Process "chạy được mọi lệnh Luna_CLI". User story của Yêu cầu 2 (`requirements.md:101`) đòi câu "AI không tự duyệt Type-1" phải đúng. Với mô hình đó, câu này hiện **chưa đúng**.
+
+**Điều đã chốt, không bàn lại:** cơ chế chữ ký (Ed25519, guard, hash nội dung) làm đúng. Gói này chỉ nói về việc *cái gì được gọi là Type-1*.
+
+**Ngoài phạm vi gói này:** M2 (ticket không có `revision`), M3, M4, M5, M6 và các mục LOW của bản review; sẽ có gói nhỏ riêng. Chỉ M1 liên quan: nếu chọn 1B thì nó gần như đóng.
+
+**Ai quyết:** Owner. **Hạn:** trước khi merge `main` và gắn tag `v0.4.0` (đang giữ).
+
+### 2. Mục tiêu
+Làm cho câu "AI không tự duyệt Type-1" đúng theo đúng mô hình đe dọa đã ghi, hoặc sửa câu cho đúng với những gì cơ chế làm được. Một trong hai, không để lệch.
+
+### 3. Giá trị và ưu tiên (cần Owner xác nhận)
+- Bạn đã viết ở spec (Yêu cầu 2) rằng câu trên phải đúng. Mình coi **an toàn của cổng** là ưu tiên cao nhất, trước tiện cho agent.
+- Tự chủ của làn Type-2 ("Auto-pass if tests green", comment dòng 67) là giá trị có thật nhưng thấp hơn. Trọng số bằng nhau cho mọi tiêu chí là giả định của mình, chưa phải bạn nêu.
+
+### 4. Toàn bộ phương án
+Hai câu độc lập. Có thể chọn một phương án mỗi câu, hoặc ghép (ghi `1B+1D`).
+
+**Câu 1: ai được đặt `door_type = type_2` cho một CR?**
+- **1A. Chỉ chặn MCP.** MCP không được tạo hay đổi sang type_2 (chỉ nâng lên Type-1 hoặc để trống). Ghi nguồn gốc của door (kênh, người gọi) vào lịch sử CR. Sửa `MCP_INSTRUCTIONS`, README, `SKILL.md` nói đúng giới hạn. **Đường CLI còn mở.**
+- **1B. Hạ xuống type_2 cần chữ ký người duyệt.** Tạo hoặc `assess` với type_2 cần một `Approval_Credential` có mục đích mới (ví dụ `classify`) gắn với id CR. Việc đặt Type-1 (mặc định) không cần gì. MCP không có credential nên không bao giờ hạ được. Đóng cả CLI lẫn MCP. 1B bao gồm 1A, và có ghi nguồn gốc.
+- **1C. Chấp nhận, thu hẹp câu.** Không đổi mã. README, SKILL, `MCP_INSTRUCTIONS`, CHANGELOG nói: agent tự khai door; chỉ CR được khai Type-1 mới được bảo vệ bằng chữ ký. Spec Yêu cầu 2 cũng phải sửa lời.
+- **1D. Sàn theo phiên liên kết (chỉ cộng thêm, không đứng một mình).** CR gắn với một phiên có `bezos_door_classification` Type-1 thì không hạ được xuống Type-2. Chỉ có tác dụng với CR có `session_id`, và dựa vào câu 2 (phân loại phiên).
+- **1?** Chưa biết / để sau.
+
+**Câu 2: ai quyết định một plan là Type-1?**
+- **2A. Giữ, sửa chữ.** Gỡ chữ "Auth" khỏi comment, ghi rõ ở README rằng phân loại dựa trên plan do LLM sinh. Không đổi hành vi.
+- **2B. Thêm tín hiệu tất định, chỉ nâng.** Trong `classify_decision_door` thêm: nhánh Auth; task có `layer` là `db` hoặc `api`; từ khoá trong `architecture_overview`, tiêu đề task và tên endpoint (schema, migration, permission, token, password, public API…). Kết quả là hợp của chúng với hai danh sách LLM; không bao giờ làm tụt xuống Type-2. Cần test thuộc tính "thêm tín hiệu không bao giờ hạ cửa".
+- **2C. Plan mỏng thì Type-1.** Plan không có task nào, hoặc thiếu đủ thông tin để phân loại, bị coi là Type-1 với lý do "không đủ thông tin để phân loại" (fail-closed).
+- **2D. Ý kiến thứ hai.** `PlanningReviewer` trả thêm cờ `irreversible`; lấy OR với kết quả hiện tại. Không tất định, tốn thêm một lần gọi model, ghi chú rằng `AGENTS.md` nguyên tắc 1 muốn phần tính toán do Python.
+- **2E. Người xác nhận mọi plan Type-2.** Thêm một checkpoint (không cần chữ ký) cho cả plan Type-2. Gần như bỏ làn tự chủ.
+- **2?** Chưa biết / để sau.
+
+### 5. Tiêu chí (khai trước khi chấm, 0–10, ước lượng AI, mức bằng chứng 5)
+- **S** chặn được tới đâu: mức an toàn của cổng. Càng cao càng tốt (benefit).
+- **L** giữ tự chủ của Type-2: người dùng ít bị chặn hơn. Càng cao càng tốt (benefit).
+- **C** nhẹ công sửa và test. Cao nghĩa là ít việc.
+- **R** ít đổi hành vi hiện có (agent, CI, kịch bản). Cao nghĩa là ít phá.
+
+### 6. Thông tin và độ bất định
+- Mọi điều ở mục 1 là **đã kiểm trực tiếp** (chạy thật hoặc đọc đúng dòng mã); các bước chạy bằng script tạm, không nằm trong repo.
+- **Chưa verify:** (a) 2B sẽ làm bao nhiêu plan thật bị nâng lên Type-1 (tỉ lệ dương tính giả); cách đo: chạy bộ phân loại mới lên 10 phiên v0.3.0 ở `tests/fixtures/sessions_v030/` và các `examples/`. (b) Có kịch bản CI nào ngoài repo đang gọi `--door type_2` không (không có cách thấy từ repo). (c) `layer` của task là chuỗi tự do, mặc định `core`, do bên thêm task đặt (`tasks.py:193, 237`): tín hiệu `layer` chỉ mạnh khi task đến từ plan, yếu khi agent tự thêm task.
+- Điểm số ở mục 7 là **ước lượng AI, mức 5**, không phải số đo.
+
+### 7. Chấm và xếp hạng (sắp theo S giảm dần; tổng là cộng đơn giản, chỉ để so)
+
+**Câu 1**
+
+| Phương án | S | L | C | R | Tổng |
+|---|---|---|---|---|---|
+| 1B hạ cần chữ ký | 9 | 4 | 5 | 4 | 22 |
+| 1D sàn theo phiên (cộng thêm) | 5 | 8 | 6 | 7 | 26 |
+| 1A chỉ chặn MCP | 5 | 8 | 9 | 7 | 29 |
+| 1C chấp nhận, thu hẹp câu | 1 | 10 | 10 | 10 | 31 |
+
+**Câu 2**
+
+| Phương án | S | L | C | R | Tổng |
+|---|---|---|---|---|---|
+| 2E người xác nhận mọi plan | 8 | 2 | 8 | 4 | 22 |
+| 2B tín hiệu tất định | 6 | 7 | 7 | 6 | 26 |
+| 2D ý kiến thứ hai | 5 | 7 | 4 | 6 | 22 |
+| 2C plan mỏng thì Type-1 | 3 | 8 | 9 | 8 | 28 |
+| 2A giữ, sửa chữ | 1 | 10 | 10 | 10 | 31 |
+
+**Cách đọc.** Tổng đơn giản **sai hướng ở đây**: phương án không làm gì (1C, 2A) luôn thắng vì nó rẻ, nhưng nó không đạt mục tiêu ở mục 2 trừ khi bạn chọn "sửa câu cho đúng". Vì vậy mình dùng S làm cổng: nếu giữ mục tiêu "câu phải đúng", chỉ xét phương án có S ≥ 5. Với cổng đó, 1B là phương án duy nhất đóng được cả CLI, và 1A là phương án rẻ nhất đóng được MCP.
+
+### 8. Độ nhạy
+- Tính lại tổng với trọng số đổi (từng số đã cộng tay):
+  - **L gấp đôi:** câu 1 (chỉ xét S ≥ 5): 1A 37, 1D 34, 1B 26. Câu 2 (S ≥ 5): 2B 33, 2D 29, 2E 24.
+  - **S gấp đôi:** câu 1: 1A 34, 1C 32, 1B 31, 1D 31. Câu 2: 2A 32, 2B 32, 2C 31, 2E 30, 2D 27.
+- **Kết luận độ nhạy:** tổng cộng đơn giản **không phân biệt được** 1B với 1A, kể cả khi tăng trọng S. 1B chỉ dẫn đầu nhờ **cổng S ≥ 5 kèm mô hình đe dọa "agent chạy được mọi lệnh CLI"**, không nhờ điểm. Nếu bạn không muốn dùng mô hình đe dọa đó cho CR, 1A là lựa chọn hợp lý và rẻ hơn.
+- Chênh giữa 2B và 2A/2C ở các trọng số trên nhỏ hơn sai số của ước lượng; thứ tự giữa chúng không đáng tin.
+
+### 9. Pre-mortem (giả sử khuyến nghị 1B + 1D + 2B + 2C đã thất bại)
+1. **CI hoặc agent đang dùng `--door type_2` ngừng chạy.** Biện pháp: bản phát hành ghi rõ; `luna approver presign` cho token ký sẵn; tăng phiên bản (0.5.0); thông báo lỗi nói rõ phải làm gì.
+2. **Tín hiệu từ khoá nâng quá nhiều plan lên Type-1, người dùng thấy ồn.** Biện pháp: đo trên fixture trước khi chốt danh sách từ khoá; chỉ nâng, nên sai là sai về phía an toàn; danh sách từ khoá để ở một hằng số có test.
+3. **Agent diễn đạt plan để né từ khoá.** Biện pháp: không có (không tất định hoá được ngôn ngữ). Vì vậy 2B và 2C chỉ **nâng chi phí**, và README phải nói thế, không nói "chặn".
+4. **Mục đích chữ ký mới mở rộng bề mặt guard.** Biện pháp: test "credential mục đích `approve` không dùng được cho `classify` và ngược lại" (guard đã có mã `PURPOSE_MISMATCH`); thử đột biến cho từng nhánh.
+5. **Task `layer` do agent tự đặt thành `core` để né.** Biện pháp: chỉ dùng `layer` của task đến từ plan của phiên; ghi rõ giới hạn.
+
+### 10. Có nên chờ thêm thông tin?
+Có một việc rẻ đáng làm trước khi chốt từ khoá của 2B: đo tỉ lệ dương tính giả trên 10 fixture phiên và `examples/` (khoảng 1 giờ). Việc này **không chặn quyết định** về hướng; nó chỉ chốt danh sách từ khoá khi làm. Thông tin sẽ đổi quyết định: nếu bạn cho biết có người dùng ngoài repo đang dựa vào Type-2 tự duyệt, 1B đắt hơn nhiều và 1A+1C trở nên hợp lý hơn.
+
+### 11. Khuyến nghị và cam kết
+**Khuyến nghị (phán đoán của mình, không phải điều đã đo): 1B + 1D, và 2B + 2C (kèm 2A phần sửa comment).** Lý do: mô hình đe dọa đã ghi coi agent chạy được mọi lệnh CLI, và 1B là phương án duy nhất làm câu "AI không tự duyệt Type-1" đúng trong mô hình đó; việc cần chữ ký đặt đúng chỗ (agent chỉ cần người khi muốn *tránh* bị xem xét). Với câu 2, 2B+2C chỉ nâng, rẻ, có test thuộc tính. Nếu bạn muốn nhẹ hơn: **1A + 2C**, kèm sửa tài liệu nói thẳng là đường CLI còn mở (1A không làm câu đúng, nó thu hẹp bề mặt).
+
+**Cách làm khi bạn chọn:** mỗi mục một commit nhỏ trên nhánh tách từ `release/remediation-a-d`; test dạng "agent cố đi vòng" trước, rồi mã; thử đột biến; bộ kiểm đầy đủ. Test cần có: (i) chuỗi create→assess→approve→apply qua MCP và qua CLI không credential phải thất bại với type_2; (ii) credential mục đích khác không dùng được; (iii) property "thêm tín hiệu không bao giờ hạ cửa"; (iv) plan rỗng bị Type-1; (v) test đảo ngược: Type-1 mặc định vẫn đi qua như cũ. Không merge, không tag, không push khi bạn chưa đồng ý.
+
+**Điều kiện xem lại:** đo dương tính giả của 2B cao; hoặc có người dùng ngoài repo phụ thuộc Type-2 tự duyệt.
+
+**Câu phụ (mặc định áp dụng, phủ quyết bằng mã):** ghi H1 và H2 vào backlog công khai (`docs/remediation/backlog.md`) **sau khi sửa**, không ngay bây giờ. Phủ quyết bằng `ghi-ngay`.
+
+**Trả lời bằng mã:** ví dụ `1B+1D 2B+2C`; hoặc `1A 2C`; hoặc `khác` kèm một câu.
+
+**Kết quả (2026-12-09):** Owner chọn **1B+1D 2B+2C**. Đã làm trên nhánh `fix/door-classification` (tách từ `release/remediation-a-d` @ `b4de85b`, 5 commit, chưa push): 2B+2C `b5f9502`; 1B `05485d8`; 1D `72408f6`; tài liệu `c2f5f4d`; backlog BL-24/25/26 `62c2b2e`. Bộ kiểm đầy đủ xanh ở HEAD (2984 passed, mypy 3 nền tảng, ratchet, import-linter, docs, schema). Chạy lại đúng các chuỗi tấn công của bản review: cả chuỗi A và B qua MCP và CLI đều dừng ở bước đầu (`HUMAN_APPROVAL_REQUIRED`), không CR nào tới APPLIED. Khác với gói: (1) `create --door type_2` bị từ chối hẳn thay vì chờ chữ ký, vì chữ ký gắn mã CR mà mã chưa có; Type-2 chỉ đặt được ở `assess`; (2) mã sàn 1D nằm trong commit 1B (cùng hàm `assess_cr`), commit 1D thêm test và kiểm tra sớm ở CLI/`presign` để không ai gõ passphrase vô ích; (3) 2B và 2C gộp một commit vì cùng một hàm; (4) chưa đo được dương tính giả: 5 phiên fixture v0.3.0 đều đã là Type-1, không có kế hoạch Type-2 thật nào để so; (5) 2 test cũ dùng kế hoạch giả cố tình mỏng (không task, tổng quan ngắn) nên viết lại thành kế hoạch đầy đủ, và 16 file test tạo thẳng CR Type-2 nay dùng `tests/ticket_helpers.py` (CR Type-2 đời cũ). Owner quyết thêm (2026-12-09): tăng phiên bản lên 0.5.0 (CHANGELOG có mục 0.5.0 riêng, mục 0.4.0 giữ nguyên) và chép gói này sang `docs/remediation/decisions.md` công khai, vì việc này đổi hành vi cho người dùng CLI, MCP và thư viện.
