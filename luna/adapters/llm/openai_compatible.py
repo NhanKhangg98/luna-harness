@@ -22,6 +22,7 @@ from typing import Any, ClassVar, TypeVar
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from luna.core.errors import LLMCallError
 from luna.core.events import EventBus, TelemetryRecordedEvent
 from luna.core.ports.llm import BaseLLMProvider
 from luna.core.security.dlp import ZeroTrustDLP
@@ -107,14 +108,28 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             "Content-Type": "application/json",
         }
 
-    def _safe_http_error(self, err: Exception) -> RuntimeError:
-        """Redacts secrets before propagating HTTP failures."""
-        raw_msg = str(err).strip() or repr(err)
-        sanitized = self.dlp.sanitize(raw_msg).clean_text
+    def _sanitize_error_text(self, text: str, *, max_chars: int | None = None) -> str:
+        """DLP-sanitizes untrusted error text, strips custom api_key, and optionally bounds length."""
+        sanitized = self.dlp.sanitize(text).clean_text
         if self.api_key and self.api_key != "dummy-local-key":
             sanitized = sanitized.replace(self.api_key, "[REDACTED_API_KEY]")
-        return RuntimeError(
-            f"OpenAI-compatible API request failed ({self.model}) [{type(err).__name__}]: {sanitized}"
+        if max_chars is not None and len(sanitized) > max_chars:
+            return f"{sanitized[:max_chars]}...[truncated]"
+        return sanitized
+
+    def _safe_http_error(self, err: Exception | None) -> LLMCallError:
+        """Redacts secrets before propagating HTTP failures."""
+        safe_model = self._sanitize_error_text(self.model)
+        if err is None:
+            return LLMCallError(
+                f"OpenAI-compatible API request failed ({safe_model}): Unknown OpenAI-compatible HTTP failure",
+                details={"provider": "openai_compatible", "model": safe_model},
+            )
+        raw_msg = str(err).strip() or repr(err)
+        sanitized = self._sanitize_error_text(raw_msg)
+        return LLMCallError(
+            f"OpenAI-compatible API request failed ({safe_model}) [{type(err).__name__}]: {sanitized}",
+            details={"provider": "openai_compatible", "model": safe_model},
         )
 
     def _parse_429_retry_delay(self, response: httpx.Response) -> float | None:
@@ -193,7 +208,10 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                     await asyncio.sleep(0.5 * (2**attempt))
                     continue
                 response.raise_for_status()
-                data = response.json()
+                try:
+                    data = response.json()
+                except (json.JSONDecodeError, ValueError) as err:
+                    raise self._safe_http_error(err) from None
                 latency_ms = (time.perf_counter() - start_time) * 1000.0
                 await self._emit_telemetry(data, latency_ms)
                 return data
@@ -214,7 +232,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                     await asyncio.sleep(0.5 * (2**attempt))
                     continue
                 raise self._safe_http_error(err) from None
-        raise self._safe_http_error(last_err or RuntimeError("Unknown OpenAI-compatible HTTP failure"))
+        raise self._safe_http_error(last_err)
 
     async def generate(
         self,
@@ -285,7 +303,11 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         data = await self._post_with_retry(url, payload)
         choices = data.get("choices", [])
         if not choices:
-            raise RuntimeError(f"No choices returned from OpenAI-compatible provider ({self.model}).")
+            safe_model = self._sanitize_error_text(self.model)
+            raise LLMCallError(
+                f"No choices returned from OpenAI-compatible provider ({safe_model}).",
+                details={"provider": "openai_compatible", "model": safe_model},
+            )
 
         raw_text = choices[0].get("message", {}).get("content", "").strip()
 
@@ -299,6 +321,9 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             parsed_dict = json.loads(raw_text)
             return schema.model_validate(parsed_dict)
         except (json.JSONDecodeError, ValidationError) as err:
-            raise RuntimeError(
-                f"Failed to validate {self.model} structured output against {schema.__name__}.\nRaw text: {raw_text}"
+            safe_raw = self._sanitize_error_text(raw_text, max_chars=1000)
+            safe_model = self._sanitize_error_text(self.model)
+            raise LLMCallError(
+                f"Failed to validate {safe_model} structured output against {schema.__name__}.\nRaw text: {safe_raw}",
+                details={"provider": "openai_compatible", "model": safe_model, "schema": schema.__name__},
             ) from err

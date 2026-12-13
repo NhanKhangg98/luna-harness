@@ -1071,11 +1071,7 @@ def run(
             sess = await _drive_interactive_hitl(manager, storage, sess, target_session_id, approver)
         return sess
 
-    try:
-        session = asyncio.run(_run())
-    except Exception as exc:  # noqa: BLE001 — CLI entrypoint boundary renders clean error & exits 1
-        console.print(f"[bold red]❌ Pipeline thất bại:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    session = asyncio.run(_run())
 
     exit_code = _render_pipeline_outcome(session, save_plan=save_plan)
     if exit_code != 0:
@@ -1121,7 +1117,7 @@ def approve_command(
         attempt = obtain_credential(
             session_approval_request(existing), token_option=approval_token, approver=approver
         )
-    elif approval_token:
+    elif approval_token and existing.status == PipelineStatus.HITL_PENDING:
         console.print(
             "[yellow]⚠️ Checkpoint này không phải cổng Type-1 nên `--approval-token` không được xác minh chữ ký; "
             "phiên không được nâng lên mức `human_verified`.[/yellow]"
@@ -1143,9 +1139,6 @@ def approve_command(
         )
     except HumanApprovalRequiredError as denied:
         console.print(f"[bold red]❌ {denial_text(denied, attempt)}[/bold red]", highlight=False)
-        raise typer.Exit(code=1) from None
-    except Exception as exc:  # noqa: BLE001 — CLI boundary
-        console.print(f"[bold red]❌ Không thể phê duyệt phiên {session_id}:[/bold red] {exc}")
         raise typer.Exit(code=1) from None
 
     exit_code = _render_pipeline_outcome(session)
@@ -1177,15 +1170,11 @@ def feedback_command(
     llm = _resolve_cli_provider(provider, offline_demo=use_demo)
     manager = _make_delivery_manager(llm, event_bus=event_bus, storage=storage)
 
-    try:
-        session = asyncio.run(
-            manager.resolve_hitl(
-                session_id, HITLAction.FEEDBACK, feedback=message, claimed_name=actor or "", resume=True
-            )
+    session = asyncio.run(
+        manager.resolve_hitl(
+            session_id, HITLAction.FEEDBACK, feedback=message, claimed_name=actor or "", resume=True
         )
-    except Exception as exc:  # noqa: BLE001 — CLI boundary
-        console.print(f"[bold red]❌ Không thể gửi feedback cho phiên {session_id}:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    )
 
     exit_code = _render_pipeline_outcome(session)
     if exit_code != 0:
@@ -1209,13 +1198,9 @@ def reject_command(
         storage=storage,
     )
 
-    try:
-        session = asyncio.run(
-            manager.resolve_hitl(session_id, HITLAction.REJECT, reason=reason, claimed_name=actor or "", resume=False)
-        )
-    except Exception as exc:  # noqa: BLE001 — CLI boundary
-        console.print(f"[bold red]❌ Không thể từ chối phiên {session_id}:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    session = asyncio.run(
+        manager.resolve_hitl(session_id, HITLAction.REJECT, reason=reason, claimed_name=actor or "", resume=False)
+    )
 
     console.print(f"[yellow]🛑 Đã hủy phiên {session.session_id} (status={session.status.value}, lý do: {reason}).[/yellow]")
 
@@ -1244,16 +1229,12 @@ def resume_command(
     llm = _resolve_cli_provider(provider, offline_demo=use_demo)
     manager = _make_delivery_manager(llm, event_bus=event_bus, storage=storage)
 
-    try:
-        session = asyncio.run(
-            manager.run_isolated(
-                {"requirement": existing.artifacts.requirement or "", "title": existing.title},
-                session_id=session_id,
-            )
+    session = asyncio.run(
+        manager.run_isolated(
+            {"requirement": existing.artifacts.requirement or "", "title": existing.title},
+            session_id=session_id,
         )
-    except Exception as exc:  # noqa: BLE001 — CLI boundary
-        console.print(f"[bold red]❌ Resume thất bại:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    )
 
     exit_code = _render_pipeline_outcome(session)
     if exit_code != 0:
@@ -1869,12 +1850,6 @@ def test_live_command(  # noqa: PLR0915  # listed in complexity-baseline.json
 
         if report.verdict == "FAIL":
             raise typer.Exit(code=1)
-
-    except Exception as exc:
-        if isinstance(exc, typer.Exit):
-            raise
-        console.print(f"\n[bold red]❌ Quá trình Live Testing gặp lỗi sự cố:[/bold red] {exc}")
-        raise typer.Exit(code=1) from exc
     finally:
         runner.stop()
         console.print("[dim]🛑 Đã tắt sạch tiến trình live service trong sandbox an toàn.[/dim]")

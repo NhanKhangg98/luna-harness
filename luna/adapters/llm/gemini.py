@@ -8,6 +8,7 @@ from typing import Any, ClassVar, TypeVar
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from luna.core.errors import ConfigurationError, InvalidInputError, LLMCallError
 from luna.core.events import EventBus, TelemetryRecordedEvent
 from luna.core.ports.llm import BaseLLMProvider
 from luna.core.security.dlp import ZeroTrustDLP
@@ -63,11 +64,18 @@ class GeminiProvider(BaseLLMProvider):
         self.base_url = base_url.rstrip("/")
         self.dlp = dlp or ZeroTrustDLP()
         self.max_retries = max(0, max_retries)
-        raw_thinking = thinking_level or ((env.gemini_thinking_level or "") if env else "")
-        self.thinking_level = raw_thinking.strip().lower() or None
+        raw_thinking = (thinking_level or ((env.gemini_thinking_level or "") if env else "")).strip()
+        self.thinking_level = raw_thinking.lower() or None
         if self.thinking_level and self.thinking_level not in self.VALID_THINKING_LEVELS:
-            raise ValueError(
-                f"Invalid thinking_level '{self.thinking_level}'. Must be one of {sorted(self.VALID_THINKING_LEVELS)}."
+            # Sanitize original-case input before any lowercasing so case-sensitive DLP patterns match (B-2).
+            safe_val = self._sanitize_error_text(raw_thinking)
+            raise InvalidInputError(
+                f"Invalid thinking_level '{safe_val}'. Must be one of {sorted(self.VALID_THINKING_LEVELS)}.",
+                details={
+                    "field": "thinking_level",
+                    "value": safe_val,
+                    "allowed": sorted(self.VALID_THINKING_LEVELS),
+                },
             )
 
         self._event_bus: EventBus | None = event_bus
@@ -129,13 +137,29 @@ class GeminiProvider(BaseLLMProvider):
             config["thinkingConfig"] = {"thinkingLevel": self.thinking_level.upper()}
         return config
 
-    def _safe_http_error(self, err: Exception) -> RuntimeError:
-        """Sanitizes HTTP errors so API keys or query params can never leak to logs."""
-        raw_msg = str(err).strip() or repr(err)
-        sanitized = self.dlp.sanitize(raw_msg).clean_text
+    def _sanitize_error_text(self, text: str, *, max_chars: int | None = None) -> str:
+        """DLP-sanitizes untrusted error text, strips custom api_key, and optionally bounds length."""
+        sanitized = self.dlp.sanitize(text).clean_text
         if self.api_key:
             sanitized = sanitized.replace(self.api_key, "[REDACTED_GEMINI_API_KEY]")
-        return RuntimeError(f"Gemini API request failed ({self.model}) [{type(err).__name__}]: {sanitized}")
+        if max_chars is not None and len(sanitized) > max_chars:
+            return f"{sanitized[:max_chars]}...[truncated]"
+        return sanitized
+
+    def _safe_http_error(self, err: Exception | None) -> LLMCallError:
+        """Sanitizes HTTP errors so API keys or query params can never leak to logs."""
+        safe_model = self._sanitize_error_text(self.model)
+        if err is None:
+            return LLMCallError(
+                f"Gemini API request failed ({safe_model}): Unknown Gemini HTTP failure",
+                details={"provider": "gemini", "model": safe_model},
+            )
+        raw_msg = str(err).strip() or repr(err)
+        sanitized = self._sanitize_error_text(raw_msg)
+        return LLMCallError(
+            f"Gemini API request failed ({safe_model}) [{type(err).__name__}]: {sanitized}",
+            details={"provider": "gemini", "model": safe_model},
+        )
 
     @classmethod
     def _estimate_cost_usd(cls, model: str, prompt_tokens: int, output_tokens: int, thought_tokens: int) -> float:
@@ -222,7 +246,10 @@ class GeminiProvider(BaseLLMProvider):
                     await asyncio.sleep(0.5 * (2**attempt))
                     continue
                 response.raise_for_status()
-                data = response.json()
+                try:
+                    data = response.json()
+                except (json.JSONDecodeError, ValueError) as err:
+                    raise self._safe_http_error(err) from None
                 latency_ms = (time.perf_counter() - start_time) * 1000.0
                 await self._emit_telemetry(data, latency_ms)
                 return data
@@ -243,7 +270,7 @@ class GeminiProvider(BaseLLMProvider):
                     await asyncio.sleep(0.5 * (2**attempt))
                     continue
                 raise self._safe_http_error(err) from None
-        raise self._safe_http_error(last_err or RuntimeError("Unknown Gemini HTTP failure"))
+        raise self._safe_http_error(last_err)
 
     async def generate(
         self,
@@ -253,7 +280,10 @@ class GeminiProvider(BaseLLMProvider):
         max_tokens: int = 4096,
     ) -> str:
         if not self.api_key:
-            raise ValueError("GEMINI_API_KEY is not set in environment or config.")
+            raise ConfigurationError(
+                "GEMINI_API_KEY is not set in environment or config.",
+                details={"missing": "GEMINI_API_KEY", "provider": "gemini"},
+            )
 
         clean_prompt = self.dlp.sanitize(prompt).clean_text
         url = self._build_endpoint()
@@ -283,7 +313,11 @@ class GeminiProvider(BaseLLMProvider):
             parts = candidates[0].get("content", {}).get("parts", [])
             return "".join([part.get("text", "") for part in parts if not part.get("thought")])
         except (KeyError, IndexError) as err:
-            raise RuntimeError(f"Unexpected Gemini API response structure: {data}") from err
+            safe_data = self._sanitize_error_text(str(data), max_chars=1000)
+            raise LLMCallError(
+                f"Unexpected Gemini API response structure: {safe_data}",
+                details={"provider": "gemini", "model": self._sanitize_error_text(self.model)},
+            ) from err
 
     async def generate_structured(
         self,
@@ -294,7 +328,10 @@ class GeminiProvider(BaseLLMProvider):
     ) -> T:
         """Forces structured output matching the provided Pydantic schema."""
         if not self.api_key:
-            raise ValueError("GEMINI_API_KEY is not set in environment or config.")
+            raise ConfigurationError(
+                "GEMINI_API_KEY is not set in environment or config.",
+                details={"missing": "GEMINI_API_KEY", "provider": "gemini"},
+            )
 
         url = self._build_endpoint()
         json_schema = schema.model_json_schema()
@@ -327,7 +364,10 @@ class GeminiProvider(BaseLLMProvider):
 
         candidates = data.get("candidates", [])
         if not candidates:
-            raise RuntimeError("No candidates returned from Gemini.")
+            raise LLMCallError(
+                "No candidates returned from Gemini.",
+                details={"provider": "gemini", "model": self._sanitize_error_text(self.model)},
+            )
 
         raw_text = "".join(
             [part.get("text", "") for part in candidates[0].get("content", {}).get("parts", []) if not part.get("thought")]
@@ -342,6 +382,8 @@ class GeminiProvider(BaseLLMProvider):
             parsed_dict = json.loads(raw_text)
             return schema.model_validate(parsed_dict)
         except (json.JSONDecodeError, ValidationError) as err:
-            raise RuntimeError(
-                f"Failed to validate Gemini structured output against {schema.__name__}.\nRaw text: {raw_text}"
+            safe_raw = self._sanitize_error_text(raw_text, max_chars=1000)
+            raise LLMCallError(
+                f"Failed to validate Gemini structured output against {schema.__name__}.\nRaw text: {safe_raw}",
+                details={"provider": "gemini", "model": self._sanitize_error_text(self.model), "schema": schema.__name__},
             ) from err
