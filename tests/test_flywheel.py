@@ -5,7 +5,7 @@ from pathlib import Path
 
 from luna.core.persistence import SessionStorage
 from luna.core.ports.llm import BaseLLMProvider
-from luna.core.state import PhaseName, PipelineStatus, SessionState
+from luna.core.state import PhaseName, PipelineStatus, SessionState, SessionTrustLevel
 from luna.flywheel import (
     DEFAULT_BENCHMARK_CASES,
     DatasetExporter,
@@ -163,10 +163,12 @@ def test_golden_data_harvester_gate_filtering(tmp_path: Path):
     assert "Hacker khai thác" in reason
 
     # 5. Verified Golden Session (All gates PASS + full requirement + execution evidence)
+    # cũ -> mới (Wave 3 N1): phiên golden cần trust_level đã xác minh (BLIND_REVIEWED hoặc HUMAN_VERIFIED).
     golden_session = SessionState(
         session_id="golden-01",
         title="Xây dựng hệ thống checkout chuẩn an toàn cao.",
         status=PipelineStatus.COMPLETED,
+        trust_level=SessionTrustLevel.BLIND_REVIEWED,
         current_phase=PhaseName.BUILD,
         artifacts={
             "requirement": "Xây dựng hệ thống checkout chuẩn an toàn cao với VietQR, idempotency và kiểm thử tải.",

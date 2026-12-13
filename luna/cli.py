@@ -1121,6 +1121,11 @@ def approve_command(
         attempt = obtain_credential(
             session_approval_request(existing), token_option=approval_token, approver=approver
         )
+    elif approval_token:
+        console.print(
+            "[yellow]⚠️ Checkpoint này không phải cổng Type-1 nên `--approval-token` không được xác minh chữ ký; "
+            "phiên không được nâng lên mức `human_verified`.[/yellow]"
+        )
 
     try:
         session = asyncio.run(
@@ -1152,7 +1157,9 @@ def approve_command(
 def feedback_command(
     session_id: str = typer.Argument(..., help="Session ID đang ở trạng thái HITL_PENDING"),
     message: str = typer.Argument(..., help="Thông tin bổ sung hoặc yêu cầu chỉnh sửa cho Agent"),
-    actor: str = typer.Option("Lead", "--actor", help="Người phản hồi"),
+    actor: str | None = typer.Option(
+        None, "--actor", help="Tên tự khai của người phản hồi (chỉ ghi vào trường tự khai)"
+    ),
     provider: str = typer.Option("auto", "--provider", "-p", help="LLM Provider"),
     offline_demo: bool = typer.Option(False, "--offline-demo", help="Chạy ở chế độ synthetic demo"),
 ) -> None:
@@ -1172,7 +1179,9 @@ def feedback_command(
 
     try:
         session = asyncio.run(
-            manager.resolve_hitl(session_id, HITLAction.FEEDBACK, feedback=message, claimed_name=actor, resume=True)
+            manager.resolve_hitl(
+                session_id, HITLAction.FEEDBACK, feedback=message, claimed_name=actor or "", resume=True
+            )
         )
     except Exception as exc:  # noqa: BLE001 — CLI boundary
         console.print(f"[bold red]❌ Không thể gửi feedback cho phiên {session_id}:[/bold red] {exc}")

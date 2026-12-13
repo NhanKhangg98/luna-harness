@@ -15,7 +15,7 @@ from pydantic import JsonValue
 from luna.core.errors import require_dependency
 from luna.core.persistence import SessionStorage
 from luna.core.session_models import JsonObject
-from luna.core.state import PipelineStatus, SessionState
+from luna.core.state import PipelineStatus, SessionState, SessionTrustLevel
 from luna.flywheel.models import GoldenSample, TaskType
 from luna.phases.b0_intake.models import IntakeAnalysisResult, IntakeVerdict
 from luna.phases.b0_planning.models import PlanningSpec
@@ -99,13 +99,27 @@ class GoldenDataHarvester:
             if p_review.get("architectural_risks"):
                 return False, f"Tồn tại rủi ro kiến trúc: {p_review['architectural_risks']}"
 
-        # 6. Execution evidence requirement (prevents LLM-only self-praise model collapse)
+        # 6-8. Execution evidence & Breaker / Live Execution gates
+        exec_failure = self._check_execution_gates(session)
+        if exec_failure is not None:
+            return exec_failure
+
+        # 9. Session trust-level gate (N1: block unverified / self_evaluated / cli_approved_unverified)
+        if session.trust_level not in (SessionTrustLevel.HUMAN_VERIFIED, SessionTrustLevel.BLIND_REVIEWED):
+            return (
+                False,
+                f"Mức tin cậy phiên chưa được xác minh ({session.trust_level.value}); cấm đưa vào Golden Dataset",
+            )
+
+        return True, "Đạt chuẩn chất lượng vàng (Golden Standard)"
+
+    def _check_execution_gates(self, session: SessionState) -> tuple[bool, str] | None:
+        """Checks execution evidence, Breaker/SAST, and Live Execution quality gates."""
         has_breaker = session.artifacts.breaker_report is not None
         has_live = session.artifacts.live_execution_report is not None
         if self.require_execution_evidence and not (has_breaker or has_live):
             return False, "Thiếu bằng chứng thực thi thật (breaker_report hoặc live_execution_report)"
 
-        # 7. Breaker / SAST Gate check (if present)
         if session.artifacts.breaker_report is not None:
             breaker = session.artifacts.breaker_report
             if _number(breaker, "sast_critical_count") > 0:
@@ -113,7 +127,6 @@ class GoldenDataHarvester:
             if _number(breaker, "robustness_score") < self.min_quality_score:
                 return False, "Điểm Robustness Breaker thấp hơn tiêu chuẩn vàng"
 
-        # 8. Live Execution / Red Team Gate check (if present)
         if session.artifacts.live_execution_report is not None:
             live_rep = session.artifacts.live_execution_report
             if _number(live_rep, "critical_exploits") > 0:
@@ -122,8 +135,7 @@ class GoldenDataHarvester:
                 return False, f"Phát hiện {live_rep['unhandled_500_errors']} lỗi sập server 500"
             if _number(live_rep, "reputation_disasters") > 0:
                 return False, "Phát hiện thảm họa mất uy tín / thâm hụt tiền tệ"
-
-        return True, "Đạt chuẩn chất lượng vàng (Golden Standard)"
+        return None
 
     def extract_samples_from_session(self, session: SessionState) -> list[GoldenSample]:
         """Extracts individual task trajectories from a verified golden session."""

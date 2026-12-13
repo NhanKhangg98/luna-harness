@@ -26,7 +26,7 @@ from luna.core.errors import (
     LinkedSessionNotFoundError,
     NotFoundError,
 )
-from luna.core.events import BaseEvent, EventBus, EventType, HITLResolvedEvent
+from luna.core.events import UNKNOWN_ACTOR, BaseEvent, EventBus, EventType, HITLResolvedEvent
 from luna.core.persistence import SessionStorage
 from luna.core.ports.approver import ApprovalCredential, credential_ref
 from luna.core.rework import HITLAction, HITLCheckpoint
@@ -414,7 +414,7 @@ class GovernanceService:
             now=now,
         )
 
-        decided_by = record.identity if record is not None else "unknown"
+        decided_by = record.identity if record is not None else UNKNOWN_ACTOR
         checkpoint.pending = False
         checkpoint.resolved_action = resolved_action
         checkpoint.resolved_by = decided_by
@@ -452,7 +452,7 @@ class GovernanceService:
         elif resolved_action == HITLAction.APPROVE:
             rev_before = session.revision
             try:
-                self._apply_approval(session, checkpoint)
+                self._apply_approval(session, checkpoint, record)
             except Exception:
                 # Only release the consumed nonce if the session file write itself did not commit.
                 if (
@@ -671,18 +671,37 @@ class GovernanceService:
             },
         )
 
-    def _apply_approval(self, session: SessionState, checkpoint: HITLCheckpoint) -> None:
-        """An approved checkpoint closes its phase and the session runs again."""
+    def _apply_approval(
+        self, session: SessionState, checkpoint: HITLCheckpoint, record: ApprovalAuditRecord | None = None
+    ) -> None:
+        """An approved checkpoint closes its phase and the session runs again.
+
+        N1 (Owner 3A): only a signature-verified approval (`VERIFIED_CHANNELS` + verified outcome)
+        elevates a session to `HUMAN_VERIFIED`; intake checkpoints are non-Type-1 CLI confirmations
+        so they record `CLI_APPROVED_UNVERIFIED` and never flip `Readiness_Gate_6Dim.verified` to True.
+        """
+        approver_verified = (
+            record is not None
+            and record.outcome == "approved"
+            and record.identity_verification == "verified"
+            and record.channel in VERIFIED_CHANNELS
+        )
+        already_verified = session.trust_level in (
+            SessionTrustLevel.BLIND_REVIEWED,
+            SessionTrustLevel.HUMAN_VERIFIED,
+        )
         if checkpoint.gate_type in ("intake_gate", "intake_self_evaluated"):
-            if session.trust_level != SessionTrustLevel.BLIND_REVIEWED:
-                session.trust_level = SessionTrustLevel.HUMAN_VERIFIED
+            if not already_verified:
+                session.trust_level = SessionTrustLevel.CLI_APPROVED_UNVERIFIED
             readiness = session.gate_results.get("Readiness_Gate_6Dim")
-            if readiness is not None:
-                readiness.trust_level = session.trust_level.value
-                readiness.verified = True
+            if readiness is not None and not readiness.verified:
+                readiness.trust_level = SessionTrustLevel.CLI_APPROVED_UNVERIFIED.value
+                readiness.verified = False
             session.mark_phase_completed(PhaseName.INTAKE)
         elif checkpoint.gate_type in ("type1_door", "dependency_audit", "planning_gate"):
             session.artifacts.type1_door_approved = True
+            if approver_verified and not already_verified:
+                session.trust_level = SessionTrustLevel.HUMAN_VERIFIED
             session.mark_phase_completed(PhaseName.PLANNING)
         session.pending_checkpoint = None
         session.status = PipelineStatus.RUNNING

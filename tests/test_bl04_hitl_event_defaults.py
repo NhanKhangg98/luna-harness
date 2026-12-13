@@ -45,7 +45,8 @@ def test_a_type1_cr_request_names_the_role_it_always_named(tmp_path: Path) -> No
     manager.assess_cr(cr.ticket_id, impact_summary="breaking")
     requests = [e for e in seen if e.event_type == EventType.HITL_REQUESTED]
     assert [e.required_role for e in requests] == [HITL_REQUIRED_ROLE]  # type: ignore[attr-defined]
-    assert HITL_REQUIRED_ROLE == "Lead"
+    # cũ -> mới (BL-04b, Owner 4A): HITL_REQUIRED_ROLE thống nhất với MCP ("Owner or Lead").
+    assert HITL_REQUIRED_ROLE == "Owner or Lead"
 
 
 def _pending_session(tmp_path: Path) -> tuple[SessionStorage, SessionState]:
@@ -75,7 +76,7 @@ def test_session_checkpoint_request_names_the_role_it_always_named(tmp_path: Pat
     manager = DeliveryManager(llm=NoCallLLM(), storage=storage, event_bus=bus)
     asyncio.run(manager._pause_for_hitl(session, "bl04", session.pending_checkpoint, "TEST", {}))
     requests = [e for e in seen if e.event_type == EventType.HITL_REQUESTED]
-    assert [e.required_role for e in requests] == ["Lead"]  # type: ignore[attr-defined]
+    assert [e.required_role for e in requests] == ["Owner or Lead"]  # type: ignore[attr-defined]
 
 
 def test_resolution_event_carries_the_audited_identity_not_a_default(tmp_path: Path) -> None:

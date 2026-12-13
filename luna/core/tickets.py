@@ -36,7 +36,14 @@ from luna.core.errors import (
     TicketNotFoundError,
     require_dependency,
 )
-from luna.core.events import HITL_REQUIRED_ROLE, BaseEvent, EventBus, EventType, HITLRequestedEvent
+from luna.core.events import (
+    HITL_REQUIRED_ROLE,
+    UNKNOWN_ACTOR,
+    BaseEvent,
+    EventBus,
+    EventType,
+    HITLRequestedEvent,
+)
 from luna.core.persistence import (
     SessionStorage,
     _lock_path,
@@ -688,7 +695,7 @@ class TicketManager:
         *,
         door_type: DoorType | None = None,
         affected_task_ids: list[str] | None = None,
-        actor: str = "Lead",
+        actor: str = UNKNOWN_ACTOR,
         claimed_name: str = "",
         credential: ApprovalCredential | None = None,
         entry_point: EntryPoint = "cli",
@@ -1115,7 +1122,7 @@ class TicketManager:
         ticket_id: str,
         *,
         spec_version: str | None = None,
-        actor: str = "Lead",
+        actor: str = UNKNOWN_ACTOR,
     ) -> ChangeRequest:
         cr = self.storage.get_cr(ticket_id)
         if cr is None:
@@ -1213,7 +1220,7 @@ class TicketManager:
         *,
         severity: BugSeverity | None = None,
         root_cause: str = "",
-        actor: str = "Lead",
+        actor: str = UNKNOWN_ACTOR,
     ) -> BugTicket:
         bug = self.storage.get_bug(ticket_id)
         if bug is None:
@@ -1301,7 +1308,7 @@ class TicketManager:
         )
         return bug
 
-    def close_bug(self, ticket_id: str, *, actor: str = "Lead") -> BugTicket:
+    def close_bug(self, ticket_id: str, *, actor: str = UNKNOWN_ACTOR) -> BugTicket:
         bug = self.storage.get_bug(ticket_id)
         if bug is None:
             raise TicketNotFoundError(
