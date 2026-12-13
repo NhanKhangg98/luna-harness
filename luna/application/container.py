@@ -18,6 +18,7 @@ from luna.core.persistence import SessionStorage
 from luna.core.ports.approver import Approver
 from luna.core.ports.llm import BaseLLMProvider
 from luna.core.security.approval_guard import ApprovalGuard
+from luna.core.security.nonce_store import FileNonceStore
 from luna.core.tickets import TicketStorage
 from luna.settings import LunaSettings
 
@@ -73,10 +74,18 @@ def build_container(
         tickets = Path(workspace_root) / ".luna" / "tickets"
     else:
         tickets = settings.luna_tickets_dir
+    if sessions_dir is not None:
+        nonce_dir = sessions.parent if sessions.name == "sessions" and sessions.parent != Path(".") else sessions / ".approval-state"
+    else:
+        nonce_dir = settings.approval_state_dir(workspace_root)
     return Container(
         settings=settings,
         session_storage=create_session_storage(sessions, entry_point=entry_point),
         ticket_storage=create_ticket_storage(tickets),
-        approval_guard=ApprovalGuard(approver, pinned_fingerprints=settings.pinned_fingerprints()),
+        approval_guard=ApprovalGuard(
+            approver,
+            pinned_fingerprints=settings.pinned_fingerprints(),
+            nonce_store=FileNonceStore(nonce_dir / "used-nonces.json"),
+        ),
         llm=llm,
     )

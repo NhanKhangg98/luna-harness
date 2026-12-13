@@ -73,6 +73,11 @@
           "title": "Impact Summary",
           "type": "string"
         },
+        "revision": {
+          "default": 0,
+          "title": "Revision",
+          "type": "integer"
+        },
         "session_history": {
           "items": {
             "type": "string"

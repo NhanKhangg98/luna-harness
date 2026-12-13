@@ -10,6 +10,7 @@ Addresses Pain Points:
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import UTC, datetime
 from enum import Enum
@@ -24,6 +25,7 @@ from luna.core.errors import (
     REASON_CR_NOT_ASSESSED,
     REASON_CR_NOT_HITL_PENDING,
     REASON_IMPACT_REQUIRED,
+    ConcurrentModificationError,
     CRBlockedByCriticalBugError,
     CRSessionBlockedError,
     HumanApprovalRequiredError,
@@ -35,7 +37,12 @@ from luna.core.errors import (
     require_dependency,
 )
 from luna.core.events import HITL_REQUIRED_ROLE, BaseEvent, EventBus, EventType, HITLRequestedEvent
-from luna.core.persistence import SessionStorage, atomic_write_text, validate_session_id
+from luna.core.persistence import (
+    SessionStorage,
+    _lock_path,
+    _write_atomic_unlocked,
+    validate_session_id,
+)
 from luna.core.ports.approver import ApprovalCredential
 from luna.core.security.approval_audit import (
     ApprovalAuditRecord,
@@ -53,6 +60,8 @@ from luna.core.state import PipelineStatus, SessionTrustLevel
 CR_ID_PATTERN = re.compile(r"^CR-\d{3,6}$")
 BUG_ID_PATTERN = re.compile(r"^BUG-\d{3,6}$")
 TICKET_ID_PATTERN = re.compile(r"^(?:CR|BUG)-\d{3,6}$")
+
+logger = logging.getLogger(__name__)
 
 
 def validate_ticket_id(ticket_id: str) -> str:
@@ -135,6 +144,7 @@ class ChangeRequest(BaseModel):
 
     ticket_id: str
     ticket_type: TicketType = TicketType.CR
+    revision: int = 0
     title: str
     description: str
     status: CRStatus = CRStatus.OPEN
@@ -168,6 +178,7 @@ class BugTicket(BaseModel):
 
     ticket_id: str
     ticket_type: TicketType = TicketType.BUG
+    revision: int = 0
     title: str
     description: str
     severity: BugSeverity = BugSeverity.MEDIUM
@@ -200,6 +211,65 @@ def _bump_minor_version(version: str) -> str:
 
 
 DEFAULT_TICKETS_DIR = Path(".luna/tickets")
+
+
+def _read_ticket_disk_snapshot(path: Path, ticket_id: str) -> dict[str, Any] | None:
+    """Raw JSON dict of an existing ticket file, or `None` when absent (BL-26 M2).
+
+    A corrupt or unreadable existing ticket file raises InternalStateError instead of returning `{}`
+    so a brand-new revision-0 ticket can never silently overwrite a corrupt file on disk.
+    """
+    if path.is_symlink() and not path.exists():
+        raise InternalStateError(
+            f"Ticket file for '{ticket_id}' is a broken symlink.",
+            details={"ticket_id": ticket_id, "field": "$"},
+        )
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (UnicodeDecodeError, OSError) as err:
+        raise InternalStateError(
+            f"Ticket file for '{ticket_id}' is unreadable ({type(err).__name__}).",
+            details={"ticket_id": ticket_id, "field": "$"},
+        ) from None
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as err:
+        raise InternalStateError(
+            f"Ticket file for '{ticket_id}' is not valid JSON (line {err.lineno}).",
+            details={"ticket_id": ticket_id, "field": "$"},
+        ) from None
+    if not isinstance(data, dict):
+        raise InternalStateError(
+            f"Ticket file for '{ticket_id}' must hold a JSON object, got {type(data).__name__}.",
+            details={"ticket_id": ticket_id, "field": "$"},
+        )
+    stored_id = data.get("ticket_id")
+    if not isinstance(stored_id, str) or not stored_id.strip():
+        raise InternalStateError(
+            f"Ticket file for '{ticket_id}' is missing a valid ticket_id.",
+            details={"ticket_id": ticket_id, "field": "ticket_id"},
+        )
+    if stored_id != ticket_id:
+        raise InternalStateError(
+            f"Ticket file for '{ticket_id}' holds mismatched ticket_id '{stored_id}'.",
+            details={"ticket_id": ticket_id, "stored_ticket_id": stored_id, "field": "ticket_id"},
+        )
+    if "revision" in data:
+        rev = data["revision"]
+        if isinstance(rev, bool) or not isinstance(rev, int) or rev < 0:
+            raise InternalStateError(
+                f"Ticket file for '{ticket_id}' has invalid revision {repr(rev)[:40]}.",
+                details={"ticket_id": ticket_id, "field": "revision"},
+            )
+    return data
+
+
+def _ticket_revision_of(snapshot: dict[str, Any]) -> int:
+    """`revision` of a ticket snapshot; 0 when missing (legacy files before BL-26 M2)."""
+    value = snapshot.get("revision", 0)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 class TicketStorage:
@@ -245,8 +315,30 @@ class TicketStorage:
             return ticket
 
     def save(self, ticket: ChangeRequest | BugTicket) -> Path:
+        """Compare-and-write under one file lock (BL-26 M2).
+
+        Refuses stale writes with ConcurrentModificationError when the on-disk `revision`
+        differs from `ticket.revision`, preventing lost updates between CLI and MCP writers.
+        """
         target = self._safe_path(ticket.ticket_id)
-        atomic_write_text(target, ticket.model_dump_json(indent=2))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(_lock_path(target)), timeout=10.0):
+            snapshot = _read_ticket_disk_snapshot(target, ticket.ticket_id) or {}
+            on_disk = _ticket_revision_of(snapshot)
+            if on_disk != ticket.revision:
+                raise ConcurrentModificationError(
+                    f"CONCURRENT_MODIFICATION: ticket '{ticket.ticket_id}' was modified by another writer "
+                    f"(on disk revision {on_disk}, this copy {ticket.revision}). Reload and retry.",
+                    details={
+                        "ticket_id": ticket.ticket_id,
+                        "expected_revision": ticket.revision,
+                        "disk_revision": on_disk,
+                    },
+                )
+            new_revision = ticket.revision + 1
+            payload = ticket.model_copy(update={"revision": new_revision}).model_dump_json(indent=2)
+            _write_atomic_unlocked(target, payload)
+            ticket.revision = new_revision
         return target
 
     def get(self, ticket_id: str) -> ChangeRequest | BugTicket | None:
@@ -256,11 +348,23 @@ class TicketStorage:
         try:
             raw = target.read_text(encoding="utf-8")
             data = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as err:
+            logger.warning("Skipping unreadable ticket file '%s': %s", target.name, type(err).__name__)
+            return None
+        if not isinstance(data, dict):
+            logger.warning(
+                "Skipping invalid ticket file '%s': expected JSON object, got %s",
+                target.name,
+                type(data).__name__,
+            )
+            return None
+        try:
             ttype = data.get("ticket_type")
             if ttype == TicketType.CR.value or ticket_id.startswith("CR-"):
                 return ChangeRequest.model_validate(data)
             return BugTicket.model_validate(data)
-        except (ValidationError, json.JSONDecodeError, OSError):
+        except ValidationError as err:
+            logger.warning("Skipping schema-invalid ticket file '%s': %s", target.name, type(err).__name__)
             return None
 
     def get_cr(self, ticket_id: str) -> ChangeRequest | None:
@@ -655,13 +759,24 @@ class TicketManager:
             )
             self.event_bus.publish_sync(hitl_ev)
 
-        self.storage.save(cr)
+        self._save_or_release_nonce(cr, credential, consumed=classified is not None)
         self._emit(
             EventType.TICKET_TRANSITIONED,
             cr,
             {"from_status": prev_status.value, "to_status": cr.status.value, "door_type": cr.door_type.value},
         )
         return cr
+
+    def _save_or_release_nonce(
+        self, cr: ChangeRequest, credential: ApprovalCredential | None, *, consumed: bool
+    ) -> None:
+        """Persists `cr`; releases a consumed approval nonce if the write fails (e.g. concurrent edit)."""
+        try:
+            self.storage.save(cr)
+        except Exception:
+            if consumed and credential is not None and self.approval_guard is not None:
+                self.approval_guard.nonce_store.release(credential.payload.nonce)
+            raise
 
     def check_door_floor(self, ticket_id: str) -> None:
         """1D, asked up front by the CLI so nobody types a passphrase (or signs a token) for a classification
@@ -889,7 +1004,7 @@ class TicketManager:
         cr.status = CRStatus.APPROVED
         cr.decision_reason = clean_reason
         write_cr_audit(cr, record, action="CR_APPROVED")
-        self.storage.save(cr)
+        self._save_or_release_nonce(cr, credential, consumed=cr.door_type == DoorType.TYPE_1)
         self._emit(
             EventType.TICKET_TRANSITIONED,
             cr,
@@ -1017,24 +1132,26 @@ class TicketManager:
 
         prev_status = cr.status
         resolved_version = spec_version.strip() if spec_version else None
-
-        if self.session_storage and cr.session_id:
-            session = self.session_storage.get(cr.session_id)
-            if session is not None:
-                new_ver = resolved_version or _bump_minor_version(session.spec_version)
-                session.spec_version = new_ver
-                session.log_action(
-                    actor,
-                    "CR_APPLIED",
-                    {"ticket_id": cr.ticket_id, "spec_version": new_ver, "affected_task_ids": cr.affected_task_ids},
-                )
-                self.session_storage.save(session)
-                resolved_version = new_ver
+        linked_session = (
+            self.session_storage.get(cr.session_id) if (self.session_storage and cr.session_id) else None
+        )
+        if linked_session is not None:
+            resolved_version = resolved_version or _bump_minor_version(linked_session.spec_version)
 
         cr.spec_version = resolved_version or "1.1"
         cr.status = CRStatus.APPLIED
         cr.record_history(actor, "CR_APPLIED", {"spec_version": cr.spec_version})
+        # Save CR first so a CONCURRENT_MODIFICATION on the ticket never leaves the session mutated.
         self.storage.save(cr)
+
+        if linked_session is not None and self.session_storage is not None:
+            linked_session.spec_version = cr.spec_version
+            linked_session.log_action(
+                actor,
+                "CR_APPLIED",
+                {"ticket_id": cr.ticket_id, "spec_version": cr.spec_version, "affected_task_ids": cr.affected_task_ids},
+            )
+            self.session_storage.save(linked_session)
         self._emit(
             EventType.TICKET_TRANSITIONED,
             cr,

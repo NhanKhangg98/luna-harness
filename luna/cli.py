@@ -325,13 +325,60 @@ def doctor() -> None:  # listed in complexity-baseline.json
     # 7. Check Python Runtime
     console.print(f"  ✅ [green]Môi trường Python:[/green] {sys.version.split()[0]}")
 
-    _print_settings(settings)
+    _print_doctor_details(settings)
 
     if critical_failures:
         console.print(f"\n[bold red]❌ Phát hiện {len(critical_failures)} lỗi cấu hình nghiêm trọng: {', '.join(critical_failures)}[/bold red]")
         raise typer.Exit(code=1)
 
     console.print("\n[bold green]✨ Kiểm toán cấu hình hoàn tất — không phát hiện lỗi chặn vận hành.[/bold green]")
+
+
+def _print_doctor_details(settings: LunaSettings) -> None:
+    """Prints approver registry/pinning status (BL-26 M4) and Luna_Settings summary."""
+    _print_approver_status(settings)
+    _print_settings(settings)
+
+
+def _print_approver_status(settings: LunaSettings) -> None:
+    """Reports approver key registry, fingerprint pinning and drift warnings in `luna doctor` (BL-26 M4)."""
+    from luna.settings import FINGERPRINT_PIN_VAR
+
+    approver = wiring.make_approver()
+    registered_fn = getattr(approver, "registered", None)
+    entries = registered_fn() if callable(registered_fn) else []
+    pinned = settings.pinned_fingerprints()
+    check_fn = getattr(approver, "check_registry_changed", None)
+    changed = False
+    if callable(check_fn):
+        changed, _, _ = check_fn(record_if_missing=False)
+    approver_file_name = getattr(getattr(approver, "approvers_file", None), "name", "luna-approvers.json")
+    if not entries:
+        console.print("  ⚠️ [yellow]Khoá người duyệt Type-1:[/yellow] chưa có khoá nào được đăng ký (`luna approver keygen`).")
+    elif pinned:
+        registered_fps = {str(e.get("fingerprint", "")) for e in entries}
+        if not (pinned & registered_fps):
+            console.print(
+                f"  ⚠️ [yellow]Khoá người duyệt Type-1:[/yellow] {FINGERPRINT_PIN_VAR} không khớp bất kỳ khoá nào "
+                f"trong {approver_file_name} (mọi lệnh duyệt Type-1 sẽ bị từ chối).",
+                soft_wrap=True,
+            )
+        else:
+            console.print(
+                f"  ✅ [green]Khoá người duyệt Type-1:[/green] {len(entries)} khoá đã đăng ký, đã ghim {len(pinned)} khoá qua {FINGERPRINT_PIN_VAR}.",
+                soft_wrap=True,
+            )
+    else:
+        console.print(
+            f"  ⚠️ [yellow]Khoá người duyệt Type-1:[/yellow] {len(entries)} khoá đã đăng ký nhưng chưa ghim {FINGERPRINT_PIN_VAR} "
+            f"(mọi khoá trong {approver_file_name} đều được chấp nhận).",
+            soft_wrap=True,
+        )
+    if changed:
+        console.print(
+            f"  ⚠️ [yellow]Cảnh báo danh sách người duyệt:[/yellow] {approver_file_name} đã thay đổi so với lần ghi nhận gần nhất.",
+            soft_wrap=True,
+        )
 
 
 def _print_settings(settings: LunaSettings) -> None:

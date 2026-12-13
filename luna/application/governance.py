@@ -31,6 +31,7 @@ from luna.core.persistence import SessionStorage
 from luna.core.ports.approver import ApprovalCredential, credential_ref
 from luna.core.rework import HITLAction, HITLCheckpoint
 from luna.core.security.approval_audit import (
+    VERIFIED_CHANNELS,
     ApprovalAuditRecord,
     CredentialSource,
     EntryPoint,
@@ -449,7 +450,20 @@ class GovernanceService:
             session.pending_checkpoint = checkpoint
             self.session_storage.save(session)
         elif resolved_action == HITLAction.APPROVE:
-            self._apply_approval(session, checkpoint)
+            rev_before = session.revision
+            try:
+                self._apply_approval(session, checkpoint)
+            except Exception:
+                # Only release the consumed nonce if the session file write itself did not commit.
+                if (
+                    session.revision == rev_before
+                    and record is not None
+                    and record.channel in VERIFIED_CHANNELS
+                    and credential is not None
+                    and self.approval_guard is not None
+                ):
+                    self.approval_guard.nonce_store.release(credential.payload.nonce)
+                raise
         else:  # FEEDBACK, EDIT
             self._apply_feedback(session, checkpoint, claimed_name)
         return ResolvedCheckpoint(session=session, action=resolved_action)

@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import secrets
 from collections.abc import Callable
@@ -41,10 +42,11 @@ from luna.core.ports.approver import (
     CredentialInvalidError,
     CredentialPayload,
     VerifiedCredential,
+    canonical_json,
     format_utc,
     signing_message,
 )
-from luna.settings import PASSPHRASE_VAR, LunaSettings
+from luna.settings import FINGERPRINT_PIN_VAR, PASSPHRASE_VAR, LunaSettings
 from luna.settings_context import current as current_settings
 
 DEFAULT_SCRYPT_N = 2**17
@@ -52,6 +54,8 @@ SCRYPT_R = 8
 SCRYPT_P = 1
 MIN_PASSPHRASE_LENGTH = 12
 DEFAULT_INTERACTIVE_TTL_SECONDS = 300
+
+logger = logging.getLogger(__name__)
 
 
 class SecretReader(Protocol):
@@ -92,6 +96,7 @@ class SigningKeyApprover(Approver):
         secret_reader: SecretReader,
         key_file: Path | None = None,
         approvers_file: Path | None = None,
+        registry_digest_file: Path | None = None,
         passphrase_env_present: Callable[[], bool] | None = None,
         settings: LunaSettings | None = None,
         scrypt_n: int = DEFAULT_SCRYPT_N,
@@ -102,6 +107,14 @@ class SigningKeyApprover(Approver):
         self.approvers_file = (
             Path(approvers_file) if approvers_file is not None else (settings or current_settings()).approvers_file()
         )
+        if registry_digest_file is not None:
+            self.registry_digest_file = Path(registry_digest_file)
+        elif approvers_file is not None and settings is None:
+            self.registry_digest_file = self.approvers_file.parent / ".luna" / "approvers-registry.sha256"
+        else:
+            self.registry_digest_file = (
+                (settings or current_settings()).approval_state_dir() / "approvers-registry.sha256"
+            )
         self._passphrase_env_present = passphrase_env_present or (
             settings.passphrase_env_present if settings is not None else passphrase_in_environment
         )
@@ -184,15 +197,89 @@ class SigningKeyApprover(Approver):
             "registered_at": format_utc(self._clock()),
         }
 
-    def _read_registry(self) -> list[dict[str, Any]]:
+    def _read_registry_checked(self) -> tuple[list[dict[str, Any]], bool]:
+        """Returns `(valid_entries, malformed)` without crashing on corrupt UTF-8/JSON/non-list (BL-26 M4)."""
         if not self.approvers_file.is_file():
-            return []
+            return [], False
         try:
             data = json.loads(self.approvers_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return []
-        approvers = data.get("approvers") if isinstance(data, dict) else None
-        return [a for a in approvers or [] if isinstance(a, dict)]
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as err:
+            logger.warning("Approver registry '%s' is unreadable or malformed (%s).", self.approvers_file, type(err).__name__)
+            return [], True
+        if not isinstance(data, dict):
+            logger.warning("Approver registry '%s' must be a JSON object, got %s.", self.approvers_file, type(data).__name__)
+            return [], True
+        approvers = data.get("approvers")
+        if approvers is None:
+            return [], False
+        if not isinstance(approvers, list):
+            logger.warning("Approver registry '%s' has non-list 'approvers' field (%s).", self.approvers_file, type(approvers).__name__)
+            return [], True
+        entries = [a for a in approvers if isinstance(a, dict)]
+        malformed = len(entries) != len(approvers)
+        if malformed:
+            logger.warning("Approver registry '%s' contains malformed non-object entries.", self.approvers_file)
+        return entries, malformed
+
+    def _read_registry(self) -> list[dict[str, Any]]:
+        entries, _ = self._read_registry_checked()
+        return entries
+
+    def registry_sha256(self) -> str:
+        """Canonical SHA-256 of the registered public keys in `approvers_file`, or `""` when empty (BL-26 M4)."""
+        entries, malformed = self._read_registry_checked()
+        if not entries and not malformed:
+            return ""
+        normalized = sorted(
+            (
+                str(a.get("fingerprint", "")),
+                str(a.get("label", "")),
+                str(a.get("algorithm", "")),
+                str(a.get("public_key", "")),
+            )
+            for a in entries
+        )
+        return hashlib.sha256(canonical_json({"entries": normalized, "malformed": malformed})).hexdigest()
+
+    def _record_registry_digest(self, digest: str) -> None:
+        self.registry_digest_file.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(self.registry_digest_file, digest + "\n")
+
+    def check_registry_changed(self, *, record_if_missing: bool = False) -> tuple[bool, str, str]:
+        """Compares current `approvers_file` digest with the last recorded snapshot (BL-26 M4).
+
+        Returns `(changed, previous_digest, current_digest)`. Emits an English warning log when the
+        registry changed externally since the last recorded digest or when the digest snapshot is corrupt.
+        """
+        current = self.registry_sha256()
+        previous = ""
+        if self.registry_digest_file.is_file():
+            try:
+                previous = self.registry_digest_file.read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeDecodeError) as err:
+                logger.warning(
+                    "Approver registry digest file '%s' is unreadable (%s).",
+                    self.registry_digest_file,
+                    type(err).__name__,
+                )
+                return True, "", current
+        if previous and previous != current:
+            logger.warning(
+                "Approver registry '%s' changed since last recorded digest (previous=%s, current=%s); "
+                "pin %s to enforce trusted keys.",
+                self.approvers_file,
+                previous[:16],
+                current[:16] if current else "empty",
+                FINGERPRINT_PIN_VAR,
+            )
+            return True, previous, current
+        _, malformed = self._read_registry_checked()
+        if not previous and record_if_missing and current and not malformed:
+            try:
+                self._record_registry_digest(current)
+            except OSError:
+                logger.warning("Could not write approver registry digest snapshot to '%s'.", self.registry_digest_file)
+        return False, previous, current
 
     def register(self, label: str | None = None) -> dict[str, Any]:
         """Write this key's public key into `luna-approvers.json` (no passphrase, see OD-1)."""
@@ -203,6 +290,7 @@ class SigningKeyApprover(Approver):
         approvers.append(entry)
         self.approvers_file.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(self.approvers_file, json.dumps({"version": 1, "approvers": approvers}, indent=2))
+        self._record_registry_digest(self.registry_sha256())
         return entry
 
     def registered(self) -> list[dict[str, Any]]:
@@ -260,6 +348,7 @@ class SigningKeyApprover(Approver):
         return ApprovalCredential(payload=payload, signature=_b64(signature))
 
     def verify(self, credential: ApprovalCredential) -> VerifiedCredential:
+        self.check_registry_changed(record_if_missing=True)
         wanted = credential.payload.key_fingerprint
         entry = next((a for a in self._read_registry() if a.get("fingerprint") == wanted), None)
         if entry is None:
@@ -298,6 +387,7 @@ def default_signing_key_approver(
         secret_reader=reader,
         key_file=env.approver_key_file(),
         approvers_file=env.approvers_file(workspace),
+        registry_digest_file=env.approval_state_dir(workspace) / "approvers-registry.sha256",
         settings=env,
     )
 

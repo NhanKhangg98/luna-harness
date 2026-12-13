@@ -189,6 +189,11 @@ def specific_message(err: BaseException) -> str | None:
         return _invalid_choice(details)
     if err.code == "NOT_FOUND" and "ticket_id" in details:
         return f"Không tìm thấy ticket '{details['ticket_id']}'."
+    if err.code == "CONCURRENT_MODIFICATION" and "ticket_id" in details:
+        return (
+            f"Ticket '{details['ticket_id']}' vừa bị tiến trình khác sửa trước khi kịp lưu. "
+            "Tải lại rồi thử lại."
+        )
     return None
 
 

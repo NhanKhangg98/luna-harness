@@ -99,6 +99,10 @@ def denial_text(err: HumanApprovalRequiredError, attempt: CredentialAttempt | No
         text += f" Chi tiết: {attempt.message}"
     if reason == "APPROVER_UNAVAILABLE":
         text += " Chưa có khoá thì chạy `luna approver keygen` rồi `luna approver register`."
+    elif reason == "CREDENTIAL_REPLAYED":
+        text += " Token đã được sử dụng trước đó; cần ký token mới (`luna approver presign`)."
+    elif reason == "CREDENTIAL_TTL_EXCEEDED":
+        text += " Hạn token vượt trần 168 giờ (7 ngày); cần ký lại với --ttl <= 168h."
     return text
 
 
@@ -114,6 +118,10 @@ def classify_denial_text(err: HumanApprovalRequiredError, attempt: CredentialAtt
         text += f" Chi tiết: {attempt.message}"
     if reason == "APPROVER_UNAVAILABLE":
         text += " Chưa có khoá thì chạy `luna approver keygen` rồi `luna approver register`."
+    elif reason == "CREDENTIAL_REPLAYED":
+        text += " Token đã được sử dụng trước đó; cần ký token mới (`luna approver presign classify <mã CR>`)."
+    elif reason == "CREDENTIAL_TTL_EXCEEDED":
+        text += " Hạn token vượt trần 168 giờ (7 ngày); cần ký lại với --ttl <= 168h."
     return text
 
 

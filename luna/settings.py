@@ -17,6 +17,7 @@ Addresses Pain Points: O-05 (honest pre-flight), A-01 (one place to audit config
 
 from __future__ import annotations
 
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, get_args
@@ -236,6 +237,24 @@ class LunaSettings(BaseSettings):
         if self.luna_approvers_file is not None:
             return self.luna_approvers_file.expanduser()
         return (workspace or Path.cwd()) / DEFAULT_APPROVERS_FILE_NAME
+
+    def approval_state_dir(self, workspace: Path | None = None) -> Path:
+        """Directory holding local approval state (`used-nonces.json`, `approvers-registry.sha256`).
+
+        Anchors under `workspace / '.luna'` when a workspace is given without an explicit
+        `LUNA_STORAGE_DIR` override; otherwise uses `storage_dir.parent` only when `storage_dir` is a
+        dedicated `<root>/sessions` folder not sitting directly under `.` or system tempdir (BL-26 M3/M4).
+        """
+        if workspace is not None and (
+            "luna_storage_dir" not in self.model_fields_set or self.luna_storage_dir == DEFAULT_STORAGE_DIR
+        ):
+            return Path(workspace) / ".luna"
+        storage = self.luna_storage_dir
+        parent = storage.parent
+        tmp_root = Path(tempfile.gettempdir()).resolve()
+        if parent == Path(".") or parent.resolve() == tmp_root or storage.name != "sessions":
+            return storage / ".approval-state"
+        return parent
 
     def pinned_fingerprints(self) -> frozenset[str]:
         """Key_Fingerprint values pinned in the CI environment (D7). Comma separated."""

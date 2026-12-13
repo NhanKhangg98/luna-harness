@@ -518,7 +518,10 @@ class LunaMCPService:
             outcome = VerificationService(session_storage=self.session_storage, dlp=self.dlp, actor="MCPAdapter").verify_baseline(
                 target_dir,
                 baseline_object_id(target_dir, self.guard.workspace_root),
-                wiring.make_guard(wiring.make_approver(self.guard.workspace_root)),
+                wiring.make_guard(
+                    wiring.make_approver(self.guard.workspace_root),
+                    workspace=self.guard.workspace_root,
+                ),
                 session_id=session_id,
                 baseline_file=self.guard.workspace_root / ".luna" / "test_baseline.json",
                 entry_point="mcp",

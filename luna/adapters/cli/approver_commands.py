@@ -29,7 +29,12 @@ from luna.adapters.cli.output_models import (
     ErrorObject,
 )
 from luna.core.errors import InvalidInputError, LunaError
-from luna.core.ports.approver import ApprovalRequest, ApproverUnavailableError, encode_token
+from luna.core.ports.approver import (
+    MAX_APPROVAL_TTL_SECONDS,
+    ApprovalRequest,
+    ApproverUnavailableError,
+    encode_token,
+)
 from luna.core.security.approval_requests import (
     cr_approval_request,
     cr_classification_request,
@@ -39,6 +44,7 @@ from luna.core.security.approval_requests import (
 )
 from luna.core.tickets import TicketManager
 from luna.settings import FINGERPRINT_PIN_VAR
+from luna.settings_context import current as current_settings
 from luna.settings_context import session_storage, ticket_storage
 
 approver_app = typer.Typer(
@@ -49,7 +55,7 @@ approver_app = typer.Typer(
 DEFAULT_PRESIGN_TTL = "24h"
 #: A classification lowers a CR's door once; its token lives shorter than an approval token.
 DEFAULT_CLASSIFY_PRESIGN_TTL = "1h"
-MAX_PRESIGN_TTL_SECONDS = 168 * 3600
+MAX_PRESIGN_TTL_SECONDS = MAX_APPROVAL_TTL_SECONDS
 _TTL_PATTERN = re.compile(r"^\s*(\d+)\s*([smhd]?)\s*$", re.IGNORECASE)
 _TTL_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 
@@ -131,21 +137,52 @@ def approver_show(
     approver = _signing_approver(json_output=json_output)
     entries = approver.registered()
     pin_line = f"{FINGERPRINT_PIN_VAR}=" + ",".join(e["fingerprint"] for e in entries)
+    pinned = sorted(current_settings().pinned_fingerprints())
+    changed, _, digest = (
+        approver.check_registry_changed(record_if_missing=False)
+        if hasattr(approver, "check_registry_changed")
+        else (False, "", "")
+    )
+    warnings: list[str] = []
+    if entries and not pinned:
+        warnings.append(
+            f"Chưa ghim {FINGERPRINT_PIN_VAR}: mọi khoá có trong {approver.approvers_file.name} đều được chấp nhận."
+        )
+    elif entries and pinned and not (set(pinned) & {e["fingerprint"] for e in entries}):
+        warnings.append(
+            f"{FINGERPRINT_PIN_VAR} không khớp bất kỳ khoá nào trong {approver.approvers_file.name}: "
+            "mọi lệnh duyệt Type-1 sẽ bị từ chối."
+        )
+    if changed:
+        warnings.append(
+            f"Tệp {approver.approvers_file.name} đã thay đổi so với lần ghi nhận gần nhất — kiểm tra lại danh sách khoá."
+        )
     if json_output:
         output = ApproverShowOutput(
             ok=True,
             approvers_file=str(approver.approvers_file),
             approvers=[ApproverEntry(**entry) for entry in entries],
             ci_pin=pin_line,
+            pinned=bool(pinned),
+            pinned_fingerprints=pinned,
+            registry_sha256=digest,
+            registry_changed=changed,
+            warnings=warnings,
         )
         emit_model(output, indent=2, dlp=False)  # fingerprints are public; printed as before
         return
     if not entries:
         console.print(f"[yellow]Chưa có khoá nào trong {approver.approvers_file}.[/yellow]")
+        for warn in warnings:
+            console.print(f"[yellow]⚠️ {warn}[/yellow]")
         return
     for e in entries:
         typer.echo(f"{e['label']}\t{e['fingerprint']}")
     typer.echo(f"# Ghim ở CI: {pin_line}")
+    if pinned:
+        console.print(f"[green]🔒 Đã ghim {len(pinned)} khoá qua {FINGERPRINT_PIN_VAR}.[/green]")
+    for warn in warnings:
+        console.print(f"[yellow]⚠️ {warn}[/yellow]")
 
 
 def _presign_cr_request(object_id: str, *, classify: bool) -> tuple[ApprovalRequest, str]:

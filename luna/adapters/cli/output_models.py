@@ -19,6 +19,7 @@ from typing import Any, ClassVar, Literal
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Field,
     SerializerFunctionWrapHandler,
     field_serializer,
     model_serializer,
@@ -312,6 +313,11 @@ class ApproverShowOutput(_Output):
     approvers_file: str
     approvers: list[ApproverEntry]
     ci_pin: str
+    pinned: bool = False
+    pinned_fingerprints: list[str] = Field(default_factory=list)
+    registry_sha256: str = ""
+    registry_changed: bool = False
+    warnings: list[str] = Field(default_factory=list)
 
 
 # ---- registry -----------------------------------------------------------------------------------------------
