@@ -62,7 +62,9 @@ class ZeroTrustDLP:
         # `+` made the time quadratic on text like 'a.a.a.' (80k chars: 5.4 s, BL-12). Trade-off: a
         # local part longer than 64 characters (invalid per RFC) is no longer matched from its start.
         "EMAIL": re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}\b"),
-        "VN_PHONE": re.compile(r"(?:\+84|0)(?:3[2-9]|5[689]|7[06-9]|8[1-9]|9[0-9])\d{7}\b"),
+        # BL-26 LOW: left boundary prevents matching inside longer numbers (e.g. 990912345678, ID0912345678)
+        # while catching both `phone_0912345678` (underscore before 0) and `tel:+84...`.
+        "VN_PHONE": re.compile(r"(?:(?<![0-9+])\+84|(?<![A-Za-z0-9])0)(?:3[2-9]|5[689]|7[06-9]|8[1-9]|9[0-9])\d{7}\b"),
         "VN_CCCD": re.compile(r"(?i)(?:CCCD|CMND|căn cước|cmnd)[\s:]*([0-9]{9,12})\b"),
         "CREDIT_CARD": re.compile(r"\b(?:\d{4}[ -]?){3}\d{4}\b"),
     }
@@ -167,16 +169,42 @@ def _default_dlp() -> ZeroTrustDLP:
     return _DEFAULT_DLP
 
 
-def sanitize_data(value: Any, dlp: ZeroTrustDLP | None = None) -> Any:
-    """Recursively DLP-filters every string inside dicts, lists and tuples (D14).
+def _unique_sanitized_key(clean_key: Any, existing: dict[Any, Any]) -> Any:
+    """Disambiguates colliding redacted keys without losing entries while staying idempotent (BL-26)."""
+    if clean_key not in existing:
+        return clean_key
+    suffix = 2
+    if isinstance(clean_key, str):
+        while f"{clean_key}#{suffix}" in existing:
+            suffix += 1
+        return f"{clean_key}#{suffix}"
+    if isinstance(clean_key, tuple):
+        while (*clean_key, f"#{suffix}") in existing:
+            suffix += 1
+        return (*clean_key, f"#{suffix}")
+    return clean_key
 
-    Keys are kept as they are; non-string leaves are returned unchanged.
+
+def _sanitize_dict(mapping: dict[Any, Any], active: ZeroTrustDLP) -> dict[Any, Any]:
+    cleaned: dict[Any, Any] = {}
+    for k, v in mapping.items():
+        clean_k = sanitize_data(k, active) if isinstance(k, (str, tuple)) else k
+        unique_k = _unique_sanitized_key(clean_k, cleaned)
+        cleaned[unique_k] = sanitize_data(v, active)
+    return cleaned
+
+
+def sanitize_data(value: Any, dlp: ZeroTrustDLP | None = None) -> Any:
+    """Recursively DLP-filters every string inside dicts (str/tuple keys and values), lists and tuples (D14, BL-26).
+
+    Non-string scalar keys and leaves are returned unchanged; colliding redacted dict keys get a
+    deterministic `#2`, `#3` suffix so no entry is silently overwritten.
     """
     active = dlp or _default_dlp()
     if isinstance(value, str):
         return active.sanitize(value).clean_text
     if isinstance(value, dict):
-        return {k: sanitize_data(v, active) for k, v in value.items()}
+        return _sanitize_dict(value, active)
     if isinstance(value, list):
         return [sanitize_data(v, active) for v in value]
     if isinstance(value, tuple):

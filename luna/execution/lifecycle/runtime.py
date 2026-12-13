@@ -9,6 +9,7 @@ Addresses:
 
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -25,6 +26,8 @@ from luna.execution.models import ServiceConfig, ServiceInstance
 from luna.settings import DEFAULT_DOCKER_IMAGE, LunaSettings
 from luna.settings_context import current as current_settings
 
+# BL-26 M6: HOME and USERPROFILE are intentionally excluded so sandboxed child processes do not
+# inherit pointers to host personal directories (e.g. ~/.ssh, ~/.luna/keys).
 SAFE_HOST_ENV_ALLOWLIST: frozenset[str] = frozenset({
     "PATH",
     "SYSTEMROOT",
@@ -33,8 +36,6 @@ SAFE_HOST_ENV_ALLOWLIST: frozenset[str] = frozenset({
     "WINDIR",
     "TEMP",
     "TMP",
-    "HOME",
-    "USERPROFILE",
     "LANG",
     "LC_ALL",
     "PYTHONPATH",
@@ -53,13 +54,28 @@ SENSITIVE_ENV_MARKERS: tuple[str, ...] = (
     "PRIVATE",
 )
 
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+# BL-26 M6 (fail-closed): block every AUTH occurrence except genuine AUTHOR* words
+# (AUTHOR, AUTHORS, AUTHORED, AUTHORING, AUTHORSHIP, AUTHORIAL, AUTHOR_NAME, authorName...).
+# Splitting camelCase before uppercasing keeps both `authorName` safe and `basicAuth` blocked.
+_AUTH_MARKER_RE = re.compile(
+    r"AUTH(?!OR(?:$|[^A-Z]|S(?:$|[^A-Z])|ED(?:$|[^A-Z])|ING(?:$|[^A-Z])|SHIP|IAL))"
+)
+_SUBSTRING_ENV_MARKERS: tuple[str, ...] = tuple(m for m in SENSITIVE_ENV_MARKERS if m != "AUTH")
+
 
 logger = logging.getLogger(__name__)
 
 
 def _is_sensitive_name(name: str) -> bool:
-    upper = name.upper()
-    return any(marker in upper for marker in SENSITIVE_ENV_MARKERS)
+    raw_upper = name.upper()
+    if any(marker in raw_upper for marker in _SUBSTRING_ENV_MARKERS):
+        return True
+    normalized = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", name).upper()
+    # Fail-closed if mixed-case split an `AUTH` occurrence (e.g. `AuTh` -> `AU_TH`).
+    if raw_upper.count("AUTH") != normalized.count("AUTH"):
+        return True
+    return bool(_AUTH_MARKER_RE.search(normalized))
 
 
 def filter_extra_env(
@@ -100,8 +116,7 @@ def build_sanitized_env(
             sanitized[key] = val
 
     for key in list(sanitized.keys()):
-        upper_k = key.upper()
-        if any(marker in upper_k for marker in SENSITIVE_ENV_MARKERS):
+        if _is_sensitive_name(key):
             sanitized.pop(key, None)
 
     sanitized["PORT"] = str(port)

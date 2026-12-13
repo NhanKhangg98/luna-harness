@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NoReturn
 
 from luna.application.parsing import parse_enum, parse_optional_enum
 from luna.core.errors import (
@@ -28,7 +28,7 @@ from luna.core.errors import (
 )
 from luna.core.events import BaseEvent, EventBus, EventType, HITLResolvedEvent
 from luna.core.persistence import SessionStorage
-from luna.core.ports.approver import ApprovalCredential
+from luna.core.ports.approver import ApprovalCredential, credential_ref
 from luna.core.rework import HITLAction, HITLCheckpoint
 from luna.core.security.approval_audit import (
     ApprovalAuditRecord,
@@ -430,6 +430,7 @@ class GovernanceService:
             decided_by=decided_by,
             clean_reason=clean_reason,
             claimed_name=claimed_name,
+            entry_point=entry_point,
         )
 
         await self.event_bus.publish(
@@ -483,8 +484,37 @@ class GovernanceService:
         approver_unavailable: bool,
         now: datetime | None,
     ) -> ApprovalAuditRecord | None:
-        """Audit record of the decision. A Type-1 approval goes through the Approval_Guard and a
-        denial is recorded, then raised. FEEDBACK and EDIT decide nothing, so they return None."""
+        """Audit record of the decision. Any MCP or non-CLI entry point is refused fail-closed before
+        any checkpoint mutation (BL-26 M1). A Type-1 approval goes through Approval_Guard and a denial
+        is recorded, then raised. CLI FEEDBACK and EDIT decide nothing, so they return None."""
+        if entry_point == "mcp":
+            cred_ref = credential_ref(credential.signature) if credential is not None else ""
+            denied = build_audit_record(
+                outcome="denied",
+                entry_point="mcp",
+                credential_ref=cred_ref,
+                claimed_name=claimed_name,
+                claimed_signoff=claimed_signoff,
+                reason=clean_reason,
+                denial_reason="ENTRY_POINT_FORBIDDEN",
+                now=now,
+            )
+            await self._deny_session_approval(
+                session,
+                checkpoint,
+                checkpoint_data,
+                denied,
+                "ENTRY_POINT_FORBIDDEN",
+                message=(
+                    f"Session checkpoint '{checkpoint.checkpoint_id}' action '{resolved_action.value}' "
+                    "denied: ENTRY_POINT_FORBIDDEN."
+                ),
+            )
+        if entry_point != "cli":
+            raise InvalidInputError(
+                f"Unsupported entry_point '{entry_point}' for session checkpoint resolution.",
+                details={"entry_point": str(entry_point), "checkpoint_id": checkpoint.checkpoint_id},
+            )
         if resolved_action == HITLAction.REJECT:
             return build_audit_record(
                 outcome="rejected", entry_point=entry_point, claimed_name=claimed_name, reason=clean_reason, now=now
@@ -513,20 +543,40 @@ class GovernanceService:
             approver_unavailable=approver_unavailable,
         )
         if not decision.accepted:
-            await self._record_denied_session_approval(
-                session, checkpoint_data, decision.audit, decision.denial_reason or ""
-            )
-            raise HumanApprovalRequiredError(
-                f"Type-1 checkpoint '{checkpoint.checkpoint_id}' approval denied by Approval_Guard: "
-                f"{decision.denial_reason}.",
-                details={
-                    "session_id": session_id,
-                    "checkpoint_id": checkpoint.checkpoint_id,
-                    "denial_reason": decision.denial_reason,
-                    "status": PipelineStatus.HITL_PENDING.value,
-                },
+            denial_code = decision.denial_reason or ""
+            await self._deny_session_approval(
+                session,
+                checkpoint,
+                checkpoint_data,
+                decision.audit,
+                denial_code,
+                message=(
+                    f"Type-1 checkpoint '{checkpoint.checkpoint_id}' approval denied by Approval_Guard: "
+                    f"{decision.denial_reason}."
+                ),
             )
         return decision.audit
+
+    async def _deny_session_approval(
+        self,
+        session: SessionState,
+        checkpoint: HITLCheckpoint,
+        checkpoint_data: dict[str, Any],
+        audit: ApprovalAuditRecord,
+        denial_reason: str,
+        *,
+        message: str,
+    ) -> NoReturn:
+        await self._record_denied_session_approval(session, checkpoint_data, audit, denial_reason)
+        raise HumanApprovalRequiredError(
+            message,
+            details={
+                "session_id": session.session_id,
+                "checkpoint_id": checkpoint.checkpoint_id,
+                "denial_reason": denial_reason,
+                "status": PipelineStatus.HITL_PENDING.value,
+            },
+        )
 
     async def _record_denied_session_approval(
         self,
@@ -569,6 +619,7 @@ class GovernanceService:
         decided_by: str,
         clean_reason: str,
         claimed_name: str,
+        entry_point: EntryPoint,
     ) -> None:
         """Writes the resolution: the shared audit entry for a decision, the feedback history otherwise."""
         if record is not None:
@@ -587,6 +638,7 @@ class GovernanceService:
                 phase=checkpoint.phase,
                 action=resolved_action.value,
                 actor=decided_by,
+                entry_point=entry_point,
                 claimed_name=clean_claimed,
                 reason=clean_reason,
                 feedback=checkpoint.human_feedback,
@@ -599,6 +651,7 @@ class GovernanceService:
             {
                 "checkpoint_id": checkpoint.checkpoint_id,
                 "gate_type": checkpoint.gate_type,
+                "entry_point": entry_point,
                 "reason": clean_reason,
                 "claimed_name": clean_claimed,
             },

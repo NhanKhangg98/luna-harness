@@ -7,6 +7,7 @@ Architectural Layer:
 """
 
 import json
+import logging
 import os
 import re
 import tempfile
@@ -31,10 +32,13 @@ from luna.core.session_migrations import (
     CURRENT_SCHEMA_VERSION,
     SessionMigrationError,
     migrate_session_data,
+    schema_version_of,
 )
 from luna.core.state import SessionState
 
 SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+logger = logging.getLogger(__name__)
 
 
 def _lock_path(path: Path) -> Path:
@@ -94,21 +98,75 @@ def atomic_write_text(path: Path, content: str, *, lock_timeout: float = 10.0) -
         _write_atomic_unlocked(path, content)
 
 
-def _read_disk_snapshot(path: Path) -> dict[str, Any]:
-    """Raw JSON of a session file, `{}` when missing or unreadable."""
-    if not path.is_file():
-        return {}
+def _validate_disk_snapshot(session_id: str, data: dict[str, Any]) -> None:
+    """Rejects corrupt or incompatible JSON objects on disk before `save()` can overwrite them (BL-26 M5)."""
+    stored_id = data.get("session_id")
+    if not isinstance(stored_id, str) or not stored_id.strip():
+        raise _schema_invalid(
+            session_id, "session_id", [{"field": "session_id", "type": "missing_or_invalid"}], "missing session_id"
+        )
+    if "revision" in data:
+        rev = data["revision"]
+        if isinstance(rev, bool) or not isinstance(rev, int) or rev < 0:
+            raise _schema_invalid(
+                session_id,
+                "revision",
+                [{"field": "revision", "type": "int_type"}],
+                f"invalid revision {repr(rev)[:40]}",
+            )
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        version = schema_version_of(data)
+    except SessionMigrationError as err:
+        field = str(err.details.get("field", "schema_version"))
+        raise _schema_invalid(session_id, field, [{"field": field, "type": "migration_failed"}], str(err)) from None
+    if version > CURRENT_SCHEMA_VERSION:
+        raise _schema_invalid(
+            session_id,
+            "schema_version",
+            [{"field": "schema_version", "type": "version_unsupported"}],
+            f"schema_version {version} is newer than this Luna ({CURRENT_SCHEMA_VERSION})",
+        )
+
+
+def _read_disk_snapshot(path: Path, session_id: str) -> dict[str, Any] | None:
+    """Raw JSON dict of an existing session file, or `None` when no file exists yet.
+
+    An existing file that cannot be read as a valid session JSON object raises SessionSchemaInvalidError
+    (BL-26 M5) so a brand-new revision-0 SessionState never silently overwrites a corrupt/newer file.
+    """
+    if path.is_symlink() and not path.exists():
+        raise _schema_invalid(session_id, "$", [{"field": "$", "type": "broken_symlink"}], "broken symlink")
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except UnicodeDecodeError:
+        raise _schema_invalid(session_id, "$", [{"field": "$", "type": "utf8_invalid"}], "not UTF-8 text") from None
+    except OSError as err:
+        raise _schema_invalid(
+            session_id, "$", [{"field": "$", "type": "io_error"}], f"unreadable ({type(err).__name__})"
+        ) from None
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as err:
+        raise _schema_invalid(
+            session_id, "$", [{"field": "$", "type": "json_invalid"}], f"not valid JSON (line {err.lineno})"
+        ) from None
+    if not isinstance(data, dict):
+        raise _schema_invalid(
+            session_id,
+            "$",
+            [{"field": "$", "type": "dict_type"}],
+            f"expected JSON object, got {type(data).__name__}",
+        )
+    _validate_disk_snapshot(session_id, data)
+    return data
 
 
 def _revision_of(snapshot: dict[str, Any]) -> int:
     """`revision` of a session snapshot; 0 when the field is missing (6.4)."""
     value = snapshot.get("revision", 0)
-    return value if isinstance(value, int) else 0
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 def _changed_keys(before: Any, after: Any) -> list[str]:
@@ -195,7 +253,7 @@ class SessionStorage:
         target_path = self._session_file(session.session_id)
         target_path.parent.mkdir(parents=True, exist_ok=True)
         with FileLock(str(_lock_path(target_path)), timeout=10.0):
-            snapshot = _read_disk_snapshot(target_path)
+            snapshot = _read_disk_snapshot(target_path, session.session_id) or {}
             on_disk = _revision_of(snapshot)
             if on_disk != session.revision:
                 raise ConcurrentModificationError(
@@ -290,17 +348,33 @@ class SessionStorage:
             try:
                 content = file.read_text(encoding="utf-8")
                 data = json.loads(content)
-                results.append({
-                    "session_id": data.get("session_id", file.stem),
-                    "title": data.get("title", "Untitled"),
-                    "status": data.get("status", "unknown"),
-                    "current_phase": data.get("current_phase", "b0_intake"),
-                    "updated_at": data.get("updated_at", ""),
-                })
-            except (json.JSONDecodeError, OSError, ValidationError):
+            except (json.JSONDecodeError, UnicodeDecodeError, OSError) as err:
+                logger.warning("Skipping unreadable session file '%s': %s", file.name, type(err).__name__)
                 continue
+            if not isinstance(data, dict):
+                logger.warning(
+                    "Skipping invalid session file '%s': expected JSON object, got %s",
+                    file.name,
+                    type(data).__name__,
+                )
+                continue
+            raw_updated = data.get("updated_at", "")
+            if not isinstance(raw_updated, str):
+                logger.warning(
+                    "Session file '%s' has non-string updated_at (%s); treating as empty for sorting",
+                    file.name,
+                    type(raw_updated).__name__,
+                )
+                raw_updated = ""
+            results.append({
+                "session_id": data.get("session_id") if isinstance(data.get("session_id"), str) else file.stem,
+                "title": data.get("title") if isinstance(data.get("title"), str) else "Untitled",
+                "status": data.get("status") if isinstance(data.get("status"), str) else "unknown",
+                "current_phase": data.get("current_phase") if isinstance(data.get("current_phase"), str) else "b0_intake",
+                "updated_at": raw_updated,
+            })
 
-        results.sort(key=lambda x: x.get("updated_at", ""), reverse=True)
+        results.sort(key=lambda x: x["updated_at"], reverse=True)
         return results
 
     def delete(self, session_id: str) -> bool:
@@ -339,6 +413,8 @@ class SessionStorage:
         try:
             with FileLock(str(lock_path), timeout=10.0), open(events_file, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
+                f.flush()
+                os.fsync(f.fileno())
         except OSError as exc:
             raise EventLogWriteError(
                 f"EVENT_LOG_WRITE_FAILED: could not append to the event log of session '{session_id}': "
