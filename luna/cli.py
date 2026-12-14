@@ -75,7 +75,7 @@ from luna.capability import (
     SecurityScanner,
     validate_capability_id,
 )
-from luna.core.errors import HumanApprovalRequiredError
+from luna.core.errors import HumanApprovalRequiredError, InvalidInputError
 from luna.core.persistence import SessionStorage, create_session_event_bus
 from luna.core.ports.approver import ApproverUnavailableError
 from luna.core.ports.llm import BaseLLMProvider
@@ -1085,6 +1085,14 @@ def run(
         raise typer.Exit(code=exit_code)
 
 
+def _require_hitl_pending(existing: SessionState) -> None:
+    """Fails fast with VALIDATION_ERROR before provider resolution when a session is not awaiting HITL."""
+    if existing.status != PipelineStatus.HITL_PENDING or not existing.pending_checkpoint:
+        raise InvalidInputError(
+            f"Session '{existing.session_id}' is not in HITL_PENDING (current: {existing.status.value})."
+        )
+
+
 @app.command("approve")
 def approve_command(
     session_id: str = typer.Argument(..., help="Session ID đang ở trạng thái HITL_PENDING"),
@@ -1107,6 +1115,8 @@ def approve_command(
     if not existing:
         console.print(f"[red]❌ Không tìm thấy phiên: {session_id}[/red]")
         raise typer.Exit(code=1)
+
+    _require_hitl_pending(existing)
 
     event_bus = create_session_event_bus(storage, session_id)
     event_bus.subscribe(console_event_listener)
@@ -1169,6 +1179,8 @@ def feedback_command(
     if not existing:
         console.print(f"[red]❌ Không tìm thấy phiên: {session_id}[/red]")
         raise typer.Exit(code=1)
+
+    _require_hitl_pending(existing)
 
     event_bus = create_session_event_bus(storage, session_id)
     event_bus.subscribe(console_event_listener)

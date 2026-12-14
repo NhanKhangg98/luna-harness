@@ -510,6 +510,8 @@ def test_bl18_zero_raw_builtin_raises_in_six_target_modules() -> None:
 def test_bl18_cli_commands_and_docs_crash_flow_through_proper_boundaries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.chdir(tmp_path)  # avoid stray `.env` from repo root
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     sessions_dir = tmp_path / "sessions"
     monkeypatch.setenv("LUNA_STORAGE_DIR", str(sessions_dir))
     storage = SessionStorage(sessions_dir)
@@ -526,8 +528,8 @@ def test_bl18_cli_commands_and_docs_crash_flow_through_proper_boundaries(
     assert "VALIDATION_ERROR" in res_app.stdout
     assert "--approval-token" not in res_app.stdout
 
-    # 3. `luna feedback` on non-HITL_PENDING session reports VALIDATION_ERROR via wrap_luna_errors.
-    res_fb = RUNNER.invoke(app, ["feedback", "running-1", "extra note", "--offline-demo"])
+    # 3. `luna feedback` on non-HITL_PENDING session reports VALIDATION_ERROR without needing GEMINI_API_KEY.
+    res_fb = RUNNER.invoke(app, ["feedback", "running-1", "extra note"])
     assert res_fb.exit_code == 1
     assert "VALIDATION_ERROR" in res_fb.stdout
 
