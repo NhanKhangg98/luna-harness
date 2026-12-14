@@ -138,13 +138,39 @@ class GeminiProvider(BaseLLMProvider):
         return config
 
     def _sanitize_error_text(self, text: str, *, max_chars: int | None = None) -> str:
-        """DLP-sanitizes untrusted error text, strips custom api_key, and optionally bounds length."""
-        sanitized = self.dlp.sanitize(text).clean_text
-        if self.api_key:
-            sanitized = sanitized.replace(self.api_key, "[REDACTED_GEMINI_API_KEY]")
+        """Strips custom api_key before DLP-sanitizing untrusted error text, and optionally bounds length."""
+        working = text.replace(self.api_key, "[REDACTED_GEMINI_API_KEY]") if self.api_key else text
+        sanitized = self.dlp.sanitize(working).clean_text
         if max_chars is not None and len(sanitized) > max_chars:
             return f"{sanitized[:max_chars]}...[truncated]"
         return sanitized
+
+    def _extract_candidate_text(self, data: Any, *, require_candidate: bool) -> str:
+        """Extracts non-thought text parts from a Gemini response or raises LLMCallError."""
+        safe_model = self._sanitize_error_text(self.model)
+        if not isinstance(data, dict) or not isinstance(data.get("candidates", []), list):
+            safe_data = self._sanitize_error_text(str(data), max_chars=1000)
+            raise LLMCallError(
+                f"Unexpected Gemini API response structure: {safe_data}",
+                details={"provider": "gemini", "model": safe_model},
+            )
+        candidates = data.get("candidates", [])
+        if not candidates:
+            if require_candidate:
+                raise LLMCallError(
+                    "No candidates returned from Gemini.",
+                    details={"provider": "gemini", "model": safe_model},
+                )
+            return ""
+        try:
+            parts = candidates[0].get("content", {}).get("parts", [])
+            return "".join([part.get("text", "") for part in parts if not part.get("thought")])
+        except (KeyError, IndexError, AttributeError, TypeError) as err:
+            safe_data = self._sanitize_error_text(str(data), max_chars=1000)
+            raise LLMCallError(
+                f"Unexpected Gemini API response structure: {safe_data}",
+                details={"provider": "gemini", "model": safe_model},
+            ) from err
 
     def _safe_http_error(self, err: Exception | None) -> LLMCallError:
         """Sanitizes HTTP errors so API keys or query params can never leak to logs."""
@@ -189,8 +215,10 @@ class GeminiProvider(BaseLLMProvider):
             return delay
         return None
 
-    async def _emit_telemetry(self, data: dict[str, Any], latency_ms: float) -> None:
+    async def _emit_telemetry(self, data: Any, latency_ms: float) -> None:
         """Extracts usageMetadata and emits TELEMETRY_RECORDED (M-04)."""
+        if not isinstance(data, dict):
+            return
         usage = data.get("usageMetadata")
         if not isinstance(usage, dict):
             return
@@ -305,19 +333,7 @@ class GeminiProvider(BaseLLMProvider):
         }
 
         data = await self._post_with_retry(url, payload, timeout=60.0)
-
-        try:
-            candidates = data.get("candidates", [])
-            if not candidates:
-                return ""
-            parts = candidates[0].get("content", {}).get("parts", [])
-            return "".join([part.get("text", "") for part in parts if not part.get("thought")])
-        except (KeyError, IndexError) as err:
-            safe_data = self._sanitize_error_text(str(data), max_chars=1000)
-            raise LLMCallError(
-                f"Unexpected Gemini API response structure: {safe_data}",
-                details={"provider": "gemini", "model": self._sanitize_error_text(self.model)},
-            ) from err
+        return self._extract_candidate_text(data, require_candidate=False)
 
     async def generate_structured(
         self,
@@ -361,17 +377,7 @@ class GeminiProvider(BaseLLMProvider):
         }
 
         data = await self._post_with_retry(url, payload, timeout=90.0)
-
-        candidates = data.get("candidates", [])
-        if not candidates:
-            raise LLMCallError(
-                "No candidates returned from Gemini.",
-                details={"provider": "gemini", "model": self._sanitize_error_text(self.model)},
-            )
-
-        raw_text = "".join(
-            [part.get("text", "") for part in candidates[0].get("content", {}).get("parts", []) if not part.get("thought")]
-        ).strip()
+        raw_text = self._extract_candidate_text(data, require_candidate=True).strip()
 
         raw_text = raw_text.removeprefix("```json")
         raw_text = raw_text.removeprefix("```")

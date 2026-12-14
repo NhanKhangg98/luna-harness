@@ -15,11 +15,16 @@ from luna.core.errors import (
     WatchdogSubprocessError,
     WatchdogTimeoutError,
 )
+from luna.core.ports.approver import ApproverUnavailableError, CredentialInvalidError
 from luna.core.security.dlp import ZeroTrustDLP, sanitize_data
 
 T = TypeVar("T")
 logger = logging.getLogger(__name__)
 _dlp = ZeroTrustDLP()
+_EXTRA_LUNA_ERRORS: tuple[type[LunaError], ...] = (
+    ApproverUnavailableError,
+    CredentialInvalidError,
+)
 
 _KNOWN_BUILTIN_EXCS: dict[str, type[Exception]] = {
     "ValueError": ValueError,
@@ -44,7 +49,7 @@ def _ipc_safe_value(value: Any) -> Any:
 
 
 def _all_luna_error_classes_by_name() -> dict[str, type[LunaError]]:
-    found: dict[str, type[LunaError]] = {}
+    found: dict[str, type[LunaError]] = {cls.__name__: cls for cls in _EXTRA_LUNA_ERRORS}
     stack: list[type[LunaError]] = [LunaError]
     while stack:
         for sub in stack.pop().__subclasses__():
@@ -55,7 +60,7 @@ def _all_luna_error_classes_by_name() -> dict[str, type[LunaError]]:
 
 
 def _reconstruct_subprocess_error(outcome: tuple[Any, ...]) -> Exception:
-    """Rebuilds a child-process exception with DLP sanitization so LunaError IPC never leaks secrets."""
+    """Rebuilds a child-process exception with DLP sanitization so IPC never leaks secrets."""
     if outcome[0] == "luna_err":
         exc_name = str(outcome[1])
         safe_msg = _dlp.sanitize(str(outcome[2])).clean_text
@@ -73,9 +78,10 @@ def _reconstruct_subprocess_error(outcome: tuple[Any, ...]) -> Exception:
                 return InternalError(f"{exc_name}: {safe_msg}", details=safe_details)
         return InternalError(f"{exc_name}: {safe_msg}", details=safe_details)
 
-    exc_name, exc_msg = str(outcome[1]), str(outcome[2])
+    exc_name = str(outcome[1])
+    safe_exc_msg = _dlp.sanitize(str(outcome[2])).clean_text
     exc_cls = _KNOWN_BUILTIN_EXCS.get(exc_name, RuntimeError)
-    return exc_cls(exc_msg if exc_cls is not RuntimeError else f"{exc_name}: {exc_msg}")
+    return exc_cls(safe_exc_msg if exc_cls is not RuntimeError else f"{exc_name}: {safe_exc_msg}")
 
 
 def _subprocess_target_worker(
@@ -89,9 +95,12 @@ def _subprocess_target_worker(
         value = func(*args, **kwargs)
         result_queue.put(("ok", value))
     except LunaError as exc:
-        result_queue.put(("luna_err", type(exc).__name__, exc.message, _ipc_safe_value(exc.details)))
+        safe_msg = _dlp.sanitize(exc.message).clean_text
+        safe_details = sanitize_data(_ipc_safe_value(exc.details), _dlp)
+        result_queue.put(("luna_err", type(exc).__name__, safe_msg, safe_details))
     except BaseException as exc:  # noqa: BLE001 — propagate error metadata cleanly across IPC
-        result_queue.put(("err", type(exc).__name__, str(exc)))
+        safe_msg = _dlp.sanitize(str(exc)).clean_text
+        result_queue.put(("err", type(exc).__name__, safe_msg))
 
 
 class WatchdogTimer:

@@ -20,7 +20,7 @@ from luna.core.ports.llm import BaseLLMProvider
 from luna.core.security.approval_guard import ApprovalGuard
 from luna.core.security.nonce_store import FileNonceStore
 from luna.core.tickets import TicketStorage
-from luna.settings import LunaSettings
+from luna.settings import LunaSettings, approval_state_dir_for_storage
 
 
 def create_session_storage(directory: Path, *, entry_point: str = "cli") -> SessionStorage:
@@ -75,7 +75,7 @@ def build_container(
     else:
         tickets = settings.luna_tickets_dir
     if sessions_dir is not None:
-        nonce_dir = sessions.parent if sessions.name == "sessions" and sessions.parent != Path(".") else sessions / ".approval-state"
+        nonce_dir = approval_state_dir_for_storage(sessions)
     else:
         nonce_dir = settings.approval_state_dir(workspace_root)
     return Container(

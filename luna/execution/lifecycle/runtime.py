@@ -61,7 +61,7 @@ _CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
 # (AUTHOR, AUTHORS, AUTHORED, AUTHORING, AUTHORSHIP, AUTHORIAL, AUTHOR_NAME, authorName...).
 # Splitting camelCase before uppercasing keeps both `authorName` safe and `basicAuth` blocked.
 _AUTH_MARKER_RE = re.compile(
-    r"AUTH(?!OR(?:$|[^A-Z]|S(?:$|[^A-Z])|ED(?:$|[^A-Z])|ING(?:$|[^A-Z])|SHIP|IAL))"
+    r"AUTH(?!OR(?:$|[^A-Z]|(?:S|ED|ING|SHIP|IAL)(?:$|[^A-Z])))"
 )
 _SUBSTRING_ENV_MARKERS: tuple[str, ...] = tuple(m for m in SENSITIVE_ENV_MARKERS if m != "AUTH")
 

@@ -53,6 +53,19 @@ MASKED_WHEN_SET = frozenset({"luna_approval_token"})
 ROLES = ("intake", "reviewer", "planning", "planning_reviewer", "build", "breaker")
 
 
+def approval_state_dir_for_storage(storage: Path) -> Path:
+    """Derives the approval-state directory from a sessions storage path (BL-26 M3/M4).
+
+    Uses `storage.parent` only when `storage` is a dedicated `<root>/sessions` folder not sitting
+    directly under `.` or the OS shared temp directory; otherwise scopes under `storage / '.approval-state'`.
+    """
+    parent = storage.parent
+    tmp_root = Path(tempfile.gettempdir()).resolve()
+    if parent == Path(".") or parent.resolve() == tmp_root or storage.name != "sessions":
+        return storage / ".approval-state"
+    return parent
+
+
 class LunaSettings(BaseSettings):
     """Typed view of the process environment."""
 
@@ -242,19 +255,14 @@ class LunaSettings(BaseSettings):
         """Directory holding local approval state (`used-nonces.json`, `approvers-registry.sha256`).
 
         Anchors under `workspace / '.luna'` when a workspace is given without an explicit
-        `LUNA_STORAGE_DIR` override; otherwise uses `storage_dir.parent` only when `storage_dir` is a
-        dedicated `<root>/sessions` folder not sitting directly under `.` or system tempdir (BL-26 M3/M4).
+        `LUNA_STORAGE_DIR` override; otherwise derives from `luna_storage_dir` via
+        `approval_state_dir_for_storage` (BL-26 M3/M4).
         """
         if workspace is not None and (
             "luna_storage_dir" not in self.model_fields_set or self.luna_storage_dir == DEFAULT_STORAGE_DIR
         ):
             return Path(workspace) / ".luna"
-        storage = self.luna_storage_dir
-        parent = storage.parent
-        tmp_root = Path(tempfile.gettempdir()).resolve()
-        if parent == Path(".") or parent.resolve() == tmp_root or storage.name != "sessions":
-            return storage / ".approval-state"
-        return parent
+        return approval_state_dir_for_storage(self.luna_storage_dir)
 
     def pinned_fingerprints(self) -> frozenset[str]:
         """Key_Fingerprint values pinned in the CI environment (D7). Comma separated."""

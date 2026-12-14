@@ -34,7 +34,10 @@ from luna.core.docsync import (
 )
 from luna.core.errors import LunaError
 from luna.core.events import EventBus, GateEvaluatedEvent
+from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.watchdog import WatchdogTimer
+
+_dlp = ZeroTrustDLP()
 
 docs_app = typer.Typer(
     help="📄 Doc-Sync: Kiểm chứng docs-vs-code tất định & xuất manifest công khai (CR-001).",
@@ -118,10 +121,11 @@ def _emit(model: BaseModel) -> None:
 
 
 def _print_error(kind: str, detail: str, *, json_output: bool) -> None:
+    safe_detail = _dlp.sanitize(detail).clean_text
     if json_output:
-        _emit(DocsErrorOutput(status="error", error_kind=kind, detail=detail, drifts=[]))
+        _emit(DocsErrorOutput(status="error", error_kind=kind, detail=safe_detail, drifts=[]))
     else:
-        console.print(f"[bold red]🛑 Lỗi Doc-Sync [{kind}]:[/bold red] {detail}")
+        console.print(f"[bold red]🛑 Lỗi Doc-Sync [{kind}]:[/bold red] {safe_detail}")
 
 
 def _print_drifts_table(drifts: list[dict[str, Any]]) -> None:

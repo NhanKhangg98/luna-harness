@@ -68,7 +68,7 @@ class AntigravityNativeProvider(BaseLLMProvider):
                         return data
                     if isinstance(data, dict) and "response" in data:
                         return str(data["response"])
-                except (json.JSONDecodeError, OSError) as err:
+                except (json.JSONDecodeError, UnicodeDecodeError, OSError) as err:
                     safe_err = _dlp.sanitize(str(err)).clean_text
                     raise LLMCallError(
                         f"Failed to read Antigravity bridge file {safe_bridge}: {safe_err}",
@@ -115,7 +115,7 @@ class AntigravityNativeProvider(BaseLLMProvider):
                     content = self.bridge_file.read_text(encoding="utf-8")
                     data = json.loads(content)
                     return schema.model_validate(data)
-                except OSError as err:
+                except (OSError, UnicodeDecodeError) as err:
                     safe_err = _dlp.sanitize(str(err)).clean_text
                     raise LLMCallError(
                         f"Failed to read Antigravity bridge file {safe_bridge}: {safe_err}",

@@ -15,6 +15,7 @@ Addresses Pain Points: A-01 (no approval path around the guard), O-05 (one behav
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, ClassVar, NoReturn
@@ -56,6 +57,8 @@ from luna.core.tickets import (
     TicketStorage,
     TicketType,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -434,17 +437,6 @@ class GovernanceService:
             entry_point=entry_point,
         )
 
-        await self.event_bus.publish(
-            HITLResolvedEvent(
-                session_id=session_id,
-                checkpoint_id=checkpoint.checkpoint_id,
-                action=resolved_action.value,
-                actor=decided_by,
-                reason=clean_reason,
-                feedback_text=checkpoint.human_feedback,
-            )
-        )
-
         if resolved_action == HITLAction.REJECT:
             session.status = PipelineStatus.CANCELLED
             session.pending_checkpoint = checkpoint
@@ -459,14 +451,34 @@ class GovernanceService:
                     session.revision == rev_before
                     and record is not None
                     and record.channel in VERIFIED_CHANNELS
-                    and credential is not None
-                    and self.approval_guard is not None
                 ):
-                    self.approval_guard.nonce_store.release(credential.payload.nonce)
+                    self._safe_release_nonce(credential)
                 raise
         else:  # FEEDBACK, EDIT
             self._apply_feedback(session, checkpoint, claimed_name)
+
+        await self.event_bus.publish(
+            HITLResolvedEvent(
+                session_id=session_id,
+                checkpoint_id=checkpoint.checkpoint_id,
+                action=resolved_action.value,
+                actor=decided_by,
+                reason=clean_reason,
+                feedback_text=checkpoint.human_feedback,
+            )
+        )
         return ResolvedCheckpoint(session=session, action=resolved_action)
+
+    def _safe_release_nonce(self, credential: ApprovalCredential | None) -> None:
+        if credential is None or self.approval_guard is None:
+            return
+        try:
+            self.approval_guard.nonce_store.release(credential.payload.nonce)
+        except Exception as release_err:  # noqa: BLE001 — rollback must never mask the primary save error
+            logger.warning(
+                "Could not release consumed approval nonce after failed session save (%s).",
+                type(release_err).__name__,
+            )
 
     def _load_pending_session(self, session_id: str) -> tuple[SessionState, dict[str, Any]]:
         """The session and a copy of its pending checkpoint; refuses a session that is not HITL_PENDING."""

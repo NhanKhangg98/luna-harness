@@ -56,6 +56,13 @@ MIN_PASSPHRASE_LENGTH = 12
 DEFAULT_INTERACTIVE_TTL_SECONDS = 300
 
 logger = logging.getLogger(__name__)
+_REQUIRED_REGISTRY_FIELDS = ("label", "algorithm", "public_key", "fingerprint")
+
+
+def _is_valid_registry_entry(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    return all(isinstance(item.get(k), str) and bool(item.get(k, "").strip()) for k in _REQUIRED_REGISTRY_FIELDS)
 
 
 class SecretReader(Protocol):
@@ -109,7 +116,7 @@ class SigningKeyApprover(Approver):
         )
         if registry_digest_file is not None:
             self.registry_digest_file = Path(registry_digest_file)
-        elif approvers_file is not None and settings is None:
+        elif approvers_file is not None:
             self.registry_digest_file = self.approvers_file.parent / ".luna" / "approvers-registry.sha256"
         else:
             self.registry_digest_file = (
@@ -215,11 +222,16 @@ class SigningKeyApprover(Approver):
         if not isinstance(approvers, list):
             logger.warning("Approver registry '%s' has non-list 'approvers' field (%s).", self.approvers_file, type(approvers).__name__)
             return [], True
-        entries = [a for a in approvers if isinstance(a, dict)]
+        entries = [a for a in approvers if _is_valid_registry_entry(a)]
         malformed = len(entries) != len(approvers)
         if malformed:
-            logger.warning("Approver registry '%s' contains malformed non-object entries.", self.approvers_file)
+            logger.warning("Approver registry '%s' contains malformed entries.", self.approvers_file)
         return entries, malformed
+
+    def registry_is_malformed(self) -> bool:
+        """True when `approvers_file` exists but is unreadable or contains invalid entries."""
+        _, malformed = self._read_registry_checked()
+        return malformed
 
     def _read_registry(self) -> list[dict[str, Any]]:
         entries, _ = self._read_registry_checked()
@@ -261,6 +273,12 @@ class SigningKeyApprover(Approver):
                     "Approver registry digest file '%s' is unreadable (%s).",
                     self.registry_digest_file,
                     type(err).__name__,
+                )
+                return True, "", current
+            if not previous:
+                logger.warning(
+                    "Approver registry digest file '%s' is empty.",
+                    self.registry_digest_file,
                 )
                 return True, "", current
         if previous and previous != current:

@@ -105,6 +105,13 @@ def _validate_disk_snapshot(session_id: str, data: dict[str, Any]) -> None:
         raise _schema_invalid(
             session_id, "session_id", [{"field": "session_id", "type": "missing_or_invalid"}], "missing session_id"
         )
+    if stored_id != session_id:
+        raise _schema_invalid(
+            session_id,
+            "session_id",
+            [{"field": "session_id", "type": "id_mismatch"}],
+            f"mismatched session_id '{stored_id}'",
+        )
     if "revision" in data:
         rev = data["revision"]
         if isinstance(rev, bool) or not isinstance(rev, int) or rev < 0:

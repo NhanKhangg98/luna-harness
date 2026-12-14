@@ -129,6 +129,35 @@ def approver_register(
     typer.echo(f"Key_Fingerprint: {entry['fingerprint']}")
 
 
+def _approver_show_warnings(
+    entries: list[dict[str, Any]],
+    pinned: list[str],
+    *,
+    approver_file_name: str,
+    changed: bool,
+    malformed: bool,
+) -> list[str]:
+    warnings: list[str] = []
+    if entries and not pinned:
+        warnings.append(
+            f"Chưa ghim {FINGERPRINT_PIN_VAR}: mọi khoá có trong {approver_file_name} đều được chấp nhận."
+        )
+    elif entries and pinned and not (set(pinned) & {e["fingerprint"] for e in entries}):
+        warnings.append(
+            f"{FINGERPRINT_PIN_VAR} không khớp bất kỳ khoá nào trong {approver_file_name}: "
+            "mọi lệnh duyệt Type-1 sẽ bị từ chối."
+        )
+    if malformed:
+        warnings.append(
+            f"Tệp {approver_file_name} có định dạng hỏng hoặc mục không hợp lệ — kiểm tra lại danh sách khoá."
+        )
+    if changed:
+        warnings.append(
+            f"Tệp {approver_file_name} đã thay đổi so với lần ghi nhận gần nhất — kiểm tra lại danh sách khoá."
+        )
+    return warnings
+
+
 @approver_app.command("show")
 def approver_show(
     json_output: bool = typer.Option(False, "--json", help="Xuất JSON có cấu trúc cho CI/Agent"),
@@ -143,20 +172,14 @@ def approver_show(
         if hasattr(approver, "check_registry_changed")
         else (False, "", "")
     )
-    warnings: list[str] = []
-    if entries and not pinned:
-        warnings.append(
-            f"Chưa ghim {FINGERPRINT_PIN_VAR}: mọi khoá có trong {approver.approvers_file.name} đều được chấp nhận."
-        )
-    elif entries and pinned and not (set(pinned) & {e["fingerprint"] for e in entries}):
-        warnings.append(
-            f"{FINGERPRINT_PIN_VAR} không khớp bất kỳ khoá nào trong {approver.approvers_file.name}: "
-            "mọi lệnh duyệt Type-1 sẽ bị từ chối."
-        )
-    if changed:
-        warnings.append(
-            f"Tệp {approver.approvers_file.name} đã thay đổi so với lần ghi nhận gần nhất — kiểm tra lại danh sách khoá."
-        )
+    malformed = bool(approver.registry_is_malformed()) if hasattr(approver, "registry_is_malformed") else False
+    warnings = _approver_show_warnings(
+        entries,
+        pinned,
+        approver_file_name=approver.approvers_file.name,
+        changed=changed,
+        malformed=malformed,
+    )
     if json_output:
         output = ApproverShowOutput(
             ok=True,

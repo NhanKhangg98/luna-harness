@@ -352,6 +352,8 @@ def _print_approver_status(settings: LunaSettings) -> None:
     changed = False
     if callable(check_fn):
         changed, _, _ = check_fn(record_if_missing=False)
+    malformed_fn = getattr(approver, "registry_is_malformed", None)
+    malformed = bool(malformed_fn()) if callable(malformed_fn) else False
     approver_file_name = getattr(getattr(approver, "approvers_file", None), "name", "luna-approvers.json")
     if not entries:
         console.print("  ⚠️ [yellow]Khoá người duyệt Type-1:[/yellow] chưa có khoá nào được đăng ký (`luna approver keygen`).")
@@ -372,6 +374,11 @@ def _print_approver_status(settings: LunaSettings) -> None:
         console.print(
             f"  ⚠️ [yellow]Khoá người duyệt Type-1:[/yellow] {len(entries)} khoá đã đăng ký nhưng chưa ghim {FINGERPRINT_PIN_VAR} "
             f"(mọi khoá trong {approver_file_name} đều được chấp nhận).",
+            soft_wrap=True,
+        )
+    if malformed:
+        console.print(
+            f"  ⚠️ [yellow]Cảnh báo danh sách người duyệt:[/yellow] {approver_file_name} có định dạng hỏng hoặc mục không hợp lệ.",
             soft_wrap=True,
         )
     if changed:

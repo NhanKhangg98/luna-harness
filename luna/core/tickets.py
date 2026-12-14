@@ -782,7 +782,13 @@ class TicketManager:
             self.storage.save(cr)
         except Exception:
             if consumed and credential is not None and self.approval_guard is not None:
-                self.approval_guard.nonce_store.release(credential.payload.nonce)
+                try:
+                    self.approval_guard.nonce_store.release(credential.payload.nonce)
+                except Exception as release_err:  # noqa: BLE001 — rollback must never mask the primary save error
+                    logger.warning(
+                        "Could not release consumed approval nonce after failed ticket save (%s).",
+                        type(release_err).__name__,
+                    )
             raise
 
     def check_door_floor(self, ticket_id: str) -> None:
@@ -1151,14 +1157,7 @@ class TicketManager:
         # Save CR first so a CONCURRENT_MODIFICATION on the ticket never leaves the session mutated.
         self.storage.save(cr)
 
-        if linked_session is not None and self.session_storage is not None:
-            linked_session.spec_version = cr.spec_version
-            linked_session.log_action(
-                actor,
-                "CR_APPLIED",
-                {"ticket_id": cr.ticket_id, "spec_version": cr.spec_version, "affected_task_ids": cr.affected_task_ids},
-            )
-            self.session_storage.save(linked_session)
+        self._sync_applied_cr_to_session(cr, linked_session, actor=actor)
         self._emit(
             EventType.TICKET_TRANSITIONED,
             cr,
@@ -1170,6 +1169,36 @@ class TicketManager:
             },
         )
         return cr
+
+    def _sync_applied_cr_to_session(
+        self,
+        cr: ChangeRequest,
+        linked_session: Any,
+        *,
+        actor: str,
+        max_retries: int = 2,
+    ) -> None:
+        """Updates the linked session's `spec_version` after CR persistence, retrying on revision conflict."""
+        if linked_session is None or self.session_storage is None or not cr.session_id:
+            return
+        current = linked_session
+        for attempt in range(max_retries + 1):
+            current.spec_version = cr.spec_version
+            current.log_action(
+                actor,
+                "CR_APPLIED",
+                {"ticket_id": cr.ticket_id, "spec_version": cr.spec_version, "affected_task_ids": cr.affected_task_ids},
+            )
+            try:
+                self.session_storage.save(current)
+                return
+            except ConcurrentModificationError:
+                if attempt >= max_retries:
+                    raise
+                reloaded = self.session_storage.get(cr.session_id)
+                if reloaded is None:
+                    return
+                current = reloaded
 
     # --- Bug Ticket (BUG-xxx) Lifecycle ---
 
