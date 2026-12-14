@@ -74,14 +74,23 @@ def _denial_case(code: str, approver: HmacFakeApprover, make_request: Callable[.
         req = make_request(content_sha256="b" * 64)
     elif code == "CREDENTIAL_EXPIRED":
         now = FIXED_NOW + timedelta(seconds=TTL + 1)
+    elif code == "CREDENTIAL_TTL_EXCEEDED":
+        cred = _cred(
+            approver,
+            req,
+            expires_at=(FIXED_NOW + timedelta(hours=168, seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
     elif code == "FINGERPRINT_PIN_MISMATCH":
         guard = ApprovalGuard(approver, pinned_fingerprints=frozenset({OTHER_FINGERPRINT}))
+    elif code == "CREDENTIAL_REPLAYED":
+        assert guard.authorize(req, good, entry_point="cli", now=now).accepted is True
     return guard, req, cred, entry, now
 
 
 @pytest.mark.parametrize("code", DENIAL_REASONS)
 def test_denial_matrix(code: str, fake_approver: HmacFakeApprover, make_request: Callable[..., ApprovalRequest]) -> None:
-    assert len(DENIAL_REASONS) == 10
+    # cũ -> mới (BL-26 M3): thêm CREDENTIAL_TTL_EXCEEDED và CREDENTIAL_REPLAYED (10 -> 12).
+    assert len(DENIAL_REASONS) == 12
     guard, req, cred, entry, now = _denial_case(code, fake_approver, make_request)
     decision = guard.authorize(req, cred, entry_point=entry, now=now)  # type: ignore[arg-type]
     assert decision.accepted is False

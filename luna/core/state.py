@@ -32,9 +32,10 @@ class PipelineStatus(str, Enum):
 
 
 class SessionTrustLevel(str, Enum):
-    """Distinguishes unverified AI self-evaluation from human or blind-reviewed gates (CR-002)."""
+    """Distinguishes unverified AI self-evaluation from CLI-confirmed, signed human, or blind-reviewed gates (CR-002, N1)."""
     UNVERIFIED = "unverified"
     SELF_EVALUATED = "self_evaluated"
+    CLI_APPROVED_UNVERIFIED = "cli_approved_unverified"
     HUMAN_VERIFIED = "human_verified"
     BLIND_REVIEWED = "blind_reviewed"
 

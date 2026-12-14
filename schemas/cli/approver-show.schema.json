@@ -41,6 +41,35 @@
           "const": true,
           "title": "Ok",
           "type": "boolean"
+        },
+        "pinned": {
+          "default": false,
+          "title": "Pinned",
+          "type": "boolean"
+        },
+        "pinned_fingerprints": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Pinned Fingerprints",
+          "type": "array"
+        },
+        "registry_changed": {
+          "default": false,
+          "title": "Registry Changed",
+          "type": "boolean"
+        },
+        "registry_sha256": {
+          "default": "",
+          "title": "Registry Sha256",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
         }
       },
       "required": [

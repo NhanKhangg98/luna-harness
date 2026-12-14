@@ -15,9 +15,10 @@ Addresses Pain Points: A-01 (no approval path around the guard), O-05 (one behav
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NoReturn
 
 from luna.application.parsing import parse_enum, parse_optional_enum
 from luna.core.errors import (
@@ -26,11 +27,12 @@ from luna.core.errors import (
     LinkedSessionNotFoundError,
     NotFoundError,
 )
-from luna.core.events import BaseEvent, EventBus, EventType, HITLResolvedEvent
+from luna.core.events import UNKNOWN_ACTOR, BaseEvent, EventBus, EventType, HITLResolvedEvent
 from luna.core.persistence import SessionStorage
-from luna.core.ports.approver import ApprovalCredential
+from luna.core.ports.approver import ApprovalCredential, credential_ref
 from luna.core.rework import HITLAction, HITLCheckpoint
 from luna.core.security.approval_audit import (
+    VERIFIED_CHANNELS,
     ApprovalAuditRecord,
     CredentialSource,
     EntryPoint,
@@ -55,6 +57,8 @@ from luna.core.tickets import (
     TicketStorage,
     TicketType,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -413,7 +417,7 @@ class GovernanceService:
             now=now,
         )
 
-        decided_by = record.identity if record is not None else "unknown"
+        decided_by = record.identity if record is not None else UNKNOWN_ACTOR
         checkpoint.pending = False
         checkpoint.resolved_action = resolved_action
         checkpoint.resolved_by = decided_by
@@ -430,7 +434,28 @@ class GovernanceService:
             decided_by=decided_by,
             clean_reason=clean_reason,
             claimed_name=claimed_name,
+            entry_point=entry_point,
         )
+
+        if resolved_action == HITLAction.REJECT:
+            session.status = PipelineStatus.CANCELLED
+            session.pending_checkpoint = checkpoint
+            self.session_storage.save(session)
+        elif resolved_action == HITLAction.APPROVE:
+            rev_before = session.revision
+            try:
+                self._apply_approval(session, checkpoint, record)
+            except Exception:
+                # Only release the consumed nonce if the session file write itself did not commit.
+                if (
+                    session.revision == rev_before
+                    and record is not None
+                    and record.channel in VERIFIED_CHANNELS
+                ):
+                    self._safe_release_nonce(credential)
+                raise
+        else:  # FEEDBACK, EDIT
+            self._apply_feedback(session, checkpoint, claimed_name)
 
         await self.event_bus.publish(
             HITLResolvedEvent(
@@ -442,16 +467,18 @@ class GovernanceService:
                 feedback_text=checkpoint.human_feedback,
             )
         )
-
-        if resolved_action == HITLAction.REJECT:
-            session.status = PipelineStatus.CANCELLED
-            session.pending_checkpoint = checkpoint
-            self.session_storage.save(session)
-        elif resolved_action == HITLAction.APPROVE:
-            self._apply_approval(session, checkpoint)
-        else:  # FEEDBACK, EDIT
-            self._apply_feedback(session, checkpoint, claimed_name)
         return ResolvedCheckpoint(session=session, action=resolved_action)
+
+    def _safe_release_nonce(self, credential: ApprovalCredential | None) -> None:
+        if credential is None or self.approval_guard is None:
+            return
+        try:
+            self.approval_guard.nonce_store.release(credential.payload.nonce)
+        except Exception as release_err:  # noqa: BLE001 — rollback must never mask the primary save error
+            logger.warning(
+                "Could not release consumed approval nonce after failed session save (%s).",
+                type(release_err).__name__,
+            )
 
     def _load_pending_session(self, session_id: str) -> tuple[SessionState, dict[str, Any]]:
         """The session and a copy of its pending checkpoint; refuses a session that is not HITL_PENDING."""
@@ -483,8 +510,37 @@ class GovernanceService:
         approver_unavailable: bool,
         now: datetime | None,
     ) -> ApprovalAuditRecord | None:
-        """Audit record of the decision. A Type-1 approval goes through the Approval_Guard and a
-        denial is recorded, then raised. FEEDBACK and EDIT decide nothing, so they return None."""
+        """Audit record of the decision. Any MCP or non-CLI entry point is refused fail-closed before
+        any checkpoint mutation (BL-26 M1). A Type-1 approval goes through Approval_Guard and a denial
+        is recorded, then raised. CLI FEEDBACK and EDIT decide nothing, so they return None."""
+        if entry_point == "mcp":
+            cred_ref = credential_ref(credential.signature) if credential is not None else ""
+            denied = build_audit_record(
+                outcome="denied",
+                entry_point="mcp",
+                credential_ref=cred_ref,
+                claimed_name=claimed_name,
+                claimed_signoff=claimed_signoff,
+                reason=clean_reason,
+                denial_reason="ENTRY_POINT_FORBIDDEN",
+                now=now,
+            )
+            await self._deny_session_approval(
+                session,
+                checkpoint,
+                checkpoint_data,
+                denied,
+                "ENTRY_POINT_FORBIDDEN",
+                message=(
+                    f"Session checkpoint '{checkpoint.checkpoint_id}' action '{resolved_action.value}' "
+                    "denied: ENTRY_POINT_FORBIDDEN."
+                ),
+            )
+        if entry_point != "cli":
+            raise InvalidInputError(
+                f"Unsupported entry_point '{entry_point}' for session checkpoint resolution.",
+                details={"entry_point": str(entry_point), "checkpoint_id": checkpoint.checkpoint_id},
+            )
         if resolved_action == HITLAction.REJECT:
             return build_audit_record(
                 outcome="rejected", entry_point=entry_point, claimed_name=claimed_name, reason=clean_reason, now=now
@@ -513,20 +569,40 @@ class GovernanceService:
             approver_unavailable=approver_unavailable,
         )
         if not decision.accepted:
-            await self._record_denied_session_approval(
-                session, checkpoint_data, decision.audit, decision.denial_reason or ""
-            )
-            raise HumanApprovalRequiredError(
-                f"Type-1 checkpoint '{checkpoint.checkpoint_id}' approval denied by Approval_Guard: "
-                f"{decision.denial_reason}.",
-                details={
-                    "session_id": session_id,
-                    "checkpoint_id": checkpoint.checkpoint_id,
-                    "denial_reason": decision.denial_reason,
-                    "status": PipelineStatus.HITL_PENDING.value,
-                },
+            denial_code = decision.denial_reason or ""
+            await self._deny_session_approval(
+                session,
+                checkpoint,
+                checkpoint_data,
+                decision.audit,
+                denial_code,
+                message=(
+                    f"Type-1 checkpoint '{checkpoint.checkpoint_id}' approval denied by Approval_Guard: "
+                    f"{decision.denial_reason}."
+                ),
             )
         return decision.audit
+
+    async def _deny_session_approval(
+        self,
+        session: SessionState,
+        checkpoint: HITLCheckpoint,
+        checkpoint_data: dict[str, Any],
+        audit: ApprovalAuditRecord,
+        denial_reason: str,
+        *,
+        message: str,
+    ) -> NoReturn:
+        await self._record_denied_session_approval(session, checkpoint_data, audit, denial_reason)
+        raise HumanApprovalRequiredError(
+            message,
+            details={
+                "session_id": session.session_id,
+                "checkpoint_id": checkpoint.checkpoint_id,
+                "denial_reason": denial_reason,
+                "status": PipelineStatus.HITL_PENDING.value,
+            },
+        )
 
     async def _record_denied_session_approval(
         self,
@@ -569,6 +645,7 @@ class GovernanceService:
         decided_by: str,
         clean_reason: str,
         claimed_name: str,
+        entry_point: EntryPoint,
     ) -> None:
         """Writes the resolution: the shared audit entry for a decision, the feedback history otherwise."""
         if record is not None:
@@ -587,6 +664,7 @@ class GovernanceService:
                 phase=checkpoint.phase,
                 action=resolved_action.value,
                 actor=decided_by,
+                entry_point=entry_point,
                 claimed_name=clean_claimed,
                 reason=clean_reason,
                 feedback=checkpoint.human_feedback,
@@ -599,23 +677,43 @@ class GovernanceService:
             {
                 "checkpoint_id": checkpoint.checkpoint_id,
                 "gate_type": checkpoint.gate_type,
+                "entry_point": entry_point,
                 "reason": clean_reason,
                 "claimed_name": clean_claimed,
             },
         )
 
-    def _apply_approval(self, session: SessionState, checkpoint: HITLCheckpoint) -> None:
-        """An approved checkpoint closes its phase and the session runs again."""
+    def _apply_approval(
+        self, session: SessionState, checkpoint: HITLCheckpoint, record: ApprovalAuditRecord | None = None
+    ) -> None:
+        """An approved checkpoint closes its phase and the session runs again.
+
+        N1 (Owner 3A): only a signature-verified approval (`VERIFIED_CHANNELS` + verified outcome)
+        elevates a session to `HUMAN_VERIFIED`; intake checkpoints are non-Type-1 CLI confirmations
+        so they record `CLI_APPROVED_UNVERIFIED` and never flip `Readiness_Gate_6Dim.verified` to True.
+        """
+        approver_verified = (
+            record is not None
+            and record.outcome == "approved"
+            and record.identity_verification == "verified"
+            and record.channel in VERIFIED_CHANNELS
+        )
+        already_verified = session.trust_level in (
+            SessionTrustLevel.BLIND_REVIEWED,
+            SessionTrustLevel.HUMAN_VERIFIED,
+        )
         if checkpoint.gate_type in ("intake_gate", "intake_self_evaluated"):
-            if session.trust_level != SessionTrustLevel.BLIND_REVIEWED:
-                session.trust_level = SessionTrustLevel.HUMAN_VERIFIED
+            if not already_verified:
+                session.trust_level = SessionTrustLevel.CLI_APPROVED_UNVERIFIED
             readiness = session.gate_results.get("Readiness_Gate_6Dim")
-            if readiness is not None:
-                readiness.trust_level = session.trust_level.value
-                readiness.verified = True
+            if readiness is not None and not readiness.verified:
+                readiness.trust_level = SessionTrustLevel.CLI_APPROVED_UNVERIFIED.value
+                readiness.verified = False
             session.mark_phase_completed(PhaseName.INTAKE)
         elif checkpoint.gate_type in ("type1_door", "dependency_audit", "planning_gate"):
             session.artifacts.type1_door_approved = True
+            if approver_verified and not already_verified:
+                session.trust_level = SessionTrustLevel.HUMAN_VERIFIED
             session.mark_phase_completed(PhaseName.PLANNING)
         session.pending_checkpoint = None
         session.status = PipelineStatus.RUNNING

@@ -22,7 +22,7 @@ from luna.core.errors import (
     TaskNotFoundError,
     require_dependency,
 )
-from luna.core.events import BaseEvent, EventBus, EventType
+from luna.core.events import UNKNOWN_ACTOR, BaseEvent, EventBus, EventType
 from luna.core.persistence import SessionStorage
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.session_models import JsonObject, TaskExecutionRecord, TaskStatus
@@ -142,7 +142,7 @@ class TaskTracker:
         session_id: str,
         *,
         overwrite: bool = False,
-        actor: str = "Lead",
+        actor: str = UNKNOWN_ACTOR,
     ) -> list[TaskExecutionRecord]:
         """Initializes tracked tasks from session.artifacts['planning_spec']['tasks_breakdown']."""
         session = self._load_session(session_id)
@@ -220,7 +220,7 @@ class TaskTracker:
         *,
         dependencies: list[str] | None = None,
         acceptance_criteria: list[str] | None = None,
-        actor: str = "Lead",
+        actor: str = UNKNOWN_ACTOR,
     ) -> TaskExecutionRecord:
         """Adds a single tracked task to a session and validates the DAG."""
         session = self._load_session(session_id)

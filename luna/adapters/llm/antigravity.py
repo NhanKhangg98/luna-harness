@@ -10,18 +10,21 @@ from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from luna.core.errors import LLMCallError
 from luna.core.ports.llm import BaseLLMProvider
+from luna.core.security.dlp import ZeroTrustDLP
 from luna.settings import LunaSettings
 from luna.settings_context import current as current_settings
 
 T = TypeVar("T", bound=BaseModel)
+_dlp = ZeroTrustDLP()
 
 
 class AntigravityNativeProvider(BaseLLMProvider):
     """Native Provider bridging Luna with Antigravity's active AI session.
 
     Security & Integrity Invariant (Fail-Closed — C1 & C2):
-    - By default (`allow_demo_fallback=False`), raises a clear RuntimeError if neither
+    - By default (`allow_demo_fallback=False`), raises `LLMCallError` (a `RuntimeError`) if neither
       `.luna/bridge.json` nor `LUNA_NATIVE_*` env payload is supplied.
     - Never silently fabricates fake VietQR specs or benchmark keyword-cheating answers.
     - Synthetic demo fixtures are ONLY returned when `allow_demo_fallback=True` (CLI `--offline-demo`),
@@ -56,6 +59,7 @@ class AntigravityNativeProvider(BaseLLMProvider):
     ) -> str:
         """Synchronously reads generation from native environment or bridge."""
         if not self.allow_demo_fallback:
+            safe_bridge = _dlp.sanitize(str(self.bridge_file)).clean_text
             if self.bridge_file.is_file():
                 try:
                     content = self.bridge_file.read_text(encoding="utf-8")
@@ -64,17 +68,22 @@ class AntigravityNativeProvider(BaseLLMProvider):
                         return data
                     if isinstance(data, dict) and "response" in data:
                         return str(data["response"])
-                except (json.JSONDecodeError, OSError) as err:
-                    raise RuntimeError(f"Failed to read Antigravity bridge file {self.bridge_file}: {err}") from err
+                except (json.JSONDecodeError, UnicodeDecodeError, OSError) as err:
+                    safe_err = _dlp.sanitize(str(err)).clean_text
+                    raise LLMCallError(
+                        f"Failed to read Antigravity bridge file {safe_bridge}: {safe_err}",
+                        details={"provider": "antigravity", "reason": "BRIDGE_READ_FAILED"},
+                    ) from err
 
             env_payload = self._env().luna_native_response
             if env_payload:
                 return env_payload
 
-            raise RuntimeError(
+            raise LLMCallError(
                 "AntigravityNativeProvider (fail-closed): no data found from the bridge "
-                f"({self.bridge_file}) or the LUNA_NATIVE_RESPONSE variable.\n"
-                "Set GEMINI_API_KEY, provide a real bridge file, or pass --offline-demo for a trial run."
+                f"({safe_bridge}) or the LUNA_NATIVE_RESPONSE variable.\n"
+                "Set GEMINI_API_KEY, provide a real bridge file, or pass --offline-demo for a trial run.",
+                details={"provider": "antigravity", "reason": "BRIDGE_UNAVAILABLE"},
             )
 
         return (
@@ -100,13 +109,24 @@ class AntigravityNativeProvider(BaseLLMProvider):
     ) -> T:
         """Resolves structured output from the Antigravity session or bridge (fail-closed by default)."""
         if not self.allow_demo_fallback:
+            safe_bridge = _dlp.sanitize(str(self.bridge_file)).clean_text
             if self.bridge_file.is_file():
                 try:
                     content = self.bridge_file.read_text(encoding="utf-8")
                     data = json.loads(content)
                     return schema.model_validate(data)
+                except (OSError, UnicodeDecodeError) as err:
+                    safe_err = _dlp.sanitize(str(err)).clean_text
+                    raise LLMCallError(
+                        f"Failed to read Antigravity bridge file {safe_bridge}: {safe_err}",
+                        details={"provider": "antigravity", "schema": schema.__name__, "reason": "BRIDGE_READ_FAILED"},
+                    ) from err
                 except (ValidationError, json.JSONDecodeError) as err:
-                    raise RuntimeError(f"Failed to validate Antigravity bridge payload against {schema.__name__}: {err}") from err
+                    safe_err = _dlp.sanitize(str(err)).clean_text
+                    raise LLMCallError(
+                        f"Failed to validate Antigravity bridge payload against {schema.__name__}: {safe_err}",
+                        details={"provider": "antigravity", "schema": schema.__name__, "reason": "SCHEMA_MISMATCH"},
+                    ) from err
 
             env_payload = self._env().luna_native_payload
             if env_payload:
@@ -114,12 +134,17 @@ class AntigravityNativeProvider(BaseLLMProvider):
                     data = json.loads(env_payload)
                     return schema.model_validate(data)
                 except (ValidationError, json.JSONDecodeError) as err:
-                    raise RuntimeError(f"Failed to parse LUNA_NATIVE_PAYLOAD against {schema.__name__}: {err}") from err
+                    safe_err = _dlp.sanitize(str(err)).clean_text
+                    raise LLMCallError(
+                        f"Failed to parse LUNA_NATIVE_PAYLOAD against {schema.__name__}: {safe_err}",
+                        details={"provider": "antigravity", "schema": schema.__name__, "reason": "SCHEMA_MISMATCH"},
+                    ) from err
 
-            raise RuntimeError(
+            raise LLMCallError(
                 f"AntigravityNativeProvider (fail-closed): no payload for schema {schema.__name__}.\n"
-                f"Fake data is never returned automatically. Provide GEMINI_API_KEY, {self.bridge_file}, "
-                "LUNA_NATIVE_PAYLOAD, or run explicitly with --offline-demo."
+                f"Fake data is never returned automatically. Provide GEMINI_API_KEY, {safe_bridge}, "
+                "LUNA_NATIVE_PAYLOAD, or run explicitly with --offline-demo.",
+                details={"provider": "antigravity", "schema": schema.__name__, "reason": "BRIDGE_UNAVAILABLE"},
             )
 
         # The sample payload is chosen by schema class NAME so this adapter imports nothing from
@@ -187,6 +212,7 @@ class AntigravityNativeProvider(BaseLLMProvider):
                 }
             )
 
-        raise RuntimeError(
-            f"AntigravityNativeProvider: no demo fixture found for schema {schema.__name__}."
+        raise LLMCallError(
+            f"AntigravityNativeProvider: no demo fixture found for schema {schema.__name__}.",
+            details={"provider": "antigravity", "schema": schema.__name__, "reason": "NO_DEMO_FIXTURE"},
         )

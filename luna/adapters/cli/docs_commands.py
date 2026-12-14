@@ -32,8 +32,12 @@ from luna.core.docsync import (
     run_sync,
     write_manifest,
 )
+from luna.core.errors import LunaError
 from luna.core.events import EventBus, GateEvaluatedEvent
-from luna.core.watchdog import WatchdogTimeoutError, WatchdogTimer
+from luna.core.security.dlp import ZeroTrustDLP
+from luna.core.watchdog import WatchdogTimer
+
+_dlp = ZeroTrustDLP()
 
 docs_app = typer.Typer(
     help="📄 Doc-Sync: Kiểm chứng docs-vs-code tất định & xuất manifest công khai (CR-001).",
@@ -117,10 +121,11 @@ def _emit(model: BaseModel) -> None:
 
 
 def _print_error(kind: str, detail: str, *, json_output: bool) -> None:
+    safe_detail = _dlp.sanitize(detail).clean_text
     if json_output:
-        _emit(DocsErrorOutput(status="error", error_kind=kind, detail=detail, drifts=[]))
+        _emit(DocsErrorOutput(status="error", error_kind=kind, detail=safe_detail, drifts=[]))
     else:
-        console.print(f"[bold red]🛑 Lỗi Doc-Sync [{kind}]:[/bold red] {detail}")
+        console.print(f"[bold red]🛑 Lỗi Doc-Sync [{kind}]:[/bold red] {safe_detail}")
 
 
 def _print_drifts_table(drifts: list[dict[str, Any]]) -> None:
@@ -190,7 +195,7 @@ def docs_check_command(
             task_name="luna docs check",
             timeout_seconds=timeout,
         )
-    except (ValueError, WatchdogTimeoutError, RuntimeError) as err:
+    except (LunaError, ValueError, RuntimeError) as err:
         _print_error("watchdog_or_runtime", str(err), json_output=json_output)
         raise typer.Exit(code=2) from None
 
@@ -270,7 +275,7 @@ def docs_sync_command(
             task_name="luna docs sync",
             timeout_seconds=timeout,
         )
-    except (ValueError, WatchdogTimeoutError, RuntimeError) as err:
+    except (LunaError, ValueError, RuntimeError) as err:
         _print_error("watchdog_or_runtime", str(err), json_output=json_output)
         raise typer.Exit(code=2) from None
 
@@ -343,7 +348,7 @@ def docs_manifest_command(
             task_name="luna docs manifest",
             timeout_seconds=timeout,
         )
-    except (ValueError, WatchdogTimeoutError, RuntimeError) as err:
+    except (LunaError, ValueError, RuntimeError) as err:
         _print_error("watchdog_or_runtime", str(err), json_output=json_output)
         raise typer.Exit(code=2) from None
 

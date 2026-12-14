@@ -24,6 +24,10 @@ from luna.core.errors import LunaError
 
 TOKEN_PREFIX = "luna-appr-v1."
 SIGNING_DOMAIN = b"luna-approval-v1\n"
+#: Hard ceiling on approval credential lifetime enforced by both `presign` and `ApprovalGuard` (BL-26 M3).
+MAX_APPROVAL_TTL_SECONDS = 168 * 3600
+#: Small positive clock-skew allowance for `issued_at` validation in `ApprovalGuard`.
+MAX_CLOCK_SKEW_SECONDS = 60
 
 Purpose = Literal["approve", "baseline", "classify"]
 ObjectType = Literal["cr", "session_checkpoint", "test_baseline"]
@@ -168,6 +172,8 @@ def credential_ref(signature: str) -> str:
 
 
 __all__ = [
+    "MAX_APPROVAL_TTL_SECONDS",
+    "MAX_CLOCK_SKEW_SECONDS",
     "TOKEN_PREFIX",
     "ApprovalCredential",
     "ApprovalRequest",

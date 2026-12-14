@@ -127,12 +127,14 @@ def test_approve_self_evaluated_session_works_without_api_key(
 
     sess = SessionStorage(storage_dir=sessions_dir).get("cr002-approve-ok")
     assert sess is not None
-    assert sess.trust_level == SessionTrustLevel.HUMAN_VERIFIED
+    # cũ -> mới (N1, Owner 3A): duyệt Gate 1 qua CLI không có chữ ký nay đặt CLI_APPROVED_UNVERIFIED
+    # và Readiness_Gate_6Dim.verified = False (chỉ nâng lên HUMAN_VERIFIED khi có chữ ký xác thực).
+    assert sess.trust_level == SessionTrustLevel.CLI_APPROVED_UNVERIFIED
     assert sess.status == PipelineStatus.RUNNING
     assert sess.pending_checkpoint is None
     assert PhaseName.INTAKE.value in sess.completed_phases
-    assert sess.gate_results["Readiness_Gate_6Dim"].verified is True
-    assert sess.gate_results["Readiness_Gate_6Dim"].trust_level == "human_verified"
+    assert sess.gate_results["Readiness_Gate_6Dim"].verified is False
+    assert sess.gate_results["Readiness_Gate_6Dim"].trust_level == "cli_approved_unverified"
 
 
 def test_adversarial_task_init_blocks_self_evaluated_hitl_and_terminal_sessions(tmp_path: Path) -> None:

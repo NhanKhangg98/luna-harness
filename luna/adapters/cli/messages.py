@@ -47,7 +47,7 @@ _GENERIC_LEAD = "Thao tác không thực hiện được."
 _LEADS: dict[str, str] = {
     "APPROVER_KEY_NOT_REGISTERED": "Khoá công khai của người duyệt chưa được đăng ký.",
     "APPROVER_UNAVAILABLE": "Không tạo được chữ ký duyệt.",
-    "CONCURRENT_MODIFICATION": "Phiên vừa bị tiến trình khác sửa; nạp lại phiên rồi thử lại.",
+    "CONCURRENT_MODIFICATION": "Phiên hoặc ticket vừa bị tiến trình khác sửa; nạp lại rồi thử lại.",
     "CONFIGURATION_ERROR": "Cấu hình Luna sai hoặc thiếu.",
     "CREDENTIAL_INVALID": "Credential duyệt sai định dạng hoặc chữ ký không khớp.",
     "CR_BLOCKED_BY_CRITICAL_BUG": "Còn bug CRITICAL đang mở nên bước CR bị chặn.",
@@ -59,11 +59,13 @@ _LEADS: dict[str, str] = {
     "INVALID_SESSION_ID": "Mã phiên không hợp lệ (chỉ chữ, số, `_`, `-`, dài 1 đến 64 ký tự).",
     "INVALID_TARGET_TIER": "Đề xuất được chấp nhận phải nhắm Tier 1 hoặc Tier 2.",
     "KB_DB_CORRUPT": "Cơ sở dữ liệu Knowledge Base bị hỏng.",
+    "LLM_CALL_FAILED": "Gọi nhà cung cấp model (LLM) thất bại hoặc phản hồi không hợp lệ.",
     "LLM_PROVIDER_REQUIRED": "Thiếu nhà cung cấp model cho bước này.",
     "NOT_FOUND": "Không tìm thấy đối tượng được nêu.",
     "PATH_ESCAPE_BLOCKED": "Đường dẫn nằm ngoài workspace nên bị chặn.",
     "PROPOSAL_ALREADY_RESOLVED": "Đề xuất này đã được xử lý trước đó.",
     "PROPOSAL_NOT_FOUND": "Không tìm thấy đề xuất.",
+    "SANDBOX_UNAVAILABLE": "Môi trường sandbox không sẵn sàng hoặc dịch vụ mục tiêu không khởi động được.",
     "SESSION_LINEAGE_VIOLATION": "Phiên vi phạm quy tắc dòng dõi của CR.",
     "SESSION_NOT_FOUND": "Không tìm thấy phiên.",
     "SESSION_SCHEMA_INVALID": "Tệp phiên có nhưng không đọc được.",
@@ -71,6 +73,7 @@ _LEADS: dict[str, str] = {
     "TIER1_CAP_EXCEEDED": "Đã đủ số nguyên tắc Tier 1 đang hoạt động; thay thế một mục cũ trước.",
     "TRUST_PROMOTION_BLOCKED": "Mức tin cậy được gán không hợp lệ cho đơn vị này.",
     "VALIDATION_ERROR": "Dữ liệu đầu vào không hợp lệ.",
+    "WATCHDOG_TIMEOUT": "Tác vụ vượt quá thời hạn Watchdog và đã bị ngắt.",
     "WORKSPACE_ACCESS_DENIED": "Truy cập bị từ chối.",
 }
 
@@ -189,6 +192,11 @@ def specific_message(err: BaseException) -> str | None:
         return _invalid_choice(details)
     if err.code == "NOT_FOUND" and "ticket_id" in details:
         return f"Không tìm thấy ticket '{details['ticket_id']}'."
+    if err.code == "CONCURRENT_MODIFICATION" and "ticket_id" in details:
+        return (
+            f"Ticket '{details['ticket_id']}' vừa bị tiến trình khác sửa trước khi kịp lưu. "
+            "Tải lại rồi thử lại."
+        )
     return None
 
 

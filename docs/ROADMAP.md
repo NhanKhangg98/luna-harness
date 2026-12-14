@@ -80,6 +80,7 @@
 
 * [ ] **`CR-001-EXT` (Backlog, chu kỳ B0 Intake riêng):** Doc-Sync cho các dự án ngoài mà Luna join: port `FactProvider` + provider chung (version `pyproject.toml`/`package.json`, OpenAPI, route/script), cấu hình `.luna/docsync.toml` theo từng dự án, đọc tĩnh tuyệt đối (không import/chạy code khách), `sync` mặc định dry-run. Cần chốt trước: stack ưu tiên, loại docs cần đồng bộ, nơi giữ file cấu hình, quyền ghi vào repo khách. CR-001 v1 chỉ phục vụ chính repo Luna.
 * [ ] **`b3_design` Phase Split (Backlog, chu kỳ B0 Intake riêng):** Tách pha `b3_design` độc lập khỏi `b0_planning` theo chuẩn HELIX (`B0 Planning` chỉ chốt Scope/Stories/Estimate → `B3 Design` chấm Design Gate ≥ 7/10 + RTM + Component-Existence → `B5 Decompose` rã `PlanTask` DAG từ Design đã duyệt).
+* [ ] **`DM-REPO-MAP` — Read-Only AST Repo Map cho `DeliveryManager` (Backlog, ghi chú 2026-12-13, chu kỳ B0 Intake riêng):** Trước pha `Planning` / `PlanningReview` trong `DeliveryManager`, thêm một bước Python tất định quét tĩnh `workspace_root` (cây thư mục + chữ ký module/class/API/schema qua AST, giới hạn token, lọc qua `ZeroTrustDLP`, tuyệt đối không import/chạy code) rồi bơm vào khối `REFERENCE CONTEXT` tách biệt cùng KB. Mục tiêu: giúp `PlanningAgent` và `PlanningReviewerAgent` nhìn thấy codebase thật (brownfield) mà vẫn giữ nguyên mô hình 1-shot structured LLM + `WatchdogTimer`, không mở vòng lặp tool-use tự do.
 
 
 ---

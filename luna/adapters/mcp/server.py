@@ -35,7 +35,7 @@ from luna.core.errors import (
     SessionSchemaInvalidError,
     WorkspaceAccessDeniedError,
 )
-from luna.core.events import BaseEvent, EventBus, EventType
+from luna.core.events import HITL_REQUIRED_ROLE, BaseEvent, EventBus, EventType
 from luna.core.kb import KBSearchRequest, SQLiteKBStore, build_context_pack
 from luna.core.security.dlp import ZeroTrustDLP
 from luna.core.security.test_integrity import (
@@ -52,7 +52,7 @@ from luna.settings_context import current as current_settings
 
 # Requirement 4 / D9: one text for the tool description, the denial hint and the server instructions.
 # English because the reader is an agent (OD-4). It tells the agent to report and stop, never to run the CLI.
-TYPE1_REQUIRED_ROLE = "Owner or Lead"
+TYPE1_REQUIRED_ROLE = HITL_REQUIRED_ROLE
 TYPE1_MCP_GUIDANCE = (
     "Type-1 approval needs a human approver (Owner or Lead). Report the pending checkpoint to the Owner "
     "and stop there. The checkpoint stays in HITL_PENDING until the Owner approves it with their signing key. "
@@ -518,7 +518,10 @@ class LunaMCPService:
             outcome = VerificationService(session_storage=self.session_storage, dlp=self.dlp, actor="MCPAdapter").verify_baseline(
                 target_dir,
                 baseline_object_id(target_dir, self.guard.workspace_root),
-                wiring.make_guard(wiring.make_approver(self.guard.workspace_root)),
+                wiring.make_guard(
+                    wiring.make_approver(self.guard.workspace_root),
+                    workspace=self.guard.workspace_root,
+                ),
                 session_id=session_id,
                 baseline_file=self.guard.workspace_root / ".luna" / "test_baseline.json",
                 entry_point="mcp",

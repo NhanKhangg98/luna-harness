@@ -5,19 +5,22 @@ strings; those reach the audit record as self-declared fields and nothing else.
 
 Check order (first failure wins): entry point `mcp`; credential present; adapter
 present; signature + registered key; purpose; object type + id; content hash;
-expiry; pinned fingerprint. Denials are returned, not raised, so callers can
-record the attempt (Requirement 3.6).
+expiry + 168h TTL cap; pinned fingerprint; single-use nonce replay (`authorize` only).
+Denials are returned, not raised, so callers can record the attempt (Requirement 3.6).
 
 Addresses Pain Points: A-01 (AI self-approving Type-1 decisions).
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import logging
+from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel
 
 from luna.core.errors import ApproverKeyNotRegisteredError
 from luna.core.ports.approver import (
+    MAX_APPROVAL_TTL_SECONDS,
+    MAX_CLOCK_SKEW_SECONDS,
     ApprovalCredential,
     ApprovalRequest,
     Approver,
@@ -34,6 +37,9 @@ from luna.core.security.approval_audit import (
     EntryPoint,
     build_audit_record,
 )
+from luna.core.security.nonce_store import InMemoryNonceStore, NonceStore
+
+logger = logging.getLogger(__name__)
 
 
 class ApprovalDecision(BaseModel):
@@ -48,9 +54,15 @@ class ApprovalGuard:
         approver: Approver | None,
         *,
         pinned_fingerprints: frozenset[str] = frozenset(),
+        nonce_store: NonceStore | None = None,
+        max_ttl_seconds: int = MAX_APPROVAL_TTL_SECONDS,
     ) -> None:
+        if max_ttl_seconds <= 0:
+            raise ValueError("max_ttl_seconds must be > 0.")
         self.approver = approver
         self.pinned_fingerprints = frozenset(f.strip() for f in pinned_fingerprints if f and f.strip())
+        self.nonce_store: NonceStore = nonce_store if nonce_store is not None else InMemoryNonceStore()
+        self.max_ttl_seconds = max_ttl_seconds
 
     def authorize(
         self,
@@ -73,6 +85,7 @@ class ApprovalGuard:
             credential,
             entry_point=entry_point,
             forbid_mcp=True,
+            consume_nonce=True,
             claimed_name=claimed_name,
             claimed_signoff=claimed_signoff,
             reason=reason,
@@ -90,9 +103,11 @@ class ApprovalGuard:
         now: datetime | None = None,
     ) -> ApprovalDecision:
         """Checks an existing signature (e.g. a Baseline_Signature) with the same rules as
-        `authorize`, except the entry-point rule: verifying a signature a human made earlier
-        is not an approval, so MCP may verify but never sign (Requirement 7, D10)."""
-        return self._decide(request, credential, entry_point=entry_point, forbid_mcp=False, now=now)
+        `authorize`, except the entry-point and nonce-consumption rules: verifying a signature
+        a human made earlier is repeatable and not an approval (Requirement 7, D10)."""
+        return self._decide(
+            request, credential, entry_point=entry_point, forbid_mcp=False, consume_nonce=False, now=now
+        )
 
     def _decide(
         self,
@@ -101,6 +116,7 @@ class ApprovalGuard:
         *,
         entry_point: EntryPoint,
         forbid_mcp: bool,
+        consume_nonce: bool,
         claimed_name: str = "",
         claimed_signoff: str = "",
         reason: str = "",
@@ -134,11 +150,22 @@ class ApprovalGuard:
         verified, verify_denial = self._verify_through_port(credential)
         if verified is None:
             return deny(verify_denial)
-        # Checks 5-9: what was signed must be exactly what is being approved.
+        # Checks 5-9: what was signed must be exactly what is being approved, within TTL and pin.
         fingerprint = verified.key_fingerprint
-        payload_denial = self._payload_denial(request, credential, verified, moment)
+        payload_denial, expires_at = self._payload_denial(request, credential, verified, moment)
         if payload_denial is not None:
             return deny(payload_denial, fingerprint)
+        # Check 10 (BL-26 M3): consume single-use nonce for approvals (never for repeatable baseline verifies).
+        if consume_nonce and expires_at is not None and not self.nonce_store.consume(
+            verified.payload.nonce, expires_at, now=moment
+        ):
+            return deny("CREDENTIAL_REPLAYED", fingerprint)
+        if consume_nonce and not self.pinned_fingerprints:
+            logger.warning(
+                "ApprovalGuard accepted key %s without pinned_fingerprints configured; "
+                "any registered key in the approver registry is trusted.",
+                fingerprint,
+            )
 
         audit = build_audit_record(
             outcome="approved",
@@ -153,7 +180,6 @@ class ApprovalGuard:
             now=moment,
         )
         return ApprovalDecision(accepted=True, denial_reason=None, audit=audit)
-
 
     def _verify_through_port(self, credential: ApprovalCredential) -> tuple[VerifiedCredential | None, str]:
         """Checks 3-4: the adapter exists and verifies the signature. Returns (verified, "") or (None, code)."""
@@ -174,25 +200,25 @@ class ApprovalGuard:
         credential: ApprovalCredential,
         verified: VerifiedCredential,
         moment: datetime,
-    ) -> str | None:
+    ) -> tuple[str | None, datetime | None]:
         """Checks 5-9 in order (first failure wins): verified payload equals the presented one,
-        purpose, object type + id, content hash, expiry, pinned fingerprint."""
+        purpose, object type + id, content hash, expiry + TTL cap, pinned fingerprint."""
         payload = verified.payload
         fingerprint = verified.key_fingerprint
         if payload != credential.payload or payload.key_fingerprint != fingerprint:
-            return "SIGNATURE_INVALID"
+            return "SIGNATURE_INVALID", None
         if payload.purpose != request.purpose:
-            return "PURPOSE_MISMATCH"
+            return "PURPOSE_MISMATCH", None
         if payload.object_type != request.object_type or payload.object_id != request.object_id:
-            return "OBJECT_ID_MISMATCH"
+            return "OBJECT_ID_MISMATCH", None
         if payload.content_sha256 != request.content_sha256:
-            return "CONTENT_HASH_MISMATCH"
-        expiry_denial = _expiry_denial(payload, moment)
+            return "CONTENT_HASH_MISMATCH", None
+        expiry_denial, expires_at = _expiry_denial(payload, moment, max_ttl_seconds=self.max_ttl_seconds)
         if expiry_denial is not None:
-            return expiry_denial
+            return expiry_denial, None
         if self.pinned_fingerprints and fingerprint not in self.pinned_fingerprints:
-            return "FINGERPRINT_PIN_MISMATCH"
-        return None
+            return "FINGERPRINT_PIN_MISMATCH", None
+        return None, expires_at
 
 
 def _as_utc(now: datetime | None) -> datetime:
@@ -200,14 +226,30 @@ def _as_utc(now: datetime | None) -> datetime:
     return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
 
 
-def _expiry_denial(payload: CredentialPayload, moment: datetime) -> str | None:
-    """Only baseline signatures are timeless (7.10); an approval must carry an expiry that has not passed."""
+def _expiry_denial(
+    payload: CredentialPayload, moment: datetime, *, max_ttl_seconds: int
+) -> tuple[str | None, datetime | None]:
+    """Only baseline signatures are timeless (7.10); an approval must carry a non-empty nonce,
+    valid issued/expires bounds within `max_ttl_seconds` (BL-26 M3), and not have expired."""
+    try:
+        issued = parse_utc(payload.issued_at)
+    except ValueError:
+        return "SIGNATURE_INVALID", None
     if payload.expires_at is None:
-        return None if payload.purpose == "baseline" else "CREDENTIAL_EXPIRED"
+        return (None, None) if payload.purpose == "baseline" else ("CREDENTIAL_EXPIRED", None)
+    if not payload.nonce or not payload.nonce.strip():
+        return "SIGNATURE_INVALID", None
     try:
         expires = parse_utc(payload.expires_at)
     except ValueError:
-        return "SIGNATURE_INVALID"
-    return "CREDENTIAL_EXPIRED" if moment > expires else None
+        return "SIGNATURE_INVALID", None
+    if expires <= issued or issued > moment + timedelta(seconds=MAX_CLOCK_SKEW_SECONDS):
+        return "SIGNATURE_INVALID", None
+    if (expires - issued).total_seconds() > max_ttl_seconds:
+        return "CREDENTIAL_TTL_EXCEEDED", None
+    if moment > expires:
+        return "CREDENTIAL_EXPIRED", None
+    return None, expires
+
 
 __all__ = ["ApprovalDecision", "ApprovalGuard"]

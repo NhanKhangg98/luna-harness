@@ -90,6 +90,11 @@
           "title": "Resolution",
           "type": "string"
         },
+        "revision": {
+          "default": 0,
+          "title": "Revision",
+          "type": "integer"
+        },
         "root_cause": {
           "default": "",
           "title": "Root Cause",
@@ -213,6 +218,11 @@
           "default": "",
           "title": "Impact Summary",
           "type": "string"
+        },
+        "revision": {
+          "default": 0,
+          "title": "Revision",
+          "type": "integer"
         },
         "session_history": {
           "items": {
@@ -1539,10 +1549,11 @@
       "type": "object"
     },
     "SessionTrustLevel": {
-      "description": "Distinguishes unverified AI self-evaluation from human or blind-reviewed gates (CR-002).",
+      "description": "Distinguishes unverified AI self-evaluation from CLI-confirmed, signed human, or blind-reviewed gates (CR-002, N1).",
       "enum": [
         "unverified",
         "self_evaluated",
+        "cli_approved_unverified",
         "human_verified",
         "blind_reviewed"
       ],

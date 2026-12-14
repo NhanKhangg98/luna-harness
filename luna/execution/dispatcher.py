@@ -48,7 +48,7 @@ class LiveHTTPDispatcher:
         url = f"{base_url.rstrip('/')}{scenario.path}"
         method = scenario.method.upper()
 
-        start_time = time.time()
+        start_time = time.perf_counter()
         try:
             client = self._custom_client or httpx.Client(timeout=self.timeout, trust_env=False)
             try:
@@ -64,7 +64,7 @@ class LiveHTTPDispatcher:
                 if self._custom_client is None:
                     client.close()
 
-            latency = (time.time() - start_time) * 1000
+            latency = (time.perf_counter() - start_time) * 1000
             status_code = resp.status_code
             body_snippet = self._safe_prefix(resp.text, 120).strip()
 
@@ -168,7 +168,7 @@ class LiveHTTPDispatcher:
                     )
                 )
         except (httpx.RequestError, httpx.TimeoutException) as net_err:
-            latency = (time.time() - start_time) * 1000
+            latency = (time.perf_counter() - start_time) * 1000
             return self._sanitize_result(
                 HTTPTestResult(
                     scenario_id=scenario.scenario_id,

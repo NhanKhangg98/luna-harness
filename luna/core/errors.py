@@ -64,7 +64,7 @@ class TamperedBaselineError(LunaError):
 
 
 class ConcurrentModificationError(LunaError):
-    """A session save started from a stale revision (Requirement 6)."""
+    """A session or ticket save started from a stale revision (Requirement 6, BL-26 M2)."""
 
     code: ClassVar[str] = "CONCURRENT_MODIFICATION"
 
@@ -145,6 +145,50 @@ class LLMProviderRequiredError(ConfigurationError):
     """A phase or agent that calls a model was given no LLM_Port implementation (Requirement 18.6)."""
 
     code: ClassVar[str] = "LLM_PROVIDER_REQUIRED"
+
+
+class LLMCallError(LunaError, RuntimeError):
+    """An LLM provider call failed (HTTP/network error, empty output, schema mismatch, or bridge failure)."""
+
+    code: ClassVar[str] = "LLM_CALL_FAILED"
+
+
+class SandboxUnavailableError(LunaError, RuntimeError):
+    """The execution sandbox runtime is unavailable or failed to boot the target service."""
+
+    code: ClassVar[str] = "SANDBOX_UNAVAILABLE"
+
+
+class SandboxStartupTimeoutError(SandboxUnavailableError, TimeoutError):
+    """The sandbox target service failed to open its port before startup timeout. Shares `SANDBOX_UNAVAILABLE`."""
+
+
+class WatchdogSubprocessError(InternalError, RuntimeError):
+    """A WatchdogTimer worker subprocess exited unexpectedly without returning a result. Shares `INTERNAL_ERROR`."""
+
+
+class WatchdogTimeoutError(LunaError, TimeoutError):
+    """An operation exceeded the hard WatchdogTimer barrier (A-02 / H9)."""
+
+    code: ClassVar[str] = "WATCHDOG_TIMEOUT"
+
+    def __init__(
+        self,
+        message: str = "",
+        timeout_seconds: float | None = None,
+        *,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        self.timeout_seconds = timeout_seconds
+        merged = dict(details or {})
+        if timeout_seconds is not None:
+            merged.setdefault("timeout_seconds", timeout_seconds)
+        formatted = (
+            f"[Watchdog Timeout ({timeout_seconds}s)] {message}"
+            if timeout_seconds is not None and not message.startswith("[Watchdog Timeout")
+            else message
+        )
+        super().__init__(formatted, details=merged)
 
 
 class TicketNotFoundError(NotFoundError, ValueError):
@@ -253,6 +297,7 @@ __all__ = [
     "InvalidSessionIdError",
     "InvalidTargetTierError",
     "KBDatabaseCorruptError",
+    "LLMCallError",
     "LLMProviderRequiredError",
     "LinkedSessionNotFoundError",
     "LunaError",
@@ -260,6 +305,8 @@ __all__ = [
     "PathEscapeBlockedError",
     "ProposalAlreadyResolvedError",
     "ProposalNotFoundError",
+    "SandboxStartupTimeoutError",
+    "SandboxUnavailableError",
     "SessionLineageViolationError",
     "SessionNotFoundError",
     "SessionSchemaInvalidError",
@@ -268,6 +315,8 @@ __all__ = [
     "TicketNotFoundError",
     "Tier1CapExceededError",
     "TrustPromotionBlockedError",
+    "WatchdogSubprocessError",
+    "WatchdogTimeoutError",
     "WorkspaceAccessDeniedError",
     "require_dependency",
 ]

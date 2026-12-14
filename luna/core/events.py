@@ -16,10 +16,9 @@ logger = logging.getLogger(__name__)
 #: (a test keeps them equal); defined here because the audit module imports this one.
 UNKNOWN_ACTOR = "unknown"
 
-#: The role the HITL request events of a session checkpoint and of a Type-1 CR have always named. BL-04 only moved
-#: it from a model default to the two places that emit it; whether it should read "Owner or Lead", as the MCP
-#: denial does, is a separate question.
-HITL_REQUIRED_ROLE = "Lead"
+#: The role named by HITL request events of a session checkpoint and of a Type-1 CR, aligned with
+#: `TYPE1_REQUIRED_ROLE` in the MCP adapter (BL-04b, Owner 4A).
+HITL_REQUIRED_ROLE = "Owner or Lead"
 
 
 class EventType(str, Enum):

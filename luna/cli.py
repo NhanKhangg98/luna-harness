@@ -75,7 +75,7 @@ from luna.capability import (
     SecurityScanner,
     validate_capability_id,
 )
-from luna.core.errors import HumanApprovalRequiredError
+from luna.core.errors import HumanApprovalRequiredError, InvalidInputError
 from luna.core.persistence import SessionStorage, create_session_event_bus
 from luna.core.ports.approver import ApproverUnavailableError
 from luna.core.ports.llm import BaseLLMProvider
@@ -325,13 +325,67 @@ def doctor() -> None:  # listed in complexity-baseline.json
     # 7. Check Python Runtime
     console.print(f"  ✅ [green]Môi trường Python:[/green] {sys.version.split()[0]}")
 
-    _print_settings(settings)
+    _print_doctor_details(settings)
 
     if critical_failures:
         console.print(f"\n[bold red]❌ Phát hiện {len(critical_failures)} lỗi cấu hình nghiêm trọng: {', '.join(critical_failures)}[/bold red]")
         raise typer.Exit(code=1)
 
     console.print("\n[bold green]✨ Kiểm toán cấu hình hoàn tất — không phát hiện lỗi chặn vận hành.[/bold green]")
+
+
+def _print_doctor_details(settings: LunaSettings) -> None:
+    """Prints approver registry/pinning status (BL-26 M4) and Luna_Settings summary."""
+    _print_approver_status(settings)
+    _print_settings(settings)
+
+
+def _print_approver_status(settings: LunaSettings) -> None:
+    """Reports approver key registry, fingerprint pinning and drift warnings in `luna doctor` (BL-26 M4)."""
+    from luna.settings import FINGERPRINT_PIN_VAR
+
+    approver = wiring.make_approver()
+    registered_fn = getattr(approver, "registered", None)
+    entries = registered_fn() if callable(registered_fn) else []
+    pinned = settings.pinned_fingerprints()
+    check_fn = getattr(approver, "check_registry_changed", None)
+    changed = False
+    if callable(check_fn):
+        changed, _, _ = check_fn(record_if_missing=False)
+    malformed_fn = getattr(approver, "registry_is_malformed", None)
+    malformed = bool(malformed_fn()) if callable(malformed_fn) else False
+    approver_file_name = getattr(getattr(approver, "approvers_file", None), "name", "luna-approvers.json")
+    if not entries:
+        console.print("  ⚠️ [yellow]Khoá người duyệt Type-1:[/yellow] chưa có khoá nào được đăng ký (`luna approver keygen`).")
+    elif pinned:
+        registered_fps = {str(e.get("fingerprint", "")) for e in entries}
+        if not (pinned & registered_fps):
+            console.print(
+                f"  ⚠️ [yellow]Khoá người duyệt Type-1:[/yellow] {FINGERPRINT_PIN_VAR} không khớp bất kỳ khoá nào "
+                f"trong {approver_file_name} (mọi lệnh duyệt Type-1 sẽ bị từ chối).",
+                soft_wrap=True,
+            )
+        else:
+            console.print(
+                f"  ✅ [green]Khoá người duyệt Type-1:[/green] {len(entries)} khoá đã đăng ký, đã ghim {len(pinned)} khoá qua {FINGERPRINT_PIN_VAR}.",
+                soft_wrap=True,
+            )
+    else:
+        console.print(
+            f"  ⚠️ [yellow]Khoá người duyệt Type-1:[/yellow] {len(entries)} khoá đã đăng ký nhưng chưa ghim {FINGERPRINT_PIN_VAR} "
+            f"(mọi khoá trong {approver_file_name} đều được chấp nhận).",
+            soft_wrap=True,
+        )
+    if malformed:
+        console.print(
+            f"  ⚠️ [yellow]Cảnh báo danh sách người duyệt:[/yellow] {approver_file_name} có định dạng hỏng hoặc mục không hợp lệ.",
+            soft_wrap=True,
+        )
+    if changed:
+        console.print(
+            f"  ⚠️ [yellow]Cảnh báo danh sách người duyệt:[/yellow] {approver_file_name} đã thay đổi so với lần ghi nhận gần nhất.",
+            soft_wrap=True,
+        )
 
 
 def _print_settings(settings: LunaSettings) -> None:
@@ -1024,15 +1078,19 @@ def run(
             sess = await _drive_interactive_hitl(manager, storage, sess, target_session_id, approver)
         return sess
 
-    try:
-        session = asyncio.run(_run())
-    except Exception as exc:  # noqa: BLE001 — CLI entrypoint boundary renders clean error & exits 1
-        console.print(f"[bold red]❌ Pipeline thất bại:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    session = asyncio.run(_run())
 
     exit_code = _render_pipeline_outcome(session, save_plan=save_plan)
     if exit_code != 0:
         raise typer.Exit(code=exit_code)
+
+
+def _require_hitl_pending(existing: SessionState) -> None:
+    """Fails fast with VALIDATION_ERROR before provider resolution when a session is not awaiting HITL."""
+    if existing.status != PipelineStatus.HITL_PENDING or not existing.pending_checkpoint:
+        raise InvalidInputError(
+            f"Session '{existing.session_id}' is not in HITL_PENDING (current: {existing.status.value})."
+        )
 
 
 @app.command("approve")
@@ -1058,6 +1116,8 @@ def approve_command(
         console.print(f"[red]❌ Không tìm thấy phiên: {session_id}[/red]")
         raise typer.Exit(code=1)
 
+    _require_hitl_pending(existing)
+
     event_bus = create_session_event_bus(storage, session_id)
     event_bus.subscribe(console_event_listener)
 
@@ -1073,6 +1133,11 @@ def approve_command(
     if existing.status == PipelineStatus.HITL_PENDING and session_is_type1_pending(existing):
         attempt = obtain_credential(
             session_approval_request(existing), token_option=approval_token, approver=approver
+        )
+    elif approval_token and existing.status == PipelineStatus.HITL_PENDING:
+        console.print(
+            "[yellow]⚠️ Checkpoint này không phải cổng Type-1 nên `--approval-token` không được xác minh chữ ký; "
+            "phiên không được nâng lên mức `human_verified`.[/yellow]"
         )
 
     try:
@@ -1092,9 +1157,6 @@ def approve_command(
     except HumanApprovalRequiredError as denied:
         console.print(f"[bold red]❌ {denial_text(denied, attempt)}[/bold red]", highlight=False)
         raise typer.Exit(code=1) from None
-    except Exception as exc:  # noqa: BLE001 — CLI boundary
-        console.print(f"[bold red]❌ Không thể phê duyệt phiên {session_id}:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
 
     exit_code = _render_pipeline_outcome(session)
     if exit_code != 0:
@@ -1105,7 +1167,9 @@ def approve_command(
 def feedback_command(
     session_id: str = typer.Argument(..., help="Session ID đang ở trạng thái HITL_PENDING"),
     message: str = typer.Argument(..., help="Thông tin bổ sung hoặc yêu cầu chỉnh sửa cho Agent"),
-    actor: str = typer.Option("Lead", "--actor", help="Người phản hồi"),
+    actor: str | None = typer.Option(
+        None, "--actor", help="Tên tự khai của người phản hồi (chỉ ghi vào trường tự khai)"
+    ),
     provider: str = typer.Option("auto", "--provider", "-p", help="LLM Provider"),
     offline_demo: bool = typer.Option(False, "--offline-demo", help="Chạy ở chế độ synthetic demo"),
 ) -> None:
@@ -1116,6 +1180,8 @@ def feedback_command(
         console.print(f"[red]❌ Không tìm thấy phiên: {session_id}[/red]")
         raise typer.Exit(code=1)
 
+    _require_hitl_pending(existing)
+
     event_bus = create_session_event_bus(storage, session_id)
     event_bus.subscribe(console_event_listener)
 
@@ -1123,13 +1189,11 @@ def feedback_command(
     llm = _resolve_cli_provider(provider, offline_demo=use_demo)
     manager = _make_delivery_manager(llm, event_bus=event_bus, storage=storage)
 
-    try:
-        session = asyncio.run(
-            manager.resolve_hitl(session_id, HITLAction.FEEDBACK, feedback=message, claimed_name=actor, resume=True)
+    session = asyncio.run(
+        manager.resolve_hitl(
+            session_id, HITLAction.FEEDBACK, feedback=message, claimed_name=actor or "", resume=True
         )
-    except Exception as exc:  # noqa: BLE001 — CLI boundary
-        console.print(f"[bold red]❌ Không thể gửi feedback cho phiên {session_id}:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    )
 
     exit_code = _render_pipeline_outcome(session)
     if exit_code != 0:
@@ -1153,13 +1217,9 @@ def reject_command(
         storage=storage,
     )
 
-    try:
-        session = asyncio.run(
-            manager.resolve_hitl(session_id, HITLAction.REJECT, reason=reason, claimed_name=actor or "", resume=False)
-        )
-    except Exception as exc:  # noqa: BLE001 — CLI boundary
-        console.print(f"[bold red]❌ Không thể từ chối phiên {session_id}:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    session = asyncio.run(
+        manager.resolve_hitl(session_id, HITLAction.REJECT, reason=reason, claimed_name=actor or "", resume=False)
+    )
 
     console.print(f"[yellow]🛑 Đã hủy phiên {session.session_id} (status={session.status.value}, lý do: {reason}).[/yellow]")
 
@@ -1188,16 +1248,12 @@ def resume_command(
     llm = _resolve_cli_provider(provider, offline_demo=use_demo)
     manager = _make_delivery_manager(llm, event_bus=event_bus, storage=storage)
 
-    try:
-        session = asyncio.run(
-            manager.run_isolated(
-                {"requirement": existing.artifacts.requirement or "", "title": existing.title},
-                session_id=session_id,
-            )
+    session = asyncio.run(
+        manager.run_isolated(
+            {"requirement": existing.artifacts.requirement or "", "title": existing.title},
+            session_id=session_id,
         )
-    except Exception as exc:  # noqa: BLE001 — CLI boundary
-        console.print(f"[bold red]❌ Resume thất bại:[/bold red] {exc}")
-        raise typer.Exit(code=1) from None
+    )
 
     exit_code = _render_pipeline_outcome(session)
     if exit_code != 0:
@@ -1813,12 +1869,6 @@ def test_live_command(  # noqa: PLR0915  # listed in complexity-baseline.json
 
         if report.verdict == "FAIL":
             raise typer.Exit(code=1)
-
-    except Exception as exc:
-        if isinstance(exc, typer.Exit):
-            raise
-        console.print(f"\n[bold red]❌ Quá trình Live Testing gặp lỗi sự cố:[/bold red] {exc}")
-        raise typer.Exit(code=1) from exc
     finally:
         runner.stop()
         console.print("[dim]🛑 Đã tắt sạch tiến trình live service trong sandbox an toàn.[/dim]")

@@ -375,7 +375,6 @@ def cr_assess(
             impact,
             door_type=door,
             affected_task_ids=affects if affects else None,
-            actor="unknown",
             claimed_name=actor or "",
             credential=attempt.credential if attempt else None,
             entry_point="cli",

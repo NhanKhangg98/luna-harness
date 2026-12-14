@@ -11,19 +11,24 @@ import re
 from pathlib import Path
 
 from luna.capability.models import CapabilityManifest
+from luna.core.errors import InvalidInputError
 from luna.core.persistence import atomic_write_text
+from luna.core.security.dlp import ZeroTrustDLP
 from luna.settings import LunaSettings
 from luna.settings_context import current as current_settings
 
 CAPABILITY_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_dlp = ZeroTrustDLP()
 
 
 def validate_capability_id(capability_id: str) -> str:
     """Strictly validates capability_id slugs to prevent path traversal (T-03/S-04)."""
     if not capability_id or not CAPABILITY_ID_PATTERN.match(capability_id):
-        raise ValueError(
-            f"Invalid capability_id '{capability_id}'. "
-            "Must match ^[a-z0-9][a-z0-9_-]{0,63}$ (lowercase slug, no path separators)."
+        safe_id = _dlp.sanitize(capability_id).clean_text
+        raise InvalidInputError(
+            f"Invalid capability_id '{safe_id}'. "
+            "Must match ^[a-z0-9][a-z0-9_-]{0,63}$ (lowercase slug, no path separators).",
+            details={"field": "capability_id", "value": safe_id},
         )
     return capability_id
 
@@ -45,7 +50,11 @@ class CapabilityRegistry:
         clean_id = validate_capability_id(capability_id)
         cap_dir = (self.items_dir / clean_id).resolve()
         if not cap_dir.is_relative_to(self._resolved_items_dir) or cap_dir == self._resolved_items_dir:
-            raise ValueError(f"Path traversal detected for capability_id '{capability_id}'.")
+            safe_id = _dlp.sanitize(capability_id).clean_text
+            raise InvalidInputError(
+                f"Path traversal detected for capability_id '{safe_id}'.",
+                details={"field": "capability_id", "value": safe_id, "reason": "PATH_TRAVERSAL"},
+            )
         return cap_dir
 
     def _ensure_storage(self) -> None:

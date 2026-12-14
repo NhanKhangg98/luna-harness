@@ -9,6 +9,7 @@ Addresses:
 
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -20,11 +21,15 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from uuid import uuid4
 
+from luna.core.errors import InvalidInputError, SandboxStartupTimeoutError, SandboxUnavailableError
+from luna.core.security.dlp import ZeroTrustDLP
 from luna.execution.lifecycle.port_manager import PortManager
 from luna.execution.models import ServiceConfig, ServiceInstance
 from luna.settings import DEFAULT_DOCKER_IMAGE, LunaSettings
 from luna.settings_context import current as current_settings
 
+# BL-26 M6: HOME and USERPROFILE are intentionally excluded so sandboxed child processes do not
+# inherit pointers to host personal directories (e.g. ~/.ssh, ~/.luna/keys).
 SAFE_HOST_ENV_ALLOWLIST: frozenset[str] = frozenset({
     "PATH",
     "SYSTEMROOT",
@@ -33,8 +38,6 @@ SAFE_HOST_ENV_ALLOWLIST: frozenset[str] = frozenset({
     "WINDIR",
     "TEMP",
     "TMP",
-    "HOME",
-    "USERPROFILE",
     "LANG",
     "LC_ALL",
     "PYTHONPATH",
@@ -53,13 +56,29 @@ SENSITIVE_ENV_MARKERS: tuple[str, ...] = (
     "PRIVATE",
 )
 
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+# BL-26 M6 (fail-closed): block every AUTH occurrence except genuine AUTHOR* words
+# (AUTHOR, AUTHORS, AUTHORED, AUTHORING, AUTHORSHIP, AUTHORIAL, AUTHOR_NAME, authorName...).
+# Splitting camelCase before uppercasing keeps both `authorName` safe and `basicAuth` blocked.
+_AUTH_MARKER_RE = re.compile(
+    r"AUTH(?!OR(?:$|[^A-Z]|(?:S|ED|ING|SHIP|IAL)(?:$|[^A-Z])))"
+)
+_SUBSTRING_ENV_MARKERS: tuple[str, ...] = tuple(m for m in SENSITIVE_ENV_MARKERS if m != "AUTH")
+
 
 logger = logging.getLogger(__name__)
+_dlp = ZeroTrustDLP()
 
 
 def _is_sensitive_name(name: str) -> bool:
-    upper = name.upper()
-    return any(marker in upper for marker in SENSITIVE_ENV_MARKERS)
+    raw_upper = name.upper()
+    if any(marker in raw_upper for marker in _SUBSTRING_ENV_MARKERS):
+        return True
+    normalized = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", name).upper()
+    # Fail-closed if mixed-case split an `AUTH` occurrence (e.g. `AuTh` -> `AU_TH`).
+    if raw_upper.count("AUTH") != normalized.count("AUTH"):
+        return True
+    return bool(_AUTH_MARKER_RE.search(normalized))
 
 
 def filter_extra_env(
@@ -100,8 +119,7 @@ def build_sanitized_env(
             sanitized[key] = val
 
     for key in list(sanitized.keys()):
-        upper_k = key.upper()
-        if any(marker in upper_k for marker in SENSITIVE_ENV_MARKERS):
+        if _is_sensitive_name(key):
             sanitized.pop(key, None)
 
     sanitized["PORT"] = str(port)
@@ -215,9 +233,10 @@ class HardenedLocalRuntime(BaseSandboxRuntime):
             ret_code = self.process.poll()
             if ret_code is not None:
                 time.sleep(0.15)
-                err_logs = "\n".join(self.server_logs[-10:])
-                raise RuntimeError(
-                    f"Service crashed immediately on startup (Exit code: {ret_code}).\nLogs:\n{err_logs}"
+                err_logs = _dlp.sanitize("\n".join(self.server_logs[-10:])).clean_text
+                raise SandboxUnavailableError(
+                    f"Service crashed immediately on startup (Exit code: {ret_code}).\nLogs:\n{err_logs}",
+                    details={"runtime": self.mode_name, "exit_code": ret_code},
                 )
 
             if probe_tcp_port(host, port):
@@ -227,9 +246,16 @@ class HardenedLocalRuntime(BaseSandboxRuntime):
 
         if not is_ready:
             self.stop()
-            raise TimeoutError(
+            tail_logs = _dlp.sanitize(str(self.server_logs[-5:])).clean_text
+            raise SandboxStartupTimeoutError(
                 f"Service failed to open port {port} within {config.startup_timeout_seconds}s timeout.\n"
-                f"Logs: {self.server_logs[-5:]}"
+                f"Logs: {tail_logs}",
+                details={
+                    "runtime": self.mode_name,
+                    "port": port,
+                    "timeout_seconds": config.startup_timeout_seconds,
+                    "reason": "STARTUP_TIMEOUT",
+                },
             )
 
         elapsed = time.time() - start_time
@@ -367,9 +393,10 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
 
     def start(self, config: ServiceConfig) -> ServiceInstance:
         if not self.is_docker_available():
-            raise RuntimeError(
+            raise SandboxUnavailableError(
                 "DockerSandboxRuntime (fail-closed): LUNA_SANDBOX_MODE=docker was requested but the Docker daemon "
-                "is unavailable. Refusing to silently fall back to running directly on the host."
+                "is unavailable. Refusing to silently fall back to running directly on the host.",
+                details={"runtime": self.mode_name, "reason": "DOCKER_DAEMON_UNAVAILABLE"},
             )
 
         if not config.port:
@@ -402,8 +429,12 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
         deadline = start_time + config.startup_timeout_seconds
         while time.time() < deadline:
             if self.process.poll() is not None:
-                err_logs = "\n".join(self._logs[-10:])
-                raise RuntimeError(f"Docker sandbox exited prematurely:\n{err_logs}")
+                err_logs = _dlp.sanitize("\n".join(self._logs[-10:])).clean_text
+                safe_image = _dlp.sanitize(self.image).clean_text
+                raise SandboxUnavailableError(
+                    f"Docker sandbox exited prematurely:\n{err_logs}",
+                    details={"runtime": self.mode_name, "image": safe_image},
+                )
             if self.network_mode == "none" or probe_tcp_port(host, port):
                 self.instance = ServiceInstance(
                     pid=self.process.pid,
@@ -417,7 +448,15 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
             time.sleep(0.25)
 
         self.stop()
-        raise TimeoutError(f"Docker sandbox failed to open port {port} within {config.startup_timeout_seconds}s.")
+        raise SandboxStartupTimeoutError(
+            f"Docker sandbox failed to open port {port} within {config.startup_timeout_seconds}s.",
+            details={
+                "runtime": self.mode_name,
+                "port": port,
+                "timeout_seconds": config.startup_timeout_seconds,
+                "reason": "STARTUP_TIMEOUT",
+            },
+        )
 
     def stop(self) -> None:
         if self.container_name:
@@ -446,10 +485,15 @@ class DockerSandboxRuntime(BaseSandboxRuntime):
 def resolve_sandbox_runtime(mode: str | None = None, *, settings: LunaSettings | None = None) -> BaseSandboxRuntime:
     """Resolves the configured sandbox runtime adapter (`LUNA_SANDBOX_MODE`, `LUNA_DOCKER_IMAGE` via Luna_Settings)."""
     settings = settings or current_settings()
-    raw_mode = mode or settings.luna_sandbox_mode
-    selected = raw_mode.strip().lower()
+    raw_mode = (mode or settings.luna_sandbox_mode).strip()
+    selected = raw_mode.lower()
     if selected in ("docker", "docker-sandbox"):
         return DockerSandboxRuntime(image=settings.luna_docker_image)
     if selected in ("local", "local-hardened"):
         return HardenedLocalRuntime()
-    raise ValueError(f"Unknown LUNA_SANDBOX_MODE '{selected}'. Use 'local' or 'docker'.")
+    # Sanitize original-case input before any lowercasing so case-sensitive DLP patterns match (B-2).
+    safe_mode = _dlp.sanitize(raw_mode).clean_text
+    raise InvalidInputError(
+        f"Unknown LUNA_SANDBOX_MODE '{safe_mode}'. Use 'local' or 'docker'.",
+        details={"field": "LUNA_SANDBOX_MODE", "value": safe_mode, "allowed": ["local", "docker"]},
+    )

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from luna.core.ports.approver import ApprovalCredential, Approver, decode_token
 from luna.core.security.approval_guard import ApprovalGuard
+from luna.core.security.nonce_store import FileNonceStore, NonceStore
 from luna.settings import LunaSettings
 from luna.settings_context import current as current_settings
 
@@ -19,8 +20,20 @@ def make_approver(workspace: Path | None = None) -> Approver:
     return default_signing_key_approver(workspace=workspace)
 
 
-def make_guard(approver: Approver | None, settings: LunaSettings | None = None) -> ApprovalGuard:
-    return ApprovalGuard(approver, pinned_fingerprints=(settings or current_settings()).pinned_fingerprints())
+def make_guard(
+    approver: Approver | None,
+    settings: LunaSettings | None = None,
+    *,
+    workspace: Path | None = None,
+    nonce_store: NonceStore | None = None,
+) -> ApprovalGuard:
+    active = settings or current_settings()
+    store = (
+        nonce_store
+        if nonce_store is not None
+        else FileNonceStore(active.approval_state_dir(workspace) / "used-nonces.json")
+    )
+    return ApprovalGuard(approver, pinned_fingerprints=active.pinned_fingerprints(), nonce_store=store)
 
 
 def token_from_option_or_env(option_value: str | None, settings: LunaSettings | None = None) -> str | None:
