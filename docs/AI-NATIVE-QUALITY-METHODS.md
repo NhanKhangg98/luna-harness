@@ -71,7 +71,8 @@ Trong **AI-Native Software Engineering (2025–2026)**, chi phí sinh code giả
 | :--- | :--- | :--- | :--- |
 | **Dual-Agent Execution Isolation** | Tách rời Agent viết code và Agent kiểm thử | 100% tách biệt bộ nhớ & prompt context giữa Builder và Breaker | LUNA Multi-Agent Invariant (`Q-07`, `Q-09`) |
 | **ISTQB Boundary Value Fuzzing** | Tấn công ca biên tự động bằng Breaker Agent | Quét đủ 6 điểm biên ($min-1, min, min+1, max-1, max, max+1$) + Null/Space/Case | ISTQB Advanced Technical Test (`Q-01`) |
-| **Execution-Grounded Evaluation** | Loại trừ "ảo tưởng thanh xanh" (pytest pass giả) | Bắt buộc chạy binary thực tế trong Isolated Docker/Host Sandbox | SWE-bench Verified 2024/2026 (`Q-06`) |
+| **Execution-Grounded Evaluation** | Loại trừ "ảo tưởng thanh xanh" (pytest pass giả) | Bắt buộc **Live E2E bằng tiến trình thật** (CLI subprocess, MCP `stdio`, IDE Hook thật, container/host sandbox) — unit test gọi hàm Python trong process **không đủ** | SWE-bench Verified 2024/2026 (`Q-06`, `V-05`, `O-05`) |
+| **Independent Blind Adversarial Code Review** | Phát hiện lỗi schema, cache invalidation, hồi quy và thiên vị tự chấm | Reviewer context sạch (không mang lịch sử/lập luận của builder) kiểm toán `git diff`, schema và cache invalidation đối chiếu spec gốc; verdict bắt buộc **`GO` (`0 BLOCKER`)** (mọi `BLOCKER` chặn release, Bounded Rework tối đa 2 vòng → escalate `🛑 HITL`) | LUNA Gate 5 (`Q-05`, `Q-07`, `Q-09`, `Q-10`) |
 | **Mutation Testing Score** | Đánh giá độ hiệu quả thực chất của bộ test | Mutation Score $\ge 70\%$ (Test phải bắt được khi code bị mutate) | Pitest / Cosmic Ray (`Q-07`) |
 | **Automated SAST Hard Gate** | Lỗ hổng bảo mật tĩnh trên code mới | **0 lỗi High / 0 lỗi Critical** (Semgrep / Bandit / Ruff) | Sonar Clean Code Gate (`S-01`) |
 
@@ -84,6 +85,7 @@ Trong **AI-Native Software Engineering (2025–2026)**, chi phí sinh code giả
 | **ISO/IEC 42001 AI Management** | Tiêu chuẩn quốc tế quản trị hệ thống AI doanh nghiệp | 100% phiên chạy có Audit Log bất biến và Traceability | ISO/IEC 42001:2023/2024 (`O-05`) |
 | **DORA Change Failure Rate (AI-Native)** | Tỉ lệ phát sinh sự cố sau khi AI deploy | CFR $\le 5\%$ (Hạng Elite); MTTR hoàn tác $< 15$ phút | Google Cloud DORA (`N3`, `Q-10`) |
 | **Infrastructure Watchdog Deadlock Limit** | Giới hạn thời gian cứng triệt tiêu treo tiến trình | Timeout cứng $\le 300$ giây cho mỗi subagent / tool call | LUNA Core Invariant 2 (`O-03`) |
+| **Gate 5 Pre-Release Hard Gate** | Chốt release trước khi merge/tag gồm đủ 4 điều kiện: Full Test Suite (`Zero-Silent-Skip`) + kiểm tra tĩnh (`ruff`, `mypy`, `luna break`, `luna schema --check`), **Live E2E bằng tiến trình thật** (CLI / MCP `stdio` / Hook / service/sandbox), **Blind Adversarial Code Review độc lập đạt `GO` (`0 BLOCKER`)**, và `luna docs check --json` sạch | 4/4 tiêu chí PASS + dừng `🛑 HITL`; thiếu bất kỳ tiêu chí nào là **NO-GO** | LUNA Gate 5 (`Q-05`, `Q-06`, `Q-07`, `Q-09`, `Q-10`, `V-05`, `O-05`, `C-06`, `C-08`) |
 | **Golden Data Flywheel Harvesting** | Tự động tích lũy dữ liệu mẫu để fine-tune model | 100% phiên PASS đạt Quality Gate được xuất vào `datasets/golden/` | LUNA Phase 5 SFT Flywheel |
 
 ---

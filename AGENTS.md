@@ -33,6 +33,14 @@ Bất kỳ AI nào làm việc trong repo này BẮT BUỘC phải tuân thủ 5
 - **Tiếng Anh:** log, thông điệp exception, mã lỗi và khoá JSON. Không viết tiếng Việt vào `raise` hay lời gọi logger; câu tiếng Việt trên terminal được dựng từ mã lỗi và `details` ở `luna/adapters/cli/messages.py`.
 - `tests/test_cli_output_conventions.py` kiểm quy ước này; thêm chuỗi hiển thị hoặc lỗi mới thì chạy test đó.
 
+### Cổng Chốt Phát Hành (Gate 5 — Verify & Doc-Sync)
+
+Trước khi chốt release, merge, hoặc tag phiên bản, bắt buộc vượt đủ 4 điều kiện chặn cứng tại mục Gate 5 của [.agents/skills/luna/SKILL.md](./.agents/skills/luna/SKILL.md) (thiếu bất kỳ điều kiện nào là **NO-GO**):
+1. **Full Test Suite & Static Checks (`Zero-Silent-Skip`):** chạy toàn bộ test suite cùng kiểm tra tĩnh (`ruff`, `mypy`, `luna break`, `luna schema --check` khi phù hợp), báo cáo nguyên văn số pass/fail/skip (`Q-09`, `O-05`).
+2. **Live E2E bằng tiến trình thật:** bắt buộc chạy luồng đầu-cuối qua tiến trình hệ điều hành thật cho từng giao diện bị ảnh hưởng (CLI thật, MCP `stdio` thật, Hook thật, hoặc service/sandbox thật) — **không chấp nhận** chỉ dừng ở unit test gọi hàm Python trong process (`Q-06`, `V-05`, `O-05`).
+3. **Blind Adversarial Code Review độc lập đạt `GO` (`0 BLOCKER`):** reviewer có context sạch (không mang lịch sử hay lập luận của builder) kiểm toán `git diff` thật, schema hook/API và cache invalidation đối chiếu spec gốc; mọi `BLOCKER` chặn release (`Q-05`, `Q-07`, `Q-09`, `Q-10`).
+4. **Doc-Sync sạch & dừng `🛑 HITL`:** `luna docs check --json` trả `clean` (`C-06`, `C-08`) và dừng chờ Owner phê duyệt phát hành.
+
 ---
 
 ## 2. Cấu Trúc Mã Nguồn

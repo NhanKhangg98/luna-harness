@@ -77,7 +77,7 @@ Any AI / IDE Agent operating under LUNA-HARNESS **MUST STRICTLY OBEY** this orde
 Gate 1: B0 Intake ──► 🛑 HITL ──► Gate 2: B0 Planning / Technical Design ──► 🛑 HITL
   ──► Gate 3: Adversarial Review & Bezos Door ──► 🛑 HITL (Type-1)
   ──► Gate 4: Decompose (PlanTask DAG) + Wave Build + B5.5 QA Breaker (SAST/Tests) ──► 🛑 HITL (per Wave)
-  ──► Gate 5: Verify & Doc-Sync ──► 🛑 HITL
+  ──► Gate 5: Verify (Full Tests + Live E2E + Blind Review GO) & Doc-Sync ──► 🛑 HITL
 ```
 
 1. **Gate 1 — B0 Intake (6 Dimensions) → `🛑 HITL`:**
@@ -98,16 +98,36 @@ Gate 1: B0 Intake ──► 🛑 HITL ──► Gate 2: B0 Planning / Technical 
    - Initialize `PlanTask` DAG (`luna task init`) only on verified/approved sessions (infrastructure blocks `SELF_EVALUATED`, `HITL_PENDING`, `FAILED`, `CANCELLED`, `SUPERSEDED`).
    - Execute **one Wave at a time**.
    - **Anti-Green-Bar-Illusion Rule (Q-06):** Never write happy-path mock-only tests. Every Wave MUST include **Negative & Adversarial Tests** (path traversal, missing keys / fail-closed, secret redaction, invalid inputs, boundary/stagnation cases) AND run `luna break` (SAST) on modified Python files.
-   - **Deterministic Doc-Sync Gate (C-06 / C-08 / O-05):** At the end of every Wave, run `python -m luna.cli docs check --json` (read-only) and record the exact result in **"Đã chạy thật"**. If drift is reported on managed docs (`README.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/luna-manifest.json`), run `python -m luna.cli docs sync --write` and include the diff for Owner review. Governance/rule files (`AGENTS.md`, `GEMINI.md`, `SKILL.md`) are **read-only** for Doc-Sync and MUST NEVER be modified via `--write`.
+   - **Wave-level Doc-Sync check:** At the end of every Wave, run `python -m luna.cli docs check --json` (read-only) to catch drift early; full release-blocking Doc-Sync enforcement lives in **Gate 5** below.
    - **Zero-Silent-Skip & Escalation Rule (Q-09 / O-05):**
      - NEVER filter out or silently skip any test file when reporting verification results — always run the FULL test suite and report every pass, fail, or skip verbatim.
      - Every Gate report MUST include two explicit sections: **"Đã chạy thật"** and **"Bị chặn / Chưa chạy được"**.
      - If ANY live check, server startup, API call, or environment credential fails, is missing, or requires elevated execution/bypass: **STOP, report the exact error/cause transparently, and ask the Owner's permission before bypassing or deferring it.**
    - **Stop at the end of every Wave (`🛑 HITL`)** to let the Owner review `git diff` before committing or starting the next Wave.
-5. **Mid-Flight Scope Changes vs Rework vs Bug Tickets (Decision Matrix):**
-   - **In-flight defect against approved spec (within `max_rework_rounds=2`):** use **Bounded Rework** inside the current Wave. If still failing after 2 rounds, stop at **HITL** (`A-06`).
-   - **Mid-flight scope/architecture change after sign-off:** raise a **Change Request (`luna cr create`)** — never silently fold scope creep into Build (`R-03`/`R-05`). If non-blocking, finish the current Wave cleanly first and apply the CR to the next Wave; if it invalidates the current Wave, `luna task block --ticket CR-xxx` and stop at `HITL_PENDING` (Type-1 CR).
-   - **Post-merge / escaped defect or pre-existing bug in an unrelated module:** finish the current Wave cleanly (keeping `git diff` focused) and log a **Bug Ticket (`luna bug create`)** for Triage; closing requires `--evidence` (`L-04`).
+5. **Gate 5 — Final Verification, Live E2E, Blind Adversarial Review & Doc-Sync (`🛑 HARD STOP before Release/Merge`):**
+   - ALL **4** hard-gate checks below MUST PASS before finalizing release, merge, or tag. **NEVER skip, weaken, or self-waive any of them.**
+   - **5.1 Full Test Suite & Static Checks (`Q-09` / `O-05`):**
+     - Run the FULL test suite (zero filtering, zero silent skip) plus applicable static gates (`ruff`, `mypy`, complexity ratchet, `luna break`, `luna schema --check`) and record verbatim pass/fail/skip counts under **"Đã chạy thật"**.
+   - **5.2 Live E2E via Real Processes — MANDATORY (`Q-06` / `V-05` / `O-05`):**
+     - Unit tests calling Python functions in-process (`CliRunner`, mocks, direct imports) are **NEVER sufficient** to pass Gate 5.
+     - MUST execute end-to-end flows by spawning **real OS processes** for every affected interface:
+       - **CLI:** invoke the real CLI binary/entrypoint (`luna ...` / `python -m luna.cli ...`) in separate subprocesses verifying real exit codes, stdout/stderr, persistence, and cache invalidation across process boundaries.
+       - **MCP `stdio`:** when MCP is touched/shipped, spawn real `luna mcp serve` over actual `stdio` transport and send real MCP/JSON-RPC requests (catches protocol framing, schema drift, and stdout pollution).
+       - **IDE Hook:** when hooks/IDE assets are touched/shipped, pipe real hook JSON payloads into the actual hook process/script and verify payload schema validation, exit codes, and stdout/stderr contract.
+       - **Live Service / Sandbox:** when HTTP/API/runtime code is touched, start the real process/container and exercise real endpoints (`luna test-live`).
+     - If any required live process genuinely cannot run in the environment (e.g., missing IDE host or Docker daemon), **HARD STOP**, record the exact blocker under **"Bị chặn / Chưa chạy được"**, and require an explicit, scoped Owner waiver (never AI self-waiver, never for runnable interfaces such as CLI or MCP `stdio`) logged with blocker, scope, and Owner approval reference and reported transparently as `WAIVED` (not `PASS`).
+   - **5.3 Independent Blind Adversarial Code Review — MANDATORY `GO` (`0 BLOCKER`) (`Q-05` / `Q-07` / `Q-09` / `Q-10`):**
+     - MUST run an **independent, fresh-context** adversarial code review (separate subagent or distinct model/session with NO builder conversation history or self-justification) auditing the real `git diff`, modified files, hook/API schemas, cache invalidation / persistence transitions, concurrency, and edge cases against the approved spec.
+     - Findings MUST be classified (`BLOCKER` / `HIGH` / `MEDIUM` / `LOW`) with an explicit verdict: **`GO`** (strictly **`0 BLOCKER`**) or **`NO-GO`**.
+     - Any `BLOCKER` or `NO-GO` blocks release — remediate via Bounded Rework (`max_rework_rounds=2`) and re-run affected Full Test Suite & Static Checks (5.1), Live E2E (5.2), Blind Review (5.3), and Doc-Sync (5.4) until **`GO (0 BLOCKER)`**, or escalate to Owner `🛑 HITL`.
+   - **5.4 Deterministic Doc-Sync & Release Evidence Package (`C-06` / `C-08` / `O-05`):**
+     - Run `python -m luna.cli docs check --json` (read-only) and record the exact result in **"Đã chạy thật"**. If drift is reported on managed docs (`README.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/luna-manifest.json`), run `python -m luna.cli docs sync --write` and include the diff for Owner review. Governance/rule files (`AGENTS.md`, `GEMINI.md`, `SKILL.md`) are **read-only** for Doc-Sync and MUST NEVER be modified via `--write`.
+     - Present the complete Gate 5 evidence package (**"Đã chạy thật"** + **"Bị chặn / Chưa chạy được"** + Live E2E real-process evidence + Blind Review `GO (0 BLOCKER)` report + Doc-Sync clean output) and **HARD STOP at `🛑 HITL`** for Owner release approval.
+
+### Mid-Flight Scope Changes vs Rework vs Bug Tickets (Decision Matrix)
+- **In-flight defect against approved spec (within `max_rework_rounds=2`):** use **Bounded Rework** inside the current Wave. If still failing after 2 rounds, stop at **HITL** (`A-06`).
+- **Mid-flight scope/architecture change after sign-off:** raise a **Change Request (`luna cr create`)** — never silently fold scope creep into Build (`R-03`/`R-05`). If non-blocking, finish the current Wave cleanly first and apply the CR to the next Wave; if it invalidates the current Wave, `luna task block --ticket CR-xxx` and stop at `HITL_PENDING` (Type-1 CR).
+- **Post-merge / escaped defect or pre-existing bug in an unrelated module:** finish the current Wave cleanly (keeping `git diff` focused) and log a **Bug Ticket (`luna bug create`)** for Triage; closing requires `--evidence` (`L-04`).
 
 ## 4. Multi-Agent Pipeline, Governance CLI & MCP Server
 - Use `python -m luna.cli run "<requirement>"` to let `DeliveryManager` orchestrate Intake → Blind Review → Planning → Architecture Review with Bounded Rework & HITL checkpoints.
